@@ -905,15 +905,16 @@ function mockIntegrationRunner(t, { failAt, hang = false, startError = false, ou
   };
   t.mock.method(console, 'log', (message) => state.messages.push(message));
   t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    assert.equal(command, process.execPath);
-    assert.match(args[0], /[\\/]nx[\\/]dist[\\/]bin[\\/]nx\.js$/);
-    const race = args[1] === 'exec';
+    const race = command === 'go';
     if (race) {
-      assert.deepEqual(args.slice(1, 6), ['exec', '-p', 'schemas', '--', 'go']);
-      assert.deepEqual(args.slice(8, -1), ['test', '-json', '-tags=integration', '-race', '-count=1', '-p=1', '-timeout=20m']);
+      assert.equal(args[0], '-C');
+      assert.match(args[1], /[\\/]apps[\\/]identity-api$/);
+      assert.deepEqual(args.slice(2, -1), ['test', '-json', '-tags=integration', '-race', '-count=1', '-p=1', '-timeout=20m']);
       assert(racePackages.includes(args.at(-1)));
       assert.equal(options.env.CGO_ENABLED, '1');
     } else {
+      assert.equal(command, process.execPath);
+      assert.match(args[0], /[\\/]nx[\\/]dist[\\/]bin[\\/]nx\.js$/);
       assert.equal(args[1], 'run');
       assert.deepEqual(args.slice(3), ['--skipNxCache', '--outputStyle=stream-without-prefixes']);
     }
@@ -2431,13 +2432,15 @@ test('lifecycle catches startup and between-target signals while reserving teard
   } finally { lifecycle.release(); }
 });
 
-test('race runner invokes exact Linux CGO JSON command through Nx with one package', async (t) => {
+test('race runner invokes the exact Linux CGO JSON command directly with one package', async (t) => {
   for (const prefix of ['github.com/hatefsystems/identity/apps/identity-api', 'identity-api', 'github.com/foreign/identity/apps/identity-api']) await t.test(prefix, async (t) => {
     const original = childProcess.spawn;
     t.mock.method(childProcess, 'spawn', (command, args, options) => {
-      assert.equal(command, process.execPath);
-      assert.deepEqual(args.slice(1, 6), ['exec', '-p', 'schemas', '--', 'go']);
-      assert.deepEqual(args.slice(8), ['test', '-json', '-tags=integration', '-race', '-count=1', '-p=1', '-timeout=20m', './internal/mfa']);
+      assert.equal(command, 'go');
+      assert.equal(args[0], '-C');
+      assert.match(args[1], /[\\/]apps[\\/]identity-api$/);
+      assert.deepEqual(args.slice(2), ['test', '-json', '-tags=integration', '-race', '-count=1', '-p=1', '-timeout=20m', './internal/mfa']);
+      assert(!options.shell);
       assert.equal(options.env.CGO_ENABLED, '1');
       assert.equal(options.env.REQUIRE_PHASE2_INTEGRATION, '1');
       const events = [{ Action: 'start', Package: `${prefix}/internal/mfa` }, { Action: 'pass', Package: `${prefix}/internal/mfa`, Test: 'TestOwned' }, { Action: 'pass', Package: `${prefix}/internal/mfa` }];

@@ -21,6 +21,54 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  acceptance-inputs:
+    name: Prepare source-bound acceptance inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: |
+            apps/identity-api/go.sum
+            libs/schemas/go.sum
+      - name: Install pinned workspace tooling
+        run: |
+          npm install --global npm@11.21.0
+          npm ci
+      - name: Generate and compare two clean passes
+        shell: bash
+        run: |
+          outputs=(apps/identity-api/internal/db libs/schemas/gen/go libs/schemas/gen/ts)
+          for output in "${outputs[@]}"; do
+            if [[ -e "$output" || -L "$output" ]]; then
+              echo 'Expected empty generated output roots' >&2
+              exit 1
+            fi
+          done
+          generate_inputs() {
+            npm exec -- nx run schemas:generate --skipNxCache
+            npm exec -- nx run identity-api:sqlc-generate --skipNxCache
+          }
+          generate_inputs
+          node .github/scripts/acceptance-report.mjs export-inputs "$RUNNER_TEMP/acceptance-inputs"
+          rm -rf -- "${outputs[@]}"
+          generate_inputs
+          node .github/scripts/acceptance-report.mjs compare-inputs "$RUNNER_TEMP/acceptance-inputs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance-inputs/
+          if-no-files-found: error
+          retention-days: 3
+
   quality:
     name: Generated code, tests, and static checks
     runs-on: ubuntu-24.04
@@ -223,7 +271,7 @@ jobs:
 
   security-db:
     name: Exact required integration suite inventory
-    needs: [integration-cell]
+    needs: [integration-cell, acceptance-inputs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -234,16 +282,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: npm
-      - uses: actions/setup-go@v7
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          go-version: '1.26.x'
-      - name: Prepare identical generated inputs
+          name: acceptance-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance-inputs
+          digest-mismatch: error
+      - name: Verify and install generated inputs
         run: |
-          npm install --global npm@11.21.0
-          npm ci
-          npm exec -- nx run schemas:generate --skipNxCache
-          npm exec -- nx run identity-api:sqlc-generate --skipNxCache
+          test '${{ needs.acceptance-inputs.result }}' = success
+          test '${{ needs.integration-cell.result }}' = success
+          node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER_TEMP/acceptance-inputs"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: integration-test-*
@@ -261,6 +310,7 @@ jobs:
 
   race-cell:
     name: Required race package ${{ matrix.package }}
+    needs: [acceptance-inputs]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -288,21 +338,24 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: npm
+          package-manager-cache: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.x'
-      - name: Prepare Linux CGO and generated acceptance inputs
-        run: |
-          gcc --version
-          npm install --global npm@11.21.0
-          npm ci
-          npm exec -- nx run schemas:generate --skipNxCache
-          npm exec -- nx run identity-api:sqlc-generate --skipNxCache
+          cache-dependency-path: |
+            apps/identity-api/go.sum
+            libs/schemas/go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: acceptance-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance-inputs
+          digest-mismatch: error
+      - name: Verify and install generated inputs
+        run: node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER_TEMP/acceptance-inputs"
       - name: Run exact owned-service race package
         env:
           INTEGRATION_ARTIFACT_DIR: ${{ runner.temp }}/race-evidence
-        run: npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/portal-harness.mjs" --integration-race-package=${{ matrix.package }}
+        run: node .github/scripts/portal-harness.mjs --integration-race-package=${{ matrix.package }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -313,7 +366,7 @@ jobs:
 
   security-race:
     name: Exact affected race package inventory
-    needs: [race-cell]
+    needs: [race-cell, acceptance-inputs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -324,16 +377,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: npm
-      - uses: actions/setup-go@v7
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          go-version: '1.26.x'
-      - name: Prepare identical generated inputs
+          name: acceptance-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/acceptance-inputs
+          digest-mismatch: error
+      - name: Verify and install generated inputs
         run: |
-          npm install --global npm@11.21.0
-          npm ci
-          npm exec -- nx run schemas:generate --skipNxCache
-          npm exec -- nx run identity-api:sqlc-generate --skipNxCache
+          test '${{ needs.acceptance-inputs.result }}' = success
+          test '${{ needs.race-cell.result }}' = success
+          node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER_TEMP/acceptance-inputs"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: race-*
@@ -632,6 +686,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.x'
+          cache-dependency-path: |
+            apps/identity-api/go.sum
+            libs/schemas/go.sum
       - name: Prepare identical generated inputs and browser
         run: |
           npm install --global npm@11.21.0

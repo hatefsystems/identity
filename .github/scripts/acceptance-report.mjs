@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { cp, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hashFile, runCommand } from './release-images.mjs';
 
@@ -30,7 +30,13 @@ export const racePackages = Object.freeze(['./internal/recovery', './internal/mf
 export const raceToolchainProfile = 'linux-amd64-cgo-go1.26.5-gcc';
 const digest = /^[0-9a-f]{64}$/;
 const imageDigest = /^sha256:[0-9a-f]{64}$/;
-const generatedRoots = ['apps/identity-api/internal/db', 'libs/schemas/gen/go', 'libs/schemas/gen/ts'];
+const generatedTrees = {
+  'apps/identity-api/internal/db': 'db',
+  'libs/schemas/gen/go': 'schema-go',
+  'libs/schemas/gen/ts': 'schema-ts',
+};
+const generatedRoots = Object.keys(generatedTrees);
+const inputsManifest = 'manifest.json';
 export const registrationLocales = Object.freeze(['en', 'fa-IR']);
 export const registrationJourneys = Object.freeze(['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark']);
 export const registrationLocaleChecks = Object.freeze([
@@ -64,14 +70,17 @@ export const geographyChecks = Object.freeze([
   ...geographyLocaleChecks, 'verified-source-binaries-teardown',
 ]);
 
-async function treeFiles(root, base = root) {
+async function treeFiles(root, strict = false, base = root) {
+  assert((await lstat(root)).isDirectory(), 'Acceptance tree must be a directory');
   const entries = await readdir(root, { withFileTypes: true });
+  if (strict) assert(entries.length > 0, 'Acceptance inputs must not contain empty directories');
   const files = [];
   for (const entry of entries) {
-    assert(!entry.isSymbolicLink(), 'Acceptance trees must not contain symbolic links');
+    assert(entry.isDirectory() || entry.isFile(), 'Acceptance trees must contain only directories and regular files');
+    if (strict) assert(!entry.name.startsWith('.') && !entry.name.includes('\\'), 'Invalid acceptance input name');
     const path = resolve(root, entry.name);
-    if (entry.isDirectory()) files.push(...await treeFiles(path, base));
-    else if (entry.isFile()) files.push(path.slice(base.length + 1).replaceAll('\\', '/'));
+    if (entry.isDirectory()) files.push(...await treeFiles(path, strict, base));
+    else files.push(path.slice(base.length + 1).replaceAll('\\', '/'));
   }
   return files.sort();
 }
@@ -87,7 +96,7 @@ export async function fingerprintFiles(root, files) {
   return hash.digest('hex');
 }
 
-export async function acceptanceIdentity({ root = workspace, env = process.env } = {}) {
+async function acceptanceSourceIdentity(root, env) {
   assertGoModule(await readFile(resolve(root, 'apps/identity-api/go.mod'), 'utf8'));
   const git = (args) => {
     const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
@@ -101,14 +110,85 @@ export async function acceptanceIdentity({ root = workspace, env = process.env }
       !/(?:^|\/)(?:node_modules|bin|\.next|coverage|test-output)\//.test(file) &&
       !generatedRoots.some((path) => file.startsWith(path + '/')));
   assert(files.length > 0, 'Acceptance source inventory is empty');
+  return { revision, source: await fingerprintFiles(root, files),
+    runId: env.GITHUB_RUN_ID || env.ACCEPTANCE_RUN_ID || 'local', runAttempt: env.GITHUB_RUN_ATTEMPT || '1' };
+}
+
+async function generatedIdentity(root, artifact = false) {
   const generated = {};
   for (const path of generatedRoots) {
-    const files = await treeFiles(resolve(root, path));
+    const directory = resolve(root, artifact ? generatedTrees[path] : path);
+    const files = await treeFiles(directory, artifact);
     assert(files.length > 0, 'Acceptance generated inventory is empty');
-    generated[path] = { files: files.length, sha256: await fingerprintFiles(resolve(root, path), files) };
+    generated[path] = { files: files.length, sha256: await fingerprintFiles(directory, files) };
   }
-  return { revision, source: await fingerprintFiles(root, files), generated,
-    runId: env.GITHUB_RUN_ID || env.ACCEPTANCE_RUN_ID || 'local', runAttempt: env.GITHUB_RUN_ATTEMPT || '1' };
+  return generated;
+}
+
+export async function acceptanceIdentity({ root = workspace, env = process.env } = {}) {
+  return { ...await acceptanceSourceIdentity(root, env), generated: await generatedIdentity(root) };
+}
+
+async function inputArtifactPath(directory, root, create = false) {
+  // Resolve the parent before creating or opening the final component. An
+  // artifact must not be staged inside the checkout, even via a parent symlink.
+  directory = resolve(directory);
+  root = await realpath(root);
+  directory = resolve(await realpath(dirname(directory)), basename(directory));
+  const fromRoot = relative(root, directory);
+  const toRoot = relative(directory, root);
+  const outside = (path) => path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path);
+  assert(outside(fromRoot) && outside(toRoot), 'Acceptance inputs must be staged outside the checkout');
+  if (create) await mkdir(directory);
+  assert((await lstat(directory)).isDirectory(), 'Acceptance inputs stage must be a real directory');
+  return directory;
+}
+
+export async function exportAcceptanceInputs(directory, { root = workspace, env = process.env } = {}) {
+  const identity = await acceptanceIdentity({ root, env });
+  assertIdentity(identity);
+  assert.notEqual(identity.runId, 'local', 'Acceptance inputs require an explicit run identity');
+  directory = await inputArtifactPath(directory, root, true);
+  for (const path of generatedRoots) {
+    await cp(resolve(root, path), resolve(directory, generatedTrees[path]), { recursive: true, force: false, errorOnExist: true });
+  }
+  assert.deepEqual(await generatedIdentity(directory, true), identity.generated);
+  await writeFile(resolve(directory, inputsManifest), JSON.stringify({ schema: 1, identity }) + '\n', { flag: 'wx' });
+}
+
+export async function verifyAcceptanceInputs(directory, { root = workspace, env = process.env, restore = false } = {}) {
+  directory = await inputArtifactPath(directory, root);
+  assert.deepEqual((await readdir(directory)).sort(), [inputsManifest, ...Object.values(generatedTrees)].sort(), 'Unexpected acceptance input artifact inventory');
+  const manifest = await readReport(resolve(directory, inputsManifest));
+  assert(manifest?.schema === 1 && Object.keys(manifest).length === 2, 'Invalid acceptance input manifest');
+  assertIdentity(manifest.identity);
+  const { generated, ...source } = manifest.identity;
+  assert.notEqual(source.runId, 'local', 'Acceptance inputs require an explicit run identity');
+  if (restore) {
+    // Check every destination before writing any files. Missing parents like
+    // libs/schemas/gen are fine; aliases through a symlink or an existing tree are not.
+    for (const path of generatedRoots) {
+      let parent = root;
+      const parts = path.split('/');
+      for (const [index, part] of parts.entries()) {
+        parent = resolve(parent, part);
+        const entry = await lstat(parent).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        assert(!entry || (index < parts.length - 1 && entry.isDirectory()), 'Unsafe or nonempty acceptance input destination');
+      }
+    }
+  }
+  assert.deepEqual(source, await acceptanceSourceIdentity(root, env), 'Acceptance inputs do not match the checkout or workflow attempt');
+  assert.deepEqual(await generatedIdentity(directory, true), generated, 'Acceptance input payload does not match its manifest');
+  if (restore) {
+    for (const path of generatedRoots) {
+      const destination = resolve(root, path);
+      await mkdir(dirname(destination), { recursive: true });
+      await cp(resolve(directory, generatedTrees[path]), destination, { recursive: true, force: false, errorOnExist: true });
+    }
+  }
+  assertIdentity(await acceptanceIdentity({ root, env }), manifest.identity);
 }
 
 export function assertIdentity(identity, expected = identity) {
@@ -281,6 +361,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const [command, ...args] = process.argv.slice(2);
     if (command === 'export-api' && args.length === 2) await exportAcceptanceImage(args[0], args[1]);
     else if (command === 'load-api' && args.length === 1) console.log((await loadAcceptanceImage(args[0])).imageId);
+    else if (command === 'export-inputs' && args.length === 1) await exportAcceptanceInputs(args[0]);
+    else if (['compare-inputs', 'restore-inputs'].includes(command) && args.length === 1) {
+      await verifyAcceptanceInputs(args[0], { restore: command === 'restore-inputs' });
+    }
     else if (command === 'aggregate' && args.length === 3) {
       const [kind, directory, output] = args;
       const files = (await readdir(directory)).filter((name) => name.endsWith('.json'));

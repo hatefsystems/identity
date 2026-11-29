@@ -579,10 +579,9 @@ export async function runPortalIntegrationTarget(target, environment, timeout = 
   assert(Number.isInteger(timeout) && timeout > 0 && timeout <= 30 * 60_000, 'Invalid integration deadline');
   lifecycle?.check();
   const started = Date.now();
-  const nxCLI = createRequire(resolve(workspace, 'package.json')).resolve('nx/bin/nx.js');
-  const args = race ? [nxCLI, 'exec', '-p', 'schemas', '--', 'go', '-C', backend, 'test', '-json', '-tags=integration', '-race', '-count=1', '-p=1', '-timeout=20m', target]
-    : [nxCLI, 'run', `identity-api:${target}`, '--skipNxCache', '--outputStyle=stream-without-prefixes'];
-  const child = spawn(process.execPath,
+  const args = race ? ['-C', backend, 'test', '-json', '-tags=integration', '-race', '-count=1', '-p=1', '-timeout=20m', target]
+    : [createRequire(resolve(workspace, 'package.json')).resolve('nx/bin/nx.js'), 'run', `identity-api:${target}`, '--skipNxCache', '--outputStyle=stream-without-prefixes'];
+  const child = spawn(race ? 'go' : process.execPath,
     args, {
       cwd: workspace, env: {
         ...cleanEnvironment(), ...environment, NX_DAEMON: 'false', NX_ISOLATE_PLUGINS: 'false', CI: 'true', FORCE_COLOR: '0',

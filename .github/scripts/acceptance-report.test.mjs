@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
-import { aggregateReports, assertExecutedEvidence, assertGoModule, assertIdentity, assertRaceToolchain, assertRegistrationReport, exportAcceptanceImage, fingerprintFiles, identityGoModule, integrationPackages, integrationTargets, loadAcceptanceImage, racePackages, raceToolchainProfile, readReport } from './acceptance-report.mjs';
+import { parse } from 'yaml';
+import { acceptanceIdentity, aggregateReports, assertExecutedEvidence, assertGoModule, assertIdentity, assertRaceToolchain, assertRegistrationReport, exportAcceptanceImage, exportAcceptanceInputs, fingerprintFiles, identityGoModule, integrationPackages, integrationTargets, loadAcceptanceImage, racePackages, raceToolchainProfile, readReport, verifyAcceptanceInputs } from './acceptance-report.mjs';
 import { registrationChecks, registrationJourneys, registrationLocaleChecks, registrationLocales } from './acceptance-report.mjs';
 
 const identity = { revision: 'a'.repeat(40), source: 'b'.repeat(64), generated: Object.fromEntries(['apps/identity-api/internal/db', 'libs/schemas/gen/go', 'libs/schemas/gen/ts'].map((path) => [path, { files: 1, sha256: 'c'.repeat(64) }])), runId: '123', runAttempt: '1' };
@@ -168,6 +170,133 @@ test('identity refuses missing and empty generated trees and stale attempts', ()
   assertIdentity(identity);
   for (const change of [(value) => delete value.generated['libs/schemas/gen/ts'], (value) => value.generated['apps/identity-api/internal/db'].files = 0, (value) => value.source = 'not-a-hash', (value) => value.runAttempt = 'unknown']) {
     const value = structuredClone(identity); change(value); assert.throws(() => assertIdentity(value));
+  }
+});
+
+test('source-bound acceptance inputs round trip and reject unsafe or stale inputs before restore', async (t) => {
+  const parent = resolve(tmpdir(), 'kilo');
+  await mkdir(parent, { recursive: true });
+  const directory = await mkdtemp(resolve(parent, 'acceptance-inputs-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = resolve(directory, 'checkout');
+  const env = { GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2' };
+  const roots = Object.keys(identity.generated);
+  const inputs = resolve(directory, 'inputs');
+  const manifestPath = resolve(inputs, 'manifest.json');
+  await mkdir(resolve(root, 'apps/identity-api'), { recursive: true });
+  await writeFile(resolve(root, 'apps/identity-api/go.mod'), `module ${identityGoModule}\n`);
+  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init');
+  git('add', 'apps/identity-api/go.mod');
+  git('-c', 'user.name=Acceptance Test', '-c', 'user.email=fixture@example.test', 'commit', '--no-gpg-sign', '-m', 'Fixture');
+  for (const path of roots) {
+    const file = resolve(root, path, 'nested', 'generated.txt');
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, path);
+  }
+  const expected = await acceptanceIdentity({ root, env });
+  await assert.rejects(exportAcceptanceInputs(resolve(root, 'inputs'), { root, env }), /outside the checkout/);
+  await exportAcceptanceInputs(inputs, { root, env });
+  await verifyAcceptanceInputs(inputs, { root, env });
+  const workspaceFile = resolve(root, roots[0], 'nested/generated.txt');
+  await writeFile(workspaceFile, 'nonreproducible generation');
+  await assert.rejects(verifyAcceptanceInputs(inputs, { root, env }), /identity mismatch/);
+  for (const path of roots) await rm(resolve(root, path), { recursive: true });
+
+  const restore = (path = inputs, attempt = env) => verifyAcceptanceInputs(path, { root, env: attempt, restore: true });
+  await assert.rejects(restore(resolve(directory, 'missing')), { code: 'ENOENT' });
+  await assert.rejects(restore(inputs, { ...env, GITHUB_RUN_ID: '456' }), /workflow attempt/);
+  await assert.rejects(restore(inputs, { ...env, GITHUB_RUN_ATTEMPT: '3' }), /workflow attempt/);
+  const manifest = await readReport(manifestPath);
+  for (const change of [(value) => value.schema = 2, (value) => value.identity.revision = 'd'.repeat(40),
+    (value) => value.identity.source = 'd'.repeat(64), (value) => value.identity.generated[roots[0]].files = 2,
+    (value) => value.identity.generated[roots[1]].sha256 = 'd'.repeat(64),
+    (value) => value.identity.generated['../outside'] = value.identity.generated[roots[0]]]) {
+    const invalid = structuredClone(manifest);
+    change(invalid);
+    await writeFile(manifestPath, JSON.stringify(invalid));
+    await assert.rejects(restore());
+  }
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const extra = resolve(inputs, 'extra');
+  await writeFile(extra, 'unexpected top-level file');
+  await assert.rejects(restore(), /inventory/);
+  await rm(extra);
+  const bundleFile = resolve(inputs, 'db/nested/generated.txt');
+  await rm(bundleFile);
+  await assert.rejects(restore(), /empty directories/);
+  await symlink(manifestPath, bundleFile, 'file');
+  await assert.rejects(restore(), /directories and regular files/);
+  await rm(bundleFile);
+  await writeFile(bundleFile, 'changed');
+  await assert.rejects(restore(), /payload/);
+  await writeFile(bundleFile, roots[0]);
+  const unexpected = resolve(inputs, 'schema-go/unexpected.txt');
+  await writeFile(unexpected, 'extra generated file');
+  await assert.rejects(restore(), /payload/);
+  await rm(unexpected);
+  const occupied = resolve(root, roots[2]);
+  await mkdir(occupied, { recursive: true });
+  await assert.rejects(restore(), /destination/);
+  await rm(occupied, { recursive: true });
+  await rm(dirname(occupied), { recursive: true });
+  await symlink(inputs, dirname(occupied), 'dir');
+  await assert.rejects(restore(), /destination/);
+  await rm(dirname(occupied));
+  await assert.rejects(lstat(resolve(root, roots[0])), { code: 'ENOENT' });
+  await restore();
+  assert.deepEqual(await acceptanceIdentity({ root, env }), expected);
+});
+
+test('workflow shares only verified current-attempt inputs and caches both Go modules', async () => {
+  const { jobs, permissions } = parse(await readFile(new URL('../workflows/identity-api.yml', import.meta.url), 'utf8'));
+  const name = 'acceptance-inputs-${{ github.run_id }}-${{ github.run_attempt }}';
+  const path = '${{ runner.temp }}/acceptance-inputs';
+  const producer = jobs['acceptance-inputs'];
+  assert.deepEqual(permissions, { contents: 'read' });
+  assert.equal(producer.permissions, undefined);
+  assert.equal(producer.needs, undefined);
+  assert.equal(producer.steps[0].with['persist-credentials'], false);
+  const generate = producer.steps.find((step) => step.run?.includes('export-inputs')).run;
+  assert.match(generate, /generate_inputs\n[^\n]* export-inputs [^\n]+\nrm -rf -- [^\n]+\ngenerate_inputs\n[^\n]* compare-inputs /);
+  for (const target of ['schemas:generate', 'identity-api:sqlc-generate']) assert(generate.includes(`nx run ${target} --skipNxCache`));
+  const upload = producer.steps.at(-1);
+  assert.match(upload.uses, /^actions\/upload-artifact@[a-f0-9]{40}$/);
+  assert.equal(upload.with.name, name);
+  assert.equal(upload.with.path, `${path}/`);
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  for (const job of Object.values(jobs)) for (const step of job.steps) {
+    if (step.uses?.startsWith('actions/setup-go@') && step.with?.cache !== false) {
+      assert.deepEqual(step.with['cache-dependency-path']?.trim().split('\n'), ['apps/identity-api/go.sum', 'libs/schemas/go.sum']);
+    }
+  }
+  for (const [consumer, cell, command] of [['race-cell', null, '--integration-race-package='],
+    ['security-race', 'race-cell', ' aggregate race '], ['security-db', 'integration-cell', ' aggregate integration ']]) {
+    const job = jobs[consumer];
+    assert.deepEqual(job.needs, cell ? [cell, 'acceptance-inputs'] : ['acceptance-inputs']);
+    const download = job.steps.findIndex((step) => step.with?.name === name);
+    assert(download > 0);
+    assert.match(job.steps[download].uses, /^actions\/download-artifact@[a-f0-9]{40}$/);
+    assert.deepEqual(job.steps[download].with, { name, path, 'digest-mismatch': 'error' });
+    const verify = job.steps.findIndex((step) => step.run?.includes(' restore-inputs '));
+    const execute = job.steps.findIndex((step) => step.run?.includes(command));
+    assert(download < verify && verify < execute);
+    for (const step of [job.steps[download], job.steps[verify], job.steps[execute]]) {
+      assert.equal(step.if, undefined);
+      assert.equal(step['continue-on-error'], undefined);
+    }
+    const runs = job.steps.map((step) => step.run).join('\n');
+    assert.doesNotMatch(runs, /schemas:generate|sqlc-generate|npm /);
+    const node = job.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+    assert.equal(node.with['package-manager-cache'], false);
+    if (cell) {
+      assert.equal(job.if, 'always()');
+      assert.match(job.steps[verify].run, /needs\.acceptance-inputs\.result.*= success/);
+      assert(job.steps[verify].run.includes(`needs.${cell}.result`));
+      assert(!job.steps.some((step) => step.uses?.startsWith('actions/setup-go@')));
+    } else {
+      assert.match(job.steps[execute].run, /^node \.github\/scripts\/portal-harness\.mjs --integration-race-package=/);
+    }
   }
 });
 
