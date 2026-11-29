@@ -400,8 +400,8 @@ func TestContactHTTPRealOwnershipAndForeignSessionNonburningIntegration(t *testi
 			if target == "email" {
 				method = contactproof.EmailOTP
 			}
-			if evidence.Method != method {
-				t.Fatal("ownership provenance method is not truthful")
+			if evidence.Method != method || evidence.Origin != contactproof.OriginMaintenance {
+				t.Fatal("ownership provenance method or origin is not truthful")
 			}
 			current, cookies = f.issue(t, a, session.MethodPasskey)
 			w = contactIntegrationBound(t, f, current, cookies, http.MethodGet, "/api/v1/users/me/contacts", "", nil, 200)

@@ -242,3 +242,47 @@ test('workflow publishes only after all existing gates and full-stack acceptance
     if (name !== 'publish') assert.notEqual(job.permissions?.packages, 'write');
   }
 });
+
+test('only frontend reuses an exact installed npm tree, without skipping security or build checks', () => {
+  const { jobs } = parse(readFileSync(new URL('../workflows/identity-api.yml', import.meta.url), 'utf8'));
+  const { env, steps } = jobs.frontend;
+  const restore = steps.find((step) => step.id === 'frontend-dependencies');
+  const save = steps.find((step) => step.uses?.startsWith('actions/cache/save@'));
+  const install = steps.find((step) => step.id === 'frontend-clean-install');
+  const miss = steps.find((step) => step.with?.cache === 'npm');
+  const audit = steps.find((step) => step.run?.startsWith('npm audit '));
+  assert.equal(steps.find((step) => step.id === 'frontend-node').with['package-manager-cache'], false);
+  assert.match(steps.find((step) => step.id === 'frontend-npm').run, /test "\$\(npm --version\)" = "\$FRONTEND_NPM_VERSION"/);
+  assert.equal(restore.if, "steps.frontend-npm.outputs.image != ''");
+  assert.match(restore.uses, /^actions\/cache\/restore@[a-f0-9]{40}$/);
+  assert.equal(save.uses, restore.uses.replace('/restore@', '/save@'));
+  assert.deepEqual(Object.keys(restore.with).sort(), ['key', 'path']);
+  assert.equal(restore['continue-on-error'], true);
+  assert.deepEqual(env.FRONTEND_NODE_MODULES_PATHS.trim().split('\n'), ['node_modules', 'apps/*/node_modules', 'libs/*/node_modules']);
+  assert.equal(restore.with.path, '${{ env.FRONTEND_NODE_MODULES_PATHS }}');
+  for (const input of ['runner.os', 'runner.arch', 'steps.frontend-npm.outputs.image', 'steps.frontend-node.outputs.node-version',
+    'env.FRONTEND_NPM_VERSION', 'package-lock.json', 'package.json', '.npmrc', 'apps/*/package.json', 'apps/*/.npmrc', 'libs/*/package.json', 'libs/*/.npmrc']) {
+    assert(restore.with.key.includes(input));
+  }
+  const fallback = "steps.frontend-dependencies.outcome != 'success' || steps.frontend-dependencies.outputs.cache-hit != 'true'";
+  assert.equal(miss.if, fallback);
+  assert.equal(install.if, fallback);
+  assert.equal(install.run, 'time npm ci --include=dev --include=optional --no-audit');
+  assert.equal(install['continue-on-error'], undefined);
+  assert.equal(audit.if, undefined);
+  assert.equal(audit['continue-on-error'], true);
+  assert.equal(save.if, "github.repository == 'hatefsystems/identity' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.frontend-clean-install.outcome == 'success' && steps.frontend-dependencies.outputs.cache-primary-key != ''");
+  assert.deepEqual(save.with, { path: restore.with.path, key: '${{ steps.frontend-dependencies.outputs.cache-primary-key }}' });
+  assert(steps.indexOf(restore) < steps.indexOf(miss) && steps.indexOf(miss) < steps.indexOf(install));
+  assert(steps.indexOf(install) < steps.indexOf(audit) && steps.indexOf(audit) < steps.indexOf(save));
+  for (const name of ['Test CI release and container policies', 'Lint web and shared UI', 'Test shared UI', 'Test web',
+    'Build production web app', 'Build non-root web image', 'Smoke-test standalone web image and browser CSP']) {
+    const check = steps.find((step) => step.name === name);
+    assert(steps.indexOf(save) < steps.indexOf(check));
+    assert.equal(check.if, undefined);
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name !== 'frontend') assert(!job.steps.some((step) =>
+      step.with?.path === restore.with.path || step.with?.key?.startsWith('frontend-node-modules-')));
+  }
+});

@@ -115,7 +115,10 @@ restamp an existing session as MFA-authenticated.
 
 T27's [primary-contact maintenance contract](api-design.md#primary-contact-maintenance-t27)
 is also separate from registration authority. A valid registration commit supplies
-durable destination provenance, not fresh action authority. Email/phone change and
+[exact evidence](data-architecture.md#current-contact-evidence-t14) with explicit
+registration origin, the original successful verification time, and the truthful
+method for each destination, not fresh action authority. Receipt replay does not
+recreate or restamp that evidence. Email/phone change and
 removal proofs are action/target-bound; new-destination ownership cannot authorize
 changing the account. Starts freeze original authorization and session deadlines,
 and final mutations consume only the matching ownership code before read-only

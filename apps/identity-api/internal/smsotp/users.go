@@ -105,6 +105,7 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 		return false, ErrStaleSession
 	}
 	var count int64
+	preserveEvidence := false
 	if remove {
 		if err := accountpolicy.CheckPhoneRemoval(ctx, q, s.cipher, u); err != nil {
 			if errors.Is(err, accountpolicy.ErrLastVerifiedContact) {
@@ -124,31 +125,37 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 		}
 		proof, proofErr := contactproof.Open(ctx, s.cipher, evidence, id, contactproof.Phone, string(plain))
 		clear(plain)
-		if proofErr != nil || proof == nil {
+		if proofErr != nil || proof == nil || proof.Origin != contactproof.OriginMaintenance {
 			return false, ErrUnavailable
 		}
-		// Read raw prior evidence so a fresh OTP can repair unknown provenance.
-		current, readErr := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: id, Channel: contactproof.Phone})
-		if readErr != nil || current.ID != id {
+		row, readErr := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: id, Channel: contactproof.Phone})
+		if readErr != nil || row.ID != id {
 			return false, ErrUnavailable
 		}
-		if bytes.Equal(u.PhoneEncrypted, encrypted) && u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index && bytes.Equal(current.EvidenceEncrypted, evidence) {
-			if err := tx.Commit(ctx); err != nil {
-				return false, ErrUnavailable
+		if u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index {
+			prior, _ := contactproof.OpenPhone(ctx, s.cipher, row.PhoneEncrypted, row.EvidenceEncrypted, id)
+			preserveEvidence = prior != nil && prior.Destination == proof.Destination
+			if preserveEvidence && bytes.Equal(u.PhoneEncrypted, encrypted) && bytes.Equal(row.EvidenceEncrypted, evidence) {
+				if err := tx.Commit(ctx); err != nil {
+					return false, ErrUnavailable
+				}
+				return false, nil
 			}
-			return false, nil
 		}
-		count, err = q.SetUserPhoneIfAuthorized(ctx, db.SetUserPhoneIfAuthorizedParams{ID: id, AuthVersion: version, PhoneEncrypted: encrypted, PhoneBlindIndex: &index})
+		if !preserveEvidence {
+			count, err = q.SetUserPhoneIfAuthorized(ctx, db.SetUserPhoneIfAuthorizedParams{ID: id, AuthVersion: version, PhoneEncrypted: encrypted, PhoneBlindIndex: &index})
+		}
 	}
-	if err != nil || count < 0 || count > 1 || !remove && count != 1 {
+	if err != nil || count < 0 || count > 1 || !remove && !preserveEvidence && count != 1 {
 		return false, ErrUnavailable
 	}
-	if !remove {
+	if !remove && !preserveEvidence {
 		if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: id, Channel: "phone", EvidenceEncrypted: evidence}); err != nil {
 			return false, ErrUnavailable
 		}
 	}
-	if count == 1 {
+	changed := count == 1 || preserveEvidence
+	if changed {
 		if err := q.RevokeUserCredentials(ctx, id); err != nil {
 			return false, ErrUnavailable
 		}
@@ -156,8 +163,8 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 	if err := tx.Commit(ctx); err != nil {
 		return false, ErrUnavailable
 	}
-	if count == 1 {
+	if changed {
 		session.SecurityChangeCommitted(ctx)
 	}
-	return count == 1, nil
+	return changed, nil
 }

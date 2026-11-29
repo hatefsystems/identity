@@ -146,7 +146,7 @@ func loginFixture(ctx context.Context, pool *pgxpool.Pool, runID, action string,
 		return nil, errors.New("cannot set owned credential configuration")
 	}
 	for _, proof := range []struct{ channel, destination, method string }{{contactproof.Email, account.Email, contactproof.EmailLink}, {contactproof.Phone, phone, contactproof.SMSOTP}} {
-		blob, err := contactproof.Seal(ctx, cipher, id, proof.channel, proof.destination, proof.method, time.Now())
+		blob, err := contactproof.Seal(ctx, cipher, id, proof.channel, proof.destination, proof.method, time.Now(), contactproof.OriginRegistration)
 		if err != nil {
 			return nil, errors.New("cannot seal owned contact evidence")
 		}

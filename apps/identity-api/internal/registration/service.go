@@ -657,7 +657,7 @@ func (s *Service) Complete(ctx context.Context, a Authority, body []byte) (Outco
 		{contactproof.Email, attempt.Details.Email, contactproof.EmailLink, fresh.Record.EmailVerifiedAt.Time},
 		{contactproof.Phone, attempt.Details.Phone, contactproof.SMSOTP, fresh.Record.PhoneVerifiedAt.Time},
 	} {
-		blob, err := contactproof.Seal(ctx, s.deps.Encryptor, user.ID, proof.channel, proof.destination, proof.method, proof.at)
+		blob, err := contactproof.Seal(ctx, s.deps.Encryptor, user.ID, proof.channel, proof.destination, proof.method, proof.at, contactproof.OriginRegistration)
 		if err != nil {
 			return Outcome{}, ErrUnavailable
 		}

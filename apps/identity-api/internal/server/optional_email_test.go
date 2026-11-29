@@ -38,7 +38,7 @@ func TestProfileHTTPVerifiedEmailUsesProtectedOriginalTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	d.row.EmailEvidence, err = contactproof.Seal(t.Context(), cipher, d.row.ID, contactproof.Email, *d.row.Email, contactproof.EmailLink, at)
+	d.row.EmailEvidence, err = contactproof.Seal(t.Context(), cipher, d.row.ID, contactproof.Email, *d.row.Email, contactproof.EmailLink, at, contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}

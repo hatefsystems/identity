@@ -523,6 +523,31 @@ generations and repair barriers (SEC09). Every production human birth requires
 mandatory immutable username and at least one verified contact; existing nullable
 records/readers are real contracts, not a hypothetical claim/login lane.
 
+### Current Contact Evidence (T14)
+
+`contact_verification_evidence` stores one protected proof for the current
+account and channel. Its authenticated envelope binds the purpose, account,
+channel, exact canonical destination, method, original server verification time
+(UTC at microsecond precision), and origin. Registration records `registration`
+only on account birth using the successful link and SMS timestamps from the locked
+attempt. Maintenance records `maintenance` only after successful exact ownership
+verification and separately authorized finalization. A replay or a fresh check of
+an already verified, unchanged association cannot overwrite its evidence. The
+account lock and auth-version fence still apply to deliberate reverification.
+
+The contact and evidence are read from one SQL snapshot. A contact update or
+removal invalidates old evidence in the same transaction through the database
+trigger; returning to an old destination through maintenance requires its own
+proof. Pending authority is rechecked under the existing account lock. Populated
+contact values, missing proof and unreadable or mismatched proof are not ownership.
+Existing v1 ciphertext for `email_link`, `email_otp` and `sms_otp` remains readable
+as exact verified evidence where it still matches, without inferring origin or
+rewriting its bytes. Use v1/v2-capable readers on all replicas before allowing v2
+writes, and retain them for rollback while any v2 evidence exists. There is no
+provenance backfill. T14 does not compute recovery eligibility or grant a cooldown
+exemption; successor association history, cooldown and last-eligible protection
+remain [T27A](../.github/tasks/registration-single-contract-tasks.md#t27a).
+
 ### Earned Facts and Constraints
 
 Relation/column names below are illustrative; final DDL/retention/ACLs require task

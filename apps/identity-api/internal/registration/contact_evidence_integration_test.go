@@ -32,11 +32,11 @@ func TestRegistrationCreationProofAtomicAndReplayTimeIntegration(t *testing.T) {
 	rows := map[string][]byte{}
 	for _, channel := range []string{contactproof.Email, contactproof.Phone} {
 		e, err := contactproof.Read(ctx, q, s.deps.Encryptor, id, channel)
-		at, destination := before.Record.EmailVerifiedAt.Time, before.Details.Email
+		at, destination, method := before.Record.EmailVerifiedAt.Time, before.Details.Email, contactproof.EmailLink
 		if channel == contactproof.Phone {
-			at, destination = before.Record.PhoneVerifiedAt.Time, before.Details.Phone
+			at, destination, method = before.Record.PhoneVerifiedAt.Time, before.Details.Phone, contactproof.SMSOTP
 		}
-		if err != nil || e == nil || e.Destination != destination || !e.VerifiedAt.Equal(at) {
+		if err != nil || e == nil || e.Destination != destination || e.Method != method || e.Origin != contactproof.OriginRegistration || !e.VerifiedAt.Equal(at) {
 			t.Fatal("account creation lost exact proof/time", err)
 		}
 		row, err := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: id, Channel: channel})

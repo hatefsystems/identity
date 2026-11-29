@@ -130,7 +130,7 @@ func TestContactProofSQLFrozenTargetsAndProviderFreeFinal(t *testing.T) {
 func TestContactProofSQLTruthfulEmailOTPAndReaderShutdown(t *testing.T) {
 	f := newRealContactProofFixture(t, true)
 	verifiedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, "email", *f.user.Email, contactproof.EmailOTP, verifiedAt)
+	blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, "email", *f.user.Email, contactproof.EmailOTP, verifiedAt, contactproof.OriginMaintenance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestContactProofSQLPolicyAndCurrentEvidenceRefusals(t *testing.T) {
 			case "stale-version":
 				_, err = f.pool.Exec(f.ctx, "UPDATE users SET auth_version=auth_version+1 WHERE id=$1", f.user.ID)
 			case "replaced-evidence":
-				blob, sealErr := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, "email", *f.user.Email, contactproof.EmailOTP, time.Now().UTC().Add(-time.Second))
+				blob, sealErr := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, "email", *f.user.Email, contactproof.EmailOTP, time.Now().UTC().Add(-time.Second), contactproof.OriginMaintenance)
 				if sealErr != nil {
 					t.Fatal(sealErr)
 				}

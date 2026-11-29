@@ -128,7 +128,7 @@ func TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession(t *testin
 	}
 	storeProof := func(destination string) {
 		t.Helper()
-		blob, err := contactproof.Seal(ctx, cipher, user.ID, contactproof.Email, destination, contactproof.EmailLink, time.Now())
+		blob, err := contactproof.Seal(ctx, cipher, user.ID, contactproof.Email, destination, contactproof.EmailLink, time.Now(), contactproof.OriginRegistration)
 		if err != nil {
 			t.Fatal(err)
 		}

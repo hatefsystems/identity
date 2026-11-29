@@ -26,11 +26,24 @@ const (
 	EmailLink = "email_link"
 	EmailOTP  = "email_otp"
 	SMSOTP    = "sms_otp"
-	purpose   = "contact_verification_evidence:v1"
+	purposeV1 = "contact_verification_evidence:v1"
+	purposeV2 = "contact_verification_evidence:v2"
+)
+
+// Origin distinguishes verified ownership at birth from later maintenance.
+type Origin string
+
+// Origins classify which ceremony earned the current evidence.
+const (
+	OriginUnknown      Origin = "" // v1 records did not attest to their origin.
+	OriginRegistration Origin = "registration"
+	OriginMaintenance  Origin = "maintenance"
 )
 
 // ErrInvalid never includes private material or underlying crypto diagnostics.
 var ErrInvalid = errors.New("contactproof: invalid evidence or binding")
+
+var errRead = errors.New("contactproof: current evidence unavailable")
 
 var phonePattern = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
 
@@ -53,20 +66,28 @@ type Evidence struct {
 	Destination string    `json:"destination"`
 	Method      string    `json:"method"`
 	VerifiedAt  time.Time `json:"verified_at"`
+	Origin      Origin    `json:"origin,omitempty"`
 }
 
 func valid(e Evidence) bool {
-	if e.Purpose != purpose || e.AccountID == uuid.Nil || e.VerifiedAt.IsZero() || e.VerifiedAt.Year() < 1 || e.VerifiedAt.Year() > 9999 || !e.VerifiedAt.Equal(e.VerifiedAt.UTC().Truncate(time.Microsecond)) {
+	if e.AccountID == uuid.Nil || e.VerifiedAt.IsZero() || e.VerifiedAt.Year() < 1 || e.VerifiedAt.Year() > 9999 || e.VerifiedAt.Location() != time.UTC || e.VerifiedAt.Nanosecond()%1000 != 0 {
+		return false
+	}
+	switch {
+	case e.Purpose == purposeV1 && e.Origin == OriginUnknown:
+	case e.Purpose == purposeV2 && e.Origin == OriginRegistration && (e.Method == EmailLink || e.Method == SMSOTP):
+	case e.Purpose == purposeV2 && e.Origin == OriginMaintenance && (e.Method == EmailOTP || e.Method == SMSOTP):
+	default:
 		return false
 	}
 	return e.Channel == Email && (e.Method == EmailLink || e.Method == EmailOTP) && emailaddress.ValidCanonicalMailbox(e.Destination) ||
 		e.Channel == Phone && e.Method == SMSOTP && phonePattern.MatchString(e.Destination)
 }
 
-// Seal binds account/channel/exact canonical destination/method/time inside AEAD.
+// Seal binds account/channel/exact canonical destination/method/time/origin inside AEAD.
 // There is deliberately no OTP, link token, or reusable proof identifier.
-func Seal(ctx context.Context, cipher Encryptor, id uuid.UUID, channel, destination, method string, verifiedAt time.Time) ([]byte, error) {
-	e := Evidence{purpose, id, channel, destination, method, verifiedAt.UTC().Truncate(time.Microsecond)}
+func Seal(ctx context.Context, cipher Encryptor, id uuid.UUID, channel, destination, method string, verifiedAt time.Time, origin Origin) ([]byte, error) {
+	e := Evidence{purposeV2, id, channel, destination, method, verifiedAt.UTC().Truncate(time.Microsecond), origin}
 	if cipher == nil || !valid(e) {
 		return nil, ErrInvalid
 	}
@@ -103,6 +124,7 @@ func Open(ctx context.Context, cipher Cipher, blob []byte, id uuid.UUID, channel
 		return nil, ErrInvalid
 	}
 	canonical, err := json.Marshal(e)
+	defer clear(canonical)
 	if err != nil || !bytes.Equal(plain, canonical) {
 		return nil, ErrInvalid
 	}
@@ -152,7 +174,7 @@ func Read(ctx context.Context, q *db.Queries, cipher Cipher, id uuid.UUID, chann
 	}
 	row, err := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: id, Channel: channel})
 	if err != nil || row.ID != id {
-		return nil, ErrInvalid
+		return nil, errRead
 	}
 	if len(row.EvidenceEncrypted) == 0 {
 		return nil, nil
@@ -161,16 +183,24 @@ func Read(ctx context.Context, q *db.Queries, cipher Cipher, id uuid.UUID, chann
 	if channel == Email && row.Email != nil {
 		destination = *row.Email
 	}
-	if channel == Phone && len(row.PhoneEncrypted) != 0 {
-		if cipher == nil {
-			return nil, ErrInvalid
-		}
-		plain, err := cipher.Decrypt(ctx, row.PhoneEncrypted)
-		if err != nil {
-			return nil, ErrInvalid
-		}
-		destination = string(plain)
-		clear(plain)
+	if channel == Phone {
+		return OpenPhone(ctx, cipher, row.PhoneEncrypted, row.EvidenceEncrypted, id)
 	}
 	return Open(ctx, cipher, row.EvidenceEncrypted, id, channel, destination)
+}
+
+// OpenPhone compares phone evidence to the encrypted destination in the same snapshot.
+func OpenPhone(ctx context.Context, cipher Cipher, encrypted, blob []byte, id uuid.UUID) (*Evidence, error) {
+	if len(blob) == 0 {
+		return nil, nil
+	}
+	if cipher == nil || len(encrypted) == 0 {
+		return nil, ErrInvalid
+	}
+	plain, err := cipher.Decrypt(ctx, encrypted)
+	defer clear(plain)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	return Open(ctx, cipher, blob, id, Phone, string(plain))
 }

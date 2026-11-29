@@ -66,7 +66,7 @@ recorded documentation evidence.
 | T11        | T11                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T12        | Excluded; no executable record    | Excluded by original purpose and AGENTS.md          | Out of scope, no claim lane                           |
 | T13        | T13                               | No explicit status recorded                         | Implemented. Pre-launch release acceptance pending   |
-| T14        | T14                               | No explicit status recorded                         | Planned. Development may proceed on the verified T13 contract. |
+| T14        | T14                               | No explicit status recorded                         | Implemented; verification pending                     |
 | T15        | T15                               | No explicit status recorded                         | Planned unchanged exact-byte hashing                  |
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
@@ -899,11 +899,11 @@ T10-C01 and hosted evidence.
 
 | Section                         | Requirement                                                                                                                                          |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T14 - Persist Exact Contact Verification Evidence. Planned. Development may proceed.                                                                                  |
+| ID/title                        | T14 - Persist Exact Contact Verification Evidence. Implemented; verification pending.                                                                |
 | Objective                       | Treat ownership as server-recorded destination-specific provenance, not account status or populated text.                                            |
 | Scope                           | Exact canonical email/mobile association, proof method/time, current verification state and invalidation on change/removal.                          |
 | Explicit out of scope           | Provenance backfill, assuming old unknown history eligible, cooldown implementation T27A, login by mobile or new contact schema in a second service. |
-| Dependencies                    | T13 technical implementation and verification.                                                                                                                                                 |
+| Dependencies                    | T13 technical implementation and verification.                                                                                                       |
 | Security invariants             | SEC01, SEC08, SEC09, SEC10.                                                                                                                          |
 | Authorization requirements      | Verification proves only its account/channel/destination/purpose; new ownership cannot authorize changing old contact.                               |
 | Functional acceptance           | T14-F01: each verified current association carries original server time/method; initial registration provenance is explicit and immutable.           |
@@ -914,6 +914,11 @@ T10-C01 and hosted evidence.
 | Browser/accessibility tests     | T14-B01: N/A for provenance storage; T36/T38B/T38C render verified/unknown/cooling states without granting authority.                                |
 | Documentation updates           | T14-D01: record provenance/invalidation contracts and distinguish T27A recovery eligibility from simple verification.                                |
 | Completion criteria             | T14-C01: GATE01 with real exact-destination proof evidence; populated fixture contacts are not proof.                                                |
+
+The [current evidence contract](../../docs/data-architecture.md#current-contact-evidence-t14)
+documents authenticated origin, original timestamps, v1 compatibility and the
+invalidation boundary. T27A recovery-eligibility rules and the existing
+present-email removal gate are unchanged.
 
 ### T15
 

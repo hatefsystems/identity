@@ -229,7 +229,7 @@ func newRealProofFixtureFor(t *testing.T, purpose string) realProofFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, err := contactproof.Seal(ctx, cipher, u.ID, contactproof.Email, *u.Email, contactproof.EmailLink, now.Add(-time.Minute))
+	blob, err := contactproof.Seal(ctx, cipher, u.ID, contactproof.Email, *u.Email, contactproof.EmailLink, now.Add(-time.Minute), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func newRealProofFixtureFor(t *testing.T, purpose string) realProofFixture {
 	if _, err := q.SetUserPhone(ctx, db.SetUserPhoneParams{ID: u.ID, PhoneEncrypted: phone, PhoneBlindIndex: new(uuid.NewString())}); err != nil {
 		t.Fatal("persist fixture phone failed")
 	}
-	phoneProof, err := contactproof.Seal(ctx, cipher, u.ID, contactproof.Phone, "+989123456789", contactproof.SMSOTP, now.Add(-time.Minute))
+	phoneProof, err := contactproof.Seal(ctx, cipher, u.ID, contactproof.Phone, "+989123456789", contactproof.SMSOTP, now.Add(-time.Minute), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestCommittedPhoneRepairRejectsEarlierDeletionProofIntegration(t *testing.T
 	if err != nil {
 		t.Fatal("encrypt repaired contact failed")
 	}
-	evidence, err := contactproof.Seal(f.ctx, cipher, f.user.ID, contactproof.Phone, destination, contactproof.SMSOTP, time.Now().UTC())
+	evidence, err := contactproof.Seal(f.ctx, cipher, f.user.ID, contactproof.Phone, destination, contactproof.SMSOTP, time.Now().UTC(), contactproof.OriginMaintenance)
 	if err != nil {
 		t.Fatal("seal repaired contact failed")
 	}
@@ -646,7 +646,7 @@ func TestAccountDeletionProofRevocationAndIsolationIntegration(t *testing.T) {
 				}
 				switch scenario {
 				case "contact-time":
-					blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC().Add(-20*time.Second))
+					blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC().Add(-20*time.Second), contactproof.OriginRegistration)
 					if err != nil {
 						t.Fatal(err)
 					}

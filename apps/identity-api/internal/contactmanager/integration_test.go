@@ -231,7 +231,7 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 		t.Fatal(err)
 	}
 	if email != nil {
-		proof, err := contactproof.Seal(ctx, cipher, u.ID, "email", *email, contactproof.EmailLink, time.Now().Add(-time.Minute))
+		proof, err := contactproof.Seal(ctx, cipher, u.ID, "email", *email, contactproof.EmailLink, time.Now().Add(-time.Minute), contactproof.OriginRegistration)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -982,8 +982,51 @@ func TestContactManagerStrongRepairAndReverificationAreSecurityChangesIntegratio
 	}
 	after := f.load(t)
 	proof, err := contactproof.Read(f.ctx, db.New(f.pool), f.service.deps.Cipher, f.user.ID, "email")
-	if err != nil || proof == nil || proof.Method != contactproof.EmailOTP || proof.Destination != original || after.AuthVersion != before.AuthVersion+1 || after.LifecycleRevision != before.LifecycleRevision || f.intentCount(t) != 0 {
+	if err != nil || proof == nil || proof.Method != contactproof.EmailOTP || proof.Origin != contactproof.OriginMaintenance || proof.Destination != original || after.AuthVersion != before.AuthVersion+1 || after.LifecycleRevision != before.LifecycleRevision || f.intentCount(t) != 0 {
 		t.Fatal("same-value repair invented lifecycle event or lost fresh evidence")
+	}
+}
+
+func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *testing.T) {
+	for _, target := range []string{contactproof.Email, contactproof.Phone} {
+		t.Run(target, func(t *testing.T) {
+			f := realManager(t, true)
+			destination := *f.user.Email
+			if target == contactproof.Phone {
+				destination = randomPhone()
+				started := f.start(t, target, destination)
+				if _, err := f.service.Finish(f.ctx, f.sess, target, started.VerificationID, f.delivery.code(destination)); err != nil {
+					t.Fatal("first ownership verification failed", err)
+				}
+				f.sess = f.freshSession(t)
+			}
+			q := db.New(f.pool)
+			params := db.GetCurrentContactEvidenceParams{UserID: f.user.ID, Channel: target}
+			original, err := q.GetCurrentContactEvidence(f.ctx, params)
+			if err != nil || len(original.EvidenceEncrypted) == 0 {
+				t.Fatal("no original evidence", err)
+			}
+			before := f.load(t)
+			started := f.start(t, target, destination)
+			code := f.delivery.code(destination)
+			if !started.ExpiresAt.After(time.Now()) {
+				t.Fatal("second ownership was not earned within its deadline")
+			}
+			if changed, err := f.service.Finish(f.ctx, f.sess, target, started.VerificationID, code); err != nil || !changed {
+				t.Fatal("fresh reverification did not commit", err)
+			}
+			if changed, err := f.service.Finish(f.ctx, f.sess, target, started.VerificationID, code); err == nil || changed {
+				t.Fatal("spent reverification changed state")
+			}
+			current, err := q.GetCurrentContactEvidence(f.ctx, params)
+			if err != nil || !bytes.Equal(original.EvidenceEncrypted, current.EvidenceEncrypted) || !bytes.Equal(original.PhoneEncrypted, current.PhoneEncrypted) {
+				t.Fatal("same-destination verification rewrote original evidence", err)
+			}
+			after := f.load(t)
+			if after.AuthVersion != before.AuthVersion+1 || after.LifecycleRevision != before.LifecycleRevision || f.intentCount(t) != 0 {
+				t.Fatal("reverification did not retain the security fence and unchanged lifecycle state")
+			}
+		})
 	}
 }
 

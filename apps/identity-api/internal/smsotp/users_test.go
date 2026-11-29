@@ -149,7 +149,11 @@ func smsTestProof(t *testing.T, cipher contactproof.Cipher, id uuid.UUID, channe
 	if channel == contactproof.Email {
 		method = contactproof.EmailLink
 	}
-	proof, err := contactproof.Seal(context.Background(), cipher, id, channel, destination, method, time.Now().Add(-time.Second))
+	origin := contactproof.OriginMaintenance
+	if method == contactproof.EmailLink {
+		origin = contactproof.OriginRegistration
+	}
+	proof, err := contactproof.Seal(context.Background(), cipher, id, channel, destination, method, time.Now().Add(-time.Second), origin)
 	if err != nil {
 		t.Fatal(err)
 	}

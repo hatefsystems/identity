@@ -441,7 +441,7 @@ func newProofFixture(t *testing.T) proofFixture {
 		t.Fatal(err)
 	}
 	f.database.user.PhoneEncrypted = phone
-	f.database.evidence[contactproof.Phone], err = contactproof.Seal(t.Context(), f.cipher, id, contactproof.Phone, "+989123456789", contactproof.SMSOTP, time.Now().UTC().Add(-time.Minute))
+	f.database.evidence[contactproof.Phone], err = contactproof.Seal(t.Context(), f.cipher, id, contactproof.Phone, "+989123456789", contactproof.SMSOTP, time.Now().UTC().Add(-time.Minute), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +450,7 @@ func newProofFixture(t *testing.T) proofFixture {
 
 func (f proofFixture) seal(t *testing.T, at time.Time) {
 	t.Helper()
-	blob, err := contactproof.Seal(t.Context(), f.cipher, f.database.user.ID, contactproof.Email, *f.database.user.Email, contactproof.EmailLink, at)
+	blob, err := contactproof.Seal(t.Context(), f.cipher, f.database.user.ID, contactproof.Email, *f.database.user.Email, contactproof.EmailLink, at, contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}

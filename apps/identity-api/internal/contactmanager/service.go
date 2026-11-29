@@ -614,7 +614,7 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if target == contactproof.Email {
 		method = contactproof.EmailOTP
 	}
-	evidence, err := contactproof.Seal(ctx, s.deps.Cipher, row.UserID, target, destination, method, verifiedAt)
+	evidence, err := contactproof.Seal(ctx, s.deps.Cipher, row.UserID, target, destination, method, verifiedAt, contactproof.OriginMaintenance)
 	if err != nil {
 		return false, ErrUnavailable
 	}
@@ -661,31 +661,43 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if err := s.validatePending(ctx, tx, q, sess, u, current, guard); err != nil {
 		return false, err
 	}
-	var count int64
-	if target == contactproof.Email {
-		count, err = q.SetUserEmailIfAuthorized(ctx, db.SetUserEmailIfAuthorizedParams{UserID: u.ID, Email: destination, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
-	} else {
-		count, err = q.SetManagedUserPhone(ctx, db.SetManagedUserPhoneParams{UserID: u.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: index, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
+	sameEmail := target == contactproof.Email && u.Email != nil && *u.Email == destination
+	sameIndex := target == contactproof.Phone && u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index
+	preserveEvidence := false
+	if sameEmail || sameIndex {
+		prior, err := contactproof.Read(ctx, q, s.deps.Cipher, u.ID, target)
+		if err != nil && !errors.Is(err, contactproof.ErrInvalid) {
+			return false, ErrUnavailable
+		}
+		preserveEvidence = prior != nil && prior.Destination == destination
 	}
-	if err != nil {
-		return false, writeError(err)
-	}
-	if count != 1 {
-		return false, ErrExpired
-	}
-	// Contact UPDATE must run first: the existing trigger invalidates old evidence.
-	if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: u.ID, Channel: target, EvidenceEncrypted: evidence}); err != nil {
-		return false, ErrUnavailable
+	if !preserveEvidence {
+		var count int64
+		if target == contactproof.Email {
+			count, err = q.SetUserEmailIfAuthorized(ctx, db.SetUserEmailIfAuthorizedParams{UserID: u.ID, Email: destination, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
+		} else {
+			count, err = q.SetManagedUserPhone(ctx, db.SetManagedUserPhoneParams{UserID: u.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: index, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
+		}
+		if err != nil {
+			return false, writeError(err)
+		}
+		if count != 1 {
+			return false, ErrExpired
+		}
+		// Contact UPDATE must run first: the existing trigger invalidates old evidence.
+		if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: u.ID, Channel: target, EvidenceEncrypted: evidence}); err != nil {
+			return false, ErrUnavailable
+		}
 	}
 	if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
 		return false, ErrUnavailable
 	}
-	if target == contactproof.Email && (u.Email == nil || *u.Email != destination) {
+	if target == contactproof.Email && !sameEmail {
 		if _, err := lifecycle.EnqueueEmailChange(ctx, q, u.ID, u.Status); err != nil {
 			return false, ErrUnavailable
 		}
 	}
-	count, err = q.ConsumeContactChangeAttempt(ctx, db.ConsumeContactChangeAttemptParams{Digest: current.Digest, UserID: u.ID, SessionID: current.SessionID, DpopJkt: current.DpopJkt, AuthVersion: current.AuthVersion, Target: current.Target})
+	count, err := q.ConsumeContactChangeAttempt(ctx, db.ConsumeContactChangeAttemptParams{Digest: current.Digest, UserID: u.ID, SessionID: current.SessionID, DpopJkt: current.DpopJkt, AuthVersion: current.AuthVersion, Target: current.Target})
 	if err != nil {
 		return false, ErrUnavailable
 	}

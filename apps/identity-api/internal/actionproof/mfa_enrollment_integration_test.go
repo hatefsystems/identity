@@ -228,7 +228,7 @@ func TestMFAEnrollmentProofRealPolicyAndCurrentBindingRefusals(t *testing.T) {
 			case "contact":
 				exec("DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel='email'", f.user.ID)
 			case "contact-time":
-				blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC().Add(-20*time.Second))
+				blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC().Add(-20*time.Second), contactproof.OriginRegistration)
 				if err != nil {
 					t.Fatal(err)
 				}

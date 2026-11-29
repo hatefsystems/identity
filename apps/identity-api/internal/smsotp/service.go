@@ -238,7 +238,7 @@ func (s *Service) Verify(ctx context.Context, userID uuid.UUID, authVersion int6
 		return err
 	}
 	verifiedAt := time.Now().UTC().Truncate(time.Microsecond)
-	evidence, err := contactproof.Seal(ctx, s.encryptor, userID, contactproof.Phone, phone, contactproof.SMSOTP, verifiedAt)
+	evidence, err := contactproof.Seal(ctx, s.encryptor, userID, contactproof.Phone, phone, contactproof.SMSOTP, verifiedAt, contactproof.OriginMaintenance)
 	if err != nil {
 		return ErrRestartRequired
 	}

@@ -1668,7 +1668,7 @@ func TestMFAMaintenanceOverlapsFencedAccountWritersBothOrdersIntegration(t *test
 							if err != nil {
 								t.Fatal(err)
 							}
-							evidence, err := contactproof.Seal(ctx, f.cipher, a.user.ID, contactproof.Phone, phone, contactproof.SMSOTP, time.Now())
+							evidence, err := contactproof.Seal(ctx, f.cipher, a.user.ID, contactproof.Phone, phone, contactproof.SMSOTP, time.Now(), contactproof.OriginMaintenance)
 							if err != nil {
 								t.Fatal(err)
 							}

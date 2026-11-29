@@ -407,6 +407,12 @@ jobs:
     name: Frontend checks and build
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      FRONTEND_NPM_VERSION: '11.21.0'
+      FRONTEND_NODE_MODULES_PATHS: |
+        node_modules
+        apps/*/node_modules
+        libs/*/node_modules
 
     steps:
       - name: Check out repository
@@ -415,20 +421,79 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js 24
+        id: frontend-node
         uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: npm
+          package-manager-cache: false
 
       - name: Validate image metadata
         id: image
         run: node .github/scripts/release-images.mjs metadata
 
-      - name: Set up npm 11 and workspace dependencies
+      - name: Set up pinned npm and start dependency timing
+        id: frontend-npm
+        shell: bash
         run: |
-          npm install --global npm@11.21.0
-          npm --version
-          npm ci
+          printf 'started=%s\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
+          npm install --global "npm@$FRONTEND_NPM_VERSION"
+          test "$(npm --version)" = "$FRONTEND_NPM_VERSION"
+          printf 'image=%s\nrestore-started=%s\n' "${ImageVersion:-}" "$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore installed frontend dependencies
+        id: frontend-dependencies
+        if: steps.frontend-npm.outputs.image != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FRONTEND_NODE_MODULES_PATHS }}
+          # Bump the namespace if install flags or the runner environment change.
+          key: frontend-node-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.frontend-npm.outputs.image }}-${{ steps.frontend-node.outputs.node-version }}-npm${{ env.FRONTEND_NPM_VERSION }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc', 'apps/*/package.json', 'apps/*/.npmrc', 'libs/*/package.json', 'libs/*/.npmrc') }}
+
+      - name: Record installed-cache restore time
+        id: frontend-restore-time
+        env:
+          RESTORE_STARTED: ${{ steps.frontend-npm.outputs.restore-started }}
+        run: printf 'seconds=%s\n' "$(( $(date +%s) - RESTORE_STARTED ))" >> "$GITHUB_OUTPUT"
+
+      - name: Restore npm download cache on an installed-cache miss
+        if: steps.frontend-dependencies.outcome != 'success' || steps.frontend-dependencies.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install frontend dependencies from the lockfile
+        id: frontend-clean-install
+        if: steps.frontend-dependencies.outcome != 'success' || steps.frontend-dependencies.outputs.cache-hit != 'true'
+        shell: bash
+        run: time npm ci --include=dev --include=optional --no-audit
+
+      # Keep the advisory report from npm ci on both cold and warm paths.
+      - name: Report frontend dependency advisories
+        continue-on-error: true
+        run: npm audit --include=dev --include=optional
+
+      - name: Summarize frontend dependency preparation
+        env:
+          PREPARATION_STARTED: ${{ steps.frontend-npm.outputs.started }}
+          RESTORE_SECONDS: ${{ steps.frontend-restore-time.outputs.seconds }}
+          RESTORE_OUTCOME: ${{ steps.frontend-dependencies.outcome }}
+          CACHE_HIT: ${{ steps.frontend-dependencies.outputs.cache-hit }}
+        run: |
+          path='clean install'
+          if [[ "$RESTORE_OUTCOME" == success && "$CACHE_HIT" == true ]]; then path='exact cache hit'; fi
+          printf '### Frontend dependency timing\n\n- Path: %s\n- Installed-cache stage: %s s (%s)\n- Total preparation (includes npm setup, restore, any install and audit; excludes cache upload): %s s\n' \
+            "$path" "$RESTORE_SECONDS" "$RESTORE_OUTCOME" "$(( $(date +%s) - PREPARATION_STARTED ))" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save clean installed frontend dependencies on main
+        if: >-
+          github.repository == 'hatefsystems/identity' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.frontend-clean-install.outcome == 'success' && steps.frontend-dependencies.outputs.cache-primary-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FRONTEND_NODE_MODULES_PATHS }}
+          key: ${{ steps.frontend-dependencies.outputs.cache-primary-key }}
 
       - name: Test CI release and container policies
         run: npm exec -- nx exec -p schemas -- node --test "$GITHUB_WORKSPACE"/.github/scripts/*.test.mjs

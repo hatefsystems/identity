@@ -412,7 +412,7 @@ func (f *realLoginFixture) contact(t *testing.T, id uuid.UUID, channel, destinat
 			t.Fatal(err)
 		}
 	}
-	blob, err := contactproof.Seal(f.ctx, f.cipher, id, channel, destination, method, time.Now().Add(-time.Second))
+	blob, err := contactproof.Seal(f.ctx, f.cipher, id, channel, destination, method, time.Now().Add(-time.Second), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}

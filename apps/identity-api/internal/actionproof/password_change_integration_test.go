@@ -154,7 +154,7 @@ func TestPasswordChangeConsumerRechecksAfterLockWaitIntegration(t *testing.T) {
 				_, err = writer.Exec(f.ctx, "UPDATE users SET auth_version=auth_version+1 WHERE id=$1", f.user.ID)
 			case "contact":
 				var evidence []byte
-				evidence, err = contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC().Add(-20*time.Second))
+				evidence, err = contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC().Add(-20*time.Second), contactproof.OriginRegistration)
 				if err == nil {
 					err = db.New(writer).PutContactVerificationEvidence(f.ctx, db.PutContactVerificationEvidenceParams{UserID: f.user.ID, Channel: contactproof.Email, EvidenceEncrypted: evidence})
 				}

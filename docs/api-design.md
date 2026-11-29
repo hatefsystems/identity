@@ -316,16 +316,18 @@ limit, rounded down without renewal, lock-wait or retry extension. Foreign
 account/session/JKT/target attempts do not burn legitimate code budgets.
 
 Contact values are saved before fresh exact evidence so the invalidation trigger
-cannot erase the new provenance. Evidence records the successful server ownership
-verification instant, at UTC microsecond precision, with truthful `email_otp` or
-`sms_otp` method; existing `email_link` evidence remains readable. A real value or
-provenance change advances auth version once, including deliberate same-value
-reverification. A real primary-email value change also advances lifecycle revision
-once and enqueues one metadata-only `email` update; phone/evidence-only changes do
-not. Existing credentials, immutable identity, last evidenced primary contact and
-privileged/MFA protection remain preserved. Backup fields and timestamps alone
-are not survivors. Missing provenance is unknown, not fabricated; independent
-strong authority plus fresh exact ownership can repair target provenance.
+cannot erase the new provenance. Evidence for a new association records the
+server's successful ownership verification instant at UTC microsecond precision,
+`maintenance` origin, and the `email_otp` or `sms_otp` method. A fresh verification
+of an unchanged, already evidenced canonical destination consumes the attempt and
+advances auth version once without replacing the original evidence, changing the
+stored destination, or advancing lifecycle revision. The same code cannot do either
+again. A real primary-email value change advances lifecycle revision once and
+enqueues one metadata-only `email` update. Existing credentials, immutable identity,
+last evidenced primary contact and privileged/MFA protection remain preserved.
+Backup fields and timestamps alone are not survivors. Independent strong authority
+plus fresh exact ownership can repair missing or unreadable target evidence, but
+cannot supply registration origin. See [current contact evidence](data-architecture.md#current-contact-evidence-t14).
 
 **Temporary email-removal gate:** removing a present primary email returns
 `409 {error:"email_removal_unavailable"}`, including when verified phone, username

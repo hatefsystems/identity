@@ -426,7 +426,7 @@ func TestLoginFixtureVerifiedContactsUseProductionEvidenceBindings(t *testing.T)
 		{contactproof.Email, "login@" + fixtureRunID + ".example.test", contactproof.EmailLink},
 		{contactproof.Phone, "+989123456789", contactproof.SMSOTP},
 	} {
-		blob, err := contactproof.Seal(ctx, cipher, id, proof.channel, proof.destination, proof.method, time.Now())
+		blob, err := contactproof.Seal(ctx, cipher, id, proof.channel, proof.destination, proof.method, time.Now(), contactproof.OriginRegistration)
 		if err != nil || bytes.Contains(blob, []byte(proof.destination)) {
 			t.Fatal("contact proof was not protected")
 		}

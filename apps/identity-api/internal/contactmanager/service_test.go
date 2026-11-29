@@ -152,7 +152,11 @@ func TestCurrentContactViewNeverFabricatesEvidence(t *testing.T) {
 	id := uuid.New()
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	for _, method := range []string{contactproof.EmailLink, contactproof.EmailOTP} {
-		blob, err := contactproof.Seal(t.Context(), s.deps.Cipher, id, "email", "person@example.invalid", method, at)
+		origin := contactproof.OriginRegistration
+		if method == contactproof.EmailOTP {
+			origin = contactproof.OriginMaintenance
+		}
+		blob, err := contactproof.Seal(t.Context(), s.deps.Cipher, id, "email", "person@example.invalid", method, at, origin)
 		if err != nil {
 			t.Fatal(err)
 		}

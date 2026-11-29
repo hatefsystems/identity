@@ -28,11 +28,17 @@ func proofCipher(t *testing.T) Cipher {
 
 func TestEvidenceExactBindingAndOriginalTime(t *testing.T) {
 	cipher, id := proofCipher(t), uuid.New()
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	for _, tc := range []struct{ channel, destination, method string }{
-		{Email, "person@example.test", EmailLink}, {Email, "person@example.test", EmailOTP}, {Phone, "+989123456789", SMSOTP},
+	at := time.Date(2021, time.March, 21, 0, 0, 0, 123456789, time.FixedZone("test", 12600))
+	for _, tc := range []struct {
+		channel, destination, method string
+		origin                       Origin
+	}{
+		{Email, "person@example.test", EmailLink, OriginRegistration},
+		{Email, "person@example.test", EmailOTP, OriginMaintenance},
+		{Phone, "+989123456789", SMSOTP, OriginRegistration},
+		{Phone, "+989123456789", SMSOTP, OriginMaintenance},
 	} {
-		blob, err := Seal(t.Context(), cipher, id, tc.channel, tc.destination, tc.method, at)
+		blob, err := Seal(t.Context(), cipher, id, tc.channel, tc.destination, tc.method, at, tc.origin)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +46,7 @@ func TestEvidenceExactBindingAndOriginalTime(t *testing.T) {
 			t.Fatal("destination persisted unprotected")
 		}
 		evidence, err := Open(t.Context(), cipher, blob, id, tc.channel, tc.destination)
-		if err != nil || evidence == nil || evidence.Method != tc.method || !evidence.VerifiedAt.Equal(at) {
+		if err != nil || evidence == nil || evidence.Method != tc.method || evidence.Origin != tc.origin || evidence.VerifiedAt.Format(time.RFC3339Nano) != "2021-03-20T20:30:00.123456Z" {
 			t.Fatal("original proof time/method lost", err)
 		}
 		for _, mismatch := range []struct {
@@ -68,7 +74,7 @@ func TestEvidenceAbsentUnreadableAndCrossPurpose(t *testing.T) {
 	if e, err := Open(t.Context(), cipher, make([]byte, 90), id, Email, "person@example.test"); e != nil || !errors.Is(err, ErrInvalid) {
 		t.Fatal("unreadable evidence confused with absence")
 	}
-	plain, err := json.Marshal(Evidence{"private_profile", id, Email, "person@example.test", EmailLink, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)})
+	plain, err := json.Marshal(Evidence{"private_profile", id, Email, "person@example.test", EmailLink, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), OriginRegistration})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,24 +88,53 @@ func TestEvidenceAbsentUnreadableAndCrossPurpose(t *testing.T) {
 	}
 }
 
-func TestEmailOTPMethodCannotBeRelabeledOrUsedForPhone(t *testing.T) {
+func TestEvidenceRejectsInvalidOriginMethodAndDestination(t *testing.T) {
 	cipher, id := proofCipher(t), uuid.New()
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	for _, tc := range []struct{ channel, destination, method string }{
-		{Phone, "+989123456789", EmailOTP}, {Email, "owner@example.test", SMSOTP}, {Email, "owner@example.test", "otp"},
+	for _, tc := range []struct {
+		channel, destination, method string
+		origin                       Origin
+	}{
+		{Phone, "+989123456789", EmailOTP, OriginMaintenance},
+		{Email, "owner@example.test", SMSOTP, OriginMaintenance},
+		{Email, "owner@example.test", "otp", OriginMaintenance},
+		{Email, "owner@example.test", EmailOTP, OriginRegistration},
+		{Email, "owner@example.test", EmailLink, OriginMaintenance},
+		{Phone, "+989123456789", SMSOTP, OriginUnknown},
+		{Phone, "+989123456789", SMSOTP, "unrecognized"},
+		{Email, "owner@EXAMPLE.test", EmailLink, OriginRegistration},
+		{Phone, "+98 9123456789", SMSOTP, OriginRegistration},
 	} {
-		if _, err := Seal(t.Context(), cipher, id, tc.channel, tc.destination, tc.method, at); err != ErrInvalid {
-			t.Fatal("untruthful channel/method evidence admitted", err)
+		if _, err := Seal(t.Context(), cipher, id, tc.channel, tc.destination, tc.method, at, tc.origin); err != ErrInvalid {
+			t.Fatal("invalid origin, method, channel or canonical destination admitted", err)
 		}
 	}
-	blob, err := Seal(t.Context(), cipher, id, Email, "owner@example.test", EmailOTP, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		e, err := Open(t.Context(), cipher, blob, id, Email, "owner@example.test")
-		if err != nil || e == nil || e.Method != EmailOTP || !e.VerifiedAt.Equal(at) {
-			t.Fatal("durable evidence read renewed time or fabricated link method", err)
+}
+
+func TestReadExistingEvidenceWithoutInferringRegistration(t *testing.T) {
+	cipher, id := proofCipher(t), uuid.New()
+	at := time.Date(2021, time.March, 21, 0, 0, 0, 123456000, time.UTC)
+	for _, tc := range []struct{ channel, destination, method string }{
+		{Email, "person@example.test", EmailLink}, {Email, "person@example.test", EmailOTP}, {Phone, "+989123456789", SMSOTP},
+	} {
+		for _, version := range []string{purposeV1, purposeV2} {
+			plain, err := json.Marshal(Evidence{version, id, tc.channel, tc.destination, tc.method, at, OriginUnknown})
+			if err != nil {
+				t.Fatal(err)
+			}
+			blob, err := cipher.Encrypt(t.Context(), plain)
+			clear(plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Open(t.Context(), cipher, blob, id, tc.channel, tc.destination)
+			if version == purposeV1 {
+				if err != nil || got == nil || got.Method != tc.method || got.Origin != OriginUnknown || got.VerifiedAt != at {
+					t.Fatal("existing method/time lost or registration origin inferred", err)
+				}
+			} else if got != nil || !errors.Is(err, ErrInvalid) {
+				t.Fatal("v2 proof without origin acquired authority")
+			}
 		}
 	}
 }

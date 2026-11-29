@@ -199,7 +199,7 @@ func TestProfileServiceOptionalEmail(t *testing.T) {
 func TestProfileEmailVerificationRequiresExactEvidence(t *testing.T) {
 	s, d := fixture(t)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	blob, err := contactproof.Seal(t.Context(), s.cipher, d.row.ID, contactproof.Email, *d.row.Email, contactproof.EmailLink, at)
+	blob, err := contactproof.Seal(t.Context(), s.cipher, d.row.ID, contactproof.Email, *d.row.Email, contactproof.EmailLink, at, contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}

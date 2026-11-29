@@ -182,7 +182,7 @@ func TestAdminEvidenceEligibilityAndDisabledAdminAuthorityIntegration(t *testing
 		t.Fatalf("load owned evidence contact: %v", err)
 	}
 	email := *user.Email
-	proof, err := contactproof.Seal(t.Context(), f.enc, actor, contactproof.Email, email, contactproof.EmailLink, time.Now().UTC())
+	proof, err := contactproof.Seal(t.Context(), f.enc, actor, contactproof.Email, email, contactproof.EmailLink, time.Now().UTC(), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}

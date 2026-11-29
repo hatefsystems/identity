@@ -35,6 +35,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
@@ -68,7 +69,7 @@ type signupFailureRow struct {
 }
 
 func signupMutation(sql string) bool {
-	for _, name := range []string{"CreateUser", "AdvanceUserLifecycleRevision", "InsertLifecycleEvent", "AssignUsername", "SetWebauthnUserHandle", "CreateWebauthnCredential", "SetUserPhone", "CompleteRegistrationAttempt", "SaveRegistrationAttempt"} {
+	for _, name := range []string{"CreateUser", "AdvanceUserLifecycleRevision", "InsertLifecycleEvent", "AssignUsername", "SetWebauthnUserHandle", "CreateWebauthnCredential", "SetUserPhone", "PutContactVerificationEvidence", "CompleteRegistrationAttempt", "SaveRegistrationAttempt"} {
 		if strings.HasPrefix(sql, "-- name: "+name+" ") {
 			return true
 		}
@@ -575,6 +576,10 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 	}
 	options := f.prove(t, a, phone)
 	f.assertInventory(t, 0, 0, 0)
+	var emailAt, phoneAt time.Time
+	if err := f.database.QueryRow(f.ctx, `SELECT email_verified_at, phone_verified_at FROM registration_attempts WHERE id=$1`, a.AttemptID).Scan(&emailAt, &phoneAt); err != nil {
+		t.Fatal("missing successful HTTP verification times", err)
+	}
 	auth := newSignupAuthenticator(t, options)
 	credential := auth.credential(t, options, true)
 	f.database.unknownCommit.Store(true)
@@ -594,9 +599,22 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 		t.Fatal("changed completed request accepted")
 	}
 	f.assertInventory(t, 1, 1, 1)
-	user, err := db.New(f.database.Pool).GetUserByEmail(f.ctx, email)
+	q := db.New(f.database.Pool)
+	user, err := q.GetUserByEmail(f.ctx, email)
 	if err != nil || user.PasswordHash != nil || user.LifecycleRevision != 1 || !bytes.Equal(user.WebauthnUserHandle, auth.handle) {
 		t.Fatal("account birth mapping incomplete")
+	}
+	for _, expected := range []struct {
+		channel, destination, method string
+		at                           time.Time
+	}{
+		{contactproof.Email, email, contactproof.EmailLink, emailAt},
+		{contactproof.Phone, phone, contactproof.SMSOTP, phoneAt},
+	} {
+		evidence, err := contactproof.Read(f.ctx, q, f.cipher, user.ID, expected.channel)
+		if err != nil || evidence == nil || evidence.Destination != expected.destination || evidence.Method != expected.method || evidence.Origin != contactproof.OriginRegistration || !evidence.VerifiedAt.Equal(expected.at) {
+			t.Fatal("account evidence did not preserve the earned HTTP proof", err)
+		}
 	}
 	name, err := f.usernames.Get(f.ctx, user.ID, user.AuthVersion)
 	if err != nil || name == nil || !strings.HasPrefix(name.Display, "\u0639\u0644\u064a.\u0645\u0624\u0645\u0646\u06cc.") {
@@ -619,7 +637,7 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 
 func TestRegistrationSQLFailureAfterEveryBirthWriteIntegration(t *testing.T) {
 	f := newSignupIntegration(t)
-	for write := int32(1); write <= 8; write++ {
+	for write := int32(1); write <= 10; write++ {
 		t.Run(fmt.Sprintf("write_%d", write), func(t *testing.T) {
 			phone := signupRandomPhone(t)
 			a := f.start(t, uuid.NewString()+"@example.com", phone)
@@ -635,6 +653,10 @@ func TestRegistrationSQLFailureAfterEveryBirthWriteIntegration(t *testing.T) {
 			}
 			f.database.failAfter.Store(0)
 			f.assertInventory(t, 0, 0, 0)
+			var proofs int
+			if err := f.database.QueryRow(f.ctx, `SELECT count(*) FROM contact_verification_evidence`).Scan(&proofs); err != nil || proofs != 0 {
+				t.Fatal("failed birth left contact verification evidence", err)
+			}
 			result, err := f.service.Result(f.ctx, a)
 			if err != nil || result.State != "pending" {
 				t.Fatal("failed birth changed durable outcome")

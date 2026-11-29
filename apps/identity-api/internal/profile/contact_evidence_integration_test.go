@@ -16,7 +16,7 @@ import (
 
 func putEmailProof(t *testing.T, f profileDatabase, id uuid.UUID, destination string) []byte {
 	t.Helper()
-	blob, err := contactproof.Seal(f.ctx, f.service.cipher, id, contactproof.Email, destination, contactproof.EmailLink, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond))
+	blob, err := contactproof.Seal(f.ctx, f.service.cipher, id, contactproof.Email, destination, contactproof.EmailLink, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestPhoneEvidenceProtectedReplacementInvalidatesIntegration(t *testing.T) {
 	if _, err := q.SetUserPhone(f.ctx, db.SetUserPhoneParams{ID: u.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: &index}); err != nil {
 		t.Fatal(err)
 	}
-	blob, err := contactproof.Seal(f.ctx, f.service.cipher, u.ID, contactproof.Phone, phone, contactproof.SMSOTP, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond))
+	blob, err := contactproof.Seal(f.ctx, f.service.cipher, u.ID, contactproof.Phone, phone, contactproof.SMSOTP, time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), contactproof.OriginRegistration)
 	if err != nil {
 		t.Fatal(err)
 	}

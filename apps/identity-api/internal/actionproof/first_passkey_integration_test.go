@@ -139,7 +139,7 @@ func TestFirstPasskeyFinalContactPolicyAndCurrentDeadlineIntegration(t *testing.
 			}
 			switch scenario {
 			case "contact-time":
-				blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC())
+				blob, err := contactproof.Seal(f.ctx, f.service.deps.Cipher, f.user.ID, contactproof.Email, *f.user.Email, contactproof.EmailLink, time.Now().UTC(), contactproof.OriginRegistration)
 				if err != nil {
 					t.Fatal(err)
 				}

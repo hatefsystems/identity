@@ -746,7 +746,7 @@ func seedMobileOnlyContact(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID
 	if err != nil {
 		return errors.New("cannot protect fixture phone")
 	}
-	evidence, err := contactproof.Seal(ctx, cipher, id, contactproof.Phone, phone, contactproof.SMSOTP, time.Now())
+	evidence, err := contactproof.Seal(ctx, cipher, id, contactproof.Phone, phone, contactproof.SMSOTP, time.Now(), contactproof.OriginMaintenance)
 	if err != nil {
 		return errors.New("cannot seal fixture phone evidence")
 	}
