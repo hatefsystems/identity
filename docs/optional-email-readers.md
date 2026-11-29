@@ -207,8 +207,10 @@ temporary browser profiles were removed.
 
 ### Independent accessibility review
 
-T13-C01 remains open. The assigned accessibility reviewer needs to record the
-independent assessment required by [the UX audit release gates](localization.md#ux-audit-release-gates).
+T13-C01 remains open for pre-launch release acceptance. On 2026-11-29, the
+project owner deferred the independent human review to that phase. No reviewer
+is currently assigned. Before release, the assigned reviewer needs to record
+the assessment required by [the UX audit release gates](localization.md#ux-audit-release-gates).
 Use a disposable fixture with absent email and display name in both locales.
 Use native Tab, Shift+Tab and Enter to reach Profile and navigate the form.
 Record the focus order and visible focus, the screen reader's announcements
@@ -219,5 +221,9 @@ LTR order and retains its exact text. Include the reviewer, platform, browser
 and assistive-technology versions and both locale outcomes.
 
 The history test records the private route's observed Chromium cache exclusion.
-A cached private-profile restore remains unobserved. T41C owns production
-activation and the T27 present-email removal gate remains in effect.
+A cached private-profile restore remains unobserved. Preserve the private
+route's `Cache-Control: private, no-store` policy during release verification.
+[The backlog](../.github/tasks/registration-single-contract-tasks.md#t14) allows
+T14 development to proceed on the verified T13 contract while release acceptance
+is pending. T41C owns production activation and the T27 present-email removal
+gate remains in effect.
