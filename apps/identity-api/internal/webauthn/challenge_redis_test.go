@@ -450,7 +450,7 @@ func exerciseRedisChallengeServiceFlows(t *testing.T, newStores func(*testing.T)
 				store.now = f.svc.now
 			}
 			f.svc.challenges = stores[0]
-			other, err := New(testConfig(), f.users, f.creds, stores[1])
+			other, err := New(testConfig(), f.users, f.creds, stores[1], WithPrimaryEmailBinding(verifiedFixtureEmail))
 			if err != nil {
 				t.Fatal(err)
 			}

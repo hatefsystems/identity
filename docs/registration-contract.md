@@ -122,9 +122,9 @@ and final mutations consume only the matching ownership code before read-only
 locked revalidation. Fresh `email_otp` evidence is truthful and existing
 `email_link`/`sms_otp` readers remain valid. Signup codes/tokens/receipts and `/result`
 cannot authorize or reconcile maintenance, and no registration request or stage
-changes. Present-email removal remains operation-gated on T28/T41; already-NULL
-accounts are supported without fabricated email or verification. Implementation
-and verification evidence are separate from real delivery or release activation.
+changes. Present-email removal remains gated by T41C. Already-NULL accounts retain their
+typed absence and lack of email verification. The [T13 reader inventory](optional-email-readers.md)
+covers these readers. Public registration still requires both email and mobile.
 
 ## Username Namespace
 

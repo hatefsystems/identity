@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
@@ -28,6 +29,7 @@ const uniqueViolationSQLState = "23505"
 // bound one returned by db.New(tx) — so runInTx can execute the very same calls
 // inside or outside a transaction without a second interface.
 type Store interface {
+	contactproof.EvidenceReader
 	GetUserByID(ctx context.Context, id uuid.UUID) (db.User, error)
 	CountActiveRecoveryCodes(ctx context.Context, userID uuid.UUID) (int64, error)
 	CreateRecoveryCodes(ctx context.Context, arg []db.CreateRecoveryCodesParams) (int64, error)
@@ -287,6 +289,10 @@ func (s *Service) Verify(ctx context.Context, userID uuid.UUID, code, clientIP s
 // VerifyWithVersion returns the authorization version captured while the user
 // and recovery code are locked, never a later version observed after a ban.
 func (s *Service) VerifyWithVersion(ctx context.Context, userID uuid.UUID, code, clientIP string) (int64, error) {
+	return s.verifyWithVersion(ctx, userID, code, clientIP, nil)
+}
+
+func (s *Service) verifyWithVersion(ctx context.Context, userID uuid.UUID, code, clientIP string, authorize func(Store, db.User) error) (int64, error) {
 	if err := s.checkRateLimits(ctx, userID, clientIP, "verify"); err != nil {
 		return 0, err
 	}
@@ -308,6 +314,11 @@ func (s *Service) VerifyWithVersion(ctx context.Context, userID uuid.UUID, code,
 		user, err := s.lockUserForRegeneration(ctx, store, userID)
 		if err != nil {
 			return err
+		}
+		if authorize != nil {
+			if err := authorize(store, user); err != nil {
+				return err
+			}
 		}
 		version = user.AuthVersion
 		row, err := store.GetActiveRecoveryCodeForUpdate(ctx, db.GetActiveRecoveryCodeForUpdateParams{

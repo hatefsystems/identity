@@ -29,7 +29,7 @@ export function profileResponse(value: unknown): Profile {
   const name = text(profile.display_name, 160);
   if (normalizeName(name) !== name) throw new PortalError('invalid_response');
   const email = profile.email === null ? null : text(profile.email, 320);
-  if (email === '') throw new PortalError('invalid_response');
+  if (typeof email === 'string' && /^\p{White_Space}*$/u.test(email)) throw new PortalError('invalid_response');
   return {
     id: identifier(profile.id),
     email,

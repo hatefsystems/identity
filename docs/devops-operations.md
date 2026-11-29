@@ -53,8 +53,9 @@ These are current schema capabilities, not migrations implementing SEC01-SEC16.
 | 10      | `00010_mfa_enrollment_authorization.sql`               |
 | 11      | `00011_contact_management.sql`                         |
 | 12      | `00012_private_profile_revision.sql`                    |
+| 13      | `00013_reject_whitespace_only_email.sql`                |
 
-Current `migrate up` applies known packaged versions through 12 in
+Current `migrate up` applies known packaged versions through 13 in
 `public.identity_schema_version`. ALL legacy `public.goose_db_version` targets
 are refused regardless of their version or apparent equivalence; untracked nonempty
 application schemas and contradictory histories also fail closed. There is no
@@ -82,7 +83,7 @@ the revision-aware API when reopening private-profile traffic.
    Wire formats and existing consumer-first v1/v2 compatibility rules are unchanged.
 3. Set the scoped migration `DATABASE_URL` and run `identity-api:migrate-status` then
    `identity-api:migrate-up` through workspace-local Nx. Status/version are read-only;
-   fresh `up` records versions 1 through 12. Repeated `up` verifies a no-op. Do not stamp, rename
+   fresh `up` records versions 1 through 13. Repeated `up` verifies a no-op. Do not stamp, rename
    or clear metadata after refusal. Verify packaged embedded inventory and final
    schema before starting compatible binaries.
 4. Provision separate non-owner roles, exact grants/RLS, approved governance, both
@@ -257,6 +258,34 @@ owner must run final combined-source gates from
 toolchains. Historical acceptance remains unchanged and is not T26 evidence.
 Real email/SMS receipt, physical-authenticator use, independent Persian security
 wording review and deployed-ingress acceptance remain separately unverified.
+
+## Optional email reader rollout (T13)
+
+Migration 6 supplies nullable storage and original contact evidence. Deploy and
+verify nullable readers before admitting any newly eligible email-absent account
+population. Use the [reader inventory](optional-email-readers.md) to check
+bootstrap, protobuf presence, principal types, contact evidence, audit and
+lifecycle records, and queued notification readers. A consumer that requires an
+email, infers a human from a CLIENT subject, or cannot read queued work prevents
+activation. T41C owns the independent activation decision and the T27 gate
+remains enforced.
+
+Migration 13 tightens the whitespace-only check. PostgreSQL validates existing
+rows before recording version 13 and aborts on a violation. Investigate any such
+row through the authorized data process before retrying. The migration keeps
+the original nullable column, unique index, contact evidence and outboxes.
+
+Rollback compatible application/readers independently of the schema. Keep
+version 13 installed and retain the existing v1/v2 notification and lifecycle
+readers as long as corresponding work can be delivered or replayed. An older
+migrator may reject the newer lineage. Use the version-aware migrator for schema
+operations. Keep accepted signed events, outbox bytes, recipient roles/addresses,
+tokens, locales and absolute deadlines in place. The application rollback base
+must also enforce verified email identification. Keep older replicas that
+cannot enforce that policy out of named sign-in and recovery traffic during
+cutover. Let prior UUID-only recovery transactions expire and have callers start
+a fresh ceremony after an application change. Pending named passkey ceremonies
+without an email association binding also require a fresh start.
 
 ## Primary Contact Maintenance (T27)
 

@@ -46,8 +46,9 @@ There are **42 primary IDs, 65 executable target records, seven aggregate aliase
 and one excluded ID: 73 distinct IDs in total**. This is not a fixed 42-task
 implementation count. Aggregates select no implicit implementation; callers must
 name their executable children. Planned work requires owner authorization and
-independently completed dependencies. Blocked names an approval, lifecycle or
-acceptance prerequisite. A dated documentation delivery establishes only the
+independently completed development dependencies. Explicitly deferred pre-launch
+requirements remain release dependencies. Blocked names an approval, lifecycle
+or acceptance prerequisite. A dated documentation delivery establishes only the
 recorded documentation evidence.
 
 | Primary ID | Target Executable IDs / Alias     | Historical T Status                                 | Target Disposition                                    |
@@ -64,8 +65,8 @@ recorded documentation evidence.
 | T10        | T10                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T11        | T11                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T12        | Excluded; no executable record    | Excluded by original purpose and AGENTS.md          | Out of scope, no claim lane                           |
-| T13        | T13                               | No explicit status recorded                         | Planned truthful optional email                       |
-| T14        | T14                               | No explicit status recorded                         | Planned exact verified-contact evidence               |
+| T13        | T13                               | No explicit status recorded                         | Implemented. Pre-launch release acceptance pending   |
+| T14        | T14                               | No explicit status recorded                         | Planned. Development may proceed on the verified T13 contract. |
 | T15        | T15                               | No explicit status recorded                         | Planned unchanged exact-byte hashing                  |
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
@@ -141,6 +142,10 @@ implementation DAG, not numerical ordering; each row waits on earlier rows only.
 T04A supports development against disposable PostgreSQL. T18/T18A and T31/T32/T35
 depend on T04A. T04B is a mandatory pre-launch dependency of T42 and carries
 the actual-target preflight and separately authorized activation evidence.
+
+T14 may proceed on the verified T13 storage and reader contract. The open
+T13-C01 pre-launch release criteria remain required for T42. T41C keeps its own
+activation gates.
 
 T34's shell can proceed after T01 but cannot enable final submission. T38D can
 proceed after T11/T13 without waiting for unrelated recovery UI.
@@ -870,7 +875,7 @@ T10-C01 and hosted evidence.
 
 | Section                         | Requirement                                                                                                                            |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T13 - Represent Absent Email Truthfully. Status: Planned.                                                                              |
+| ID/title                        | T13 - Represent Absent Email Truthfully. Implemented and verified locally. Pre-launch release acceptance pending.                                                                              |
 | Objective                       | Preserve actual optional-email readers and remove fabricated-email assumptions only after compatible reader inventory.                 |
 | Scope                           | Models/adapters/bootstrap/presentation/SQL nullable email, optional protobuf field and current present/absent privacy behavior.        |
 | Explicit out of scope           | Fabricated mailbox/empty digest, protobuf field removal, phone-only launch, T27 gate retirement or silent notification fallback.       |
@@ -884,17 +889,21 @@ T10-C01 and hosted evidence.
 | Concurrency/failure tests       | T13-X01: reader-first/schema transition and rollback preserve actual stored/queued contracts; incompatible reader prevents activation. |
 | Browser/accessibility tests     | T13-B01: GATE03 truthful absent email/name states expose no inferred identity and retain technical LTR bytes.                          |
 | Documentation updates           | T13-D01: inventory actual optional readers and link T41C full lifecycle activation gate; do not erase current nullable support.        |
-| Completion criteria             | T13-C01: GATE01/GATE03 and compatible reader evidence; mobile-only production stays blocked on T41C.                                   |
+| Completion criteria             | T13-C01: GATE01/GATE03 and compatible reader evidence. Outstanding acceptance is a pre-launch release gate. Mobile-only production stays blocked on T41C.                                   |
+
+**Implementation and verification.** The existing nullable storage, optional protobuf field 2, and bootstrap NULL projection were exercised with disposable PostgreSQL and real API clients. Migration 13 closes the whitespace-only storage gap. Named sign-in and email-based recovery require the exact current verified association. Both English and Persian Chromium suites passed their automated checks. The [reader inventory and verification record](../../docs/optional-email-readers.md#verification) lists the commands, outcomes, skips and teardown. Local native zoom, text scaling, keyboard navigation and Orca speech output were observed in both locales. A native history follow-up restored cacheable control pages and confirmed the private profile revalidated after contact removal and session expiry. Chromium excluded the private route from back/forward cache under its existing policy. Independent accessibility review is pending and a cached private-profile restore remains unobserved.
+
+**Owner decision, 2026-11-29.** T13-C01 remains open for pre-launch release acceptance. The owner deferred the independent human accessibility assessment and classified the outstanding acceptance as release requirements. T14 development may proceed on the verified T13 storage and reader contract. Record native history behavior under the existing `no-store` policy in release evidence. T41C remains blocked, and the T27 present-email removal gate stays enforced.
 
 ### T14
 
 | Section                         | Requirement                                                                                                                                          |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T14 - Persist Exact Contact Verification Evidence. Status: Planned.                                                                                  |
+| ID/title                        | T14 - Persist Exact Contact Verification Evidence. Planned. Development may proceed.                                                                                  |
 | Objective                       | Treat ownership as server-recorded destination-specific provenance, not account status or populated text.                                            |
 | Scope                           | Exact canonical email/mobile association, proof method/time, current verification state and invalidation on change/removal.                          |
 | Explicit out of scope           | Provenance backfill, assuming old unknown history eligible, cooldown implementation T27A, login by mobile or new contact schema in a second service. |
-| Dependencies                    | T13.                                                                                                                                                 |
+| Dependencies                    | T13 technical implementation and verification.                                                                                                                                                 |
 | Security invariants             | SEC01, SEC08, SEC09, SEC10.                                                                                                                          |
 | Authorization requirements      | Verification proves only its account/channel/destination/purpose; new ownership cannot authorize changing old contact.                               |
 | Functional acceptance           | T14-F01: each verified current association carries original server time/method; initial registration provenance is explicit and immutable.           |

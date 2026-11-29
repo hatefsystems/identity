@@ -2,8 +2,12 @@ package webauthn
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 )
 
 func TestNamedLoginCanonicalEmailMatchesRealAndDecoyIdentities(t *testing.T) {
@@ -45,5 +49,30 @@ func TestNamedLoginInvalidEmailDoesNotAllocateADecoy(t *testing.T) {
 		if _, err := f.svc.BeginLogin(f.ctx(), email); !errors.Is(err, ErrInvalidResponse) {
 			t.Fatalf("invalid identity accepted: %v", err)
 		}
+	}
+}
+
+func TestNamedLoginRequiresCurrentBoundEvidence(t *testing.T) {
+	f := newFixture(t)
+	f.register(t, f.auth)
+	var binding string
+	f.svc.bindEmail = func(context.Context, contactproof.EvidenceReader, db.User) (string, error) {
+		return binding, nil
+	}
+	options, err := f.svc.BeginLogin(f.ctx(), *f.user.Email)
+	if err != nil || len(options.Response.AllowedCredentials) != 1 ||
+		bytes.Equal(options.Response.AllowedCredentials[0].CredentialID, f.auth.credID) {
+		t.Fatal("unverified email selected a real credential", err)
+	}
+
+	binding = "original protected association"
+	options, err = f.svc.BeginLogin(f.ctx(), *f.user.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := f.auth.assertion(challengeOf(options.Response.Challenge), f.handle(t))
+	binding = "replacement protected association"
+	if _, err := f.svc.FinishLogin(f.ctx(), body); !errors.Is(err, ErrVerification) {
+		t.Fatal("changed evidence retained named login authority", err)
 	}
 }

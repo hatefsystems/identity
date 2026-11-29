@@ -43,17 +43,6 @@ type recoveryEnrollmentResponse struct {
 	Next string `json:"next"`
 }
 
-// webauthnLoginOptionsRequest is the body of the login options request.
-//
-// Email is optional and selects the flow. Omitted or empty runs the
-// discoverable (usernameless) ceremony, which is the primary path: no identity
-// is named, so there is nothing to enumerate. Supplying an email runs the
-// legacy user-named ceremony, which answers with a decoy rather than an error
-// when the identity cannot sign in (docs/api-design.md §1.3).
-type webauthnLoginOptionsRequest struct {
-	Email string `json:"email"`
-}
-
 // webauthnCredentialResponse is the public projection of a registered
 // credential. The COSE public key is never exposed; the credential ID is
 // base64url-encoded so it round-trips through a URL path for deletion.
@@ -382,7 +371,7 @@ func (s *Server) handleWebAuthnListKeys() http.HandlerFunc {
 // handleWebAuthnLoginOptions serves POST
 // /api/v1/auth/webauthn/login/generate-options for both login paths.
 //
-// With no email (or an empty one) it runs the discoverable ceremony: the
+// With the email field omitted it runs the discoverable ceremony: the
 // response is identical for every caller because the server resolves nothing
 // before answering. With an email it runs the user-named ceremony, which is
 // account-harvesting resistant in a different way — an identity that cannot sign
@@ -399,12 +388,22 @@ func (s *Server) handleWebAuthnLoginOptions() http.HandlerFunc {
 			return
 		}
 
-		var req webauthnLoginOptionsRequest
+		var suppliedEmail json.RawMessage
 		if len(bytes.TrimSpace(body)) > 0 {
-			decoder := json.NewDecoder(bytes.NewReader(body))
-			if !utf8.Valid(body) || !json.Valid(body) || !uniqueJSONFields(body) || decoder.Decode(&req) != nil {
+			var fields map[string]json.RawMessage
+			if !utf8.Valid(body) || !uniqueJSONFields(body) || json.Unmarshal(body, &fields) != nil {
 				writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
 				return
+			}
+			for name, value := range fields {
+				if !strings.EqualFold(name, "email") {
+					continue
+				}
+				if suppliedEmail != nil {
+					writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
+					return
+				}
+				suppliedEmail = value
 			}
 		}
 
@@ -413,10 +412,15 @@ func (s *Server) handleWebAuthnLoginOptions() http.HandlerFunc {
 			err     error
 			op      string
 		)
-		if email := strings.TrimSpace(req.Email); email == "" {
+		if suppliedEmail == nil {
 			op = "begin discoverable login"
 			options, err = s.deps.WebAuthn.BeginDiscoverableLogin(r.Context())
 		} else {
+			var email string
+			if json.Unmarshal(suppliedEmail, &email) != nil || strings.TrimSpace(email) == "" {
+				writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
+				return
+			}
 			op = "begin login"
 			options, err = s.deps.WebAuthn.BeginLogin(r.Context(), email)
 		}

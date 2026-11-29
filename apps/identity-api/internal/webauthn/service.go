@@ -360,10 +360,14 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 
 	// A suspended or pending-deletion account must not be able to start a real
 	// ceremony, but must not be distinguishable from a healthy one either.
-	if !isLoginEligible(user.Status) {
+	if !isLoginEligible(user.Status) || user.Email == nil || *user.Email != email || s.bindEmail == nil {
 		return s.beginMockLogin(ctx, email)
 	}
-	if len(user.WebauthnUserHandle) == 0 {
+	binding, err := s.bindEmail(ctx, s.users, user)
+	if err != nil {
+		return nil, fmt.Errorf("webauthn: read primary email evidence: %w", err)
+	}
+	if binding == "" || len(user.WebauthnUserHandle) == 0 {
 		return s.beginMockLogin(ctx, email)
 	}
 
@@ -383,12 +387,13 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 	}
 
 	if err := s.challenges.Save(ctx, session.Challenge, PendingChallenge{
-		AuthVersion: user.AuthVersion,
-		Session:     *session,
-		UserRef:     user.ID,
-		Flow:        FlowLoginNamed,
-		DPoPJKT:     jkt,
-		Expires:     s.now().Add(s.challengeTTL),
+		AuthVersion:  user.AuthVersion,
+		Session:      *session,
+		UserRef:      user.ID,
+		Flow:         FlowLoginNamed,
+		EmailBinding: binding,
+		DPoPJKT:      jkt,
+		Expires:      s.now().Add(s.challengeTTL),
 	}); err != nil {
 		return nil, fmt.Errorf("webauthn: save challenge: %w", err)
 	}
@@ -529,7 +534,7 @@ func (s *Service) finishNamedLogin(
 		}
 		return LoginResult{}, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if user.AuthVersion != pending.AuthVersion {
+	if user.AuthVersion != pending.AuthVersion || pending.EmailBinding == "" || s.bindEmail == nil {
 		return LoginResult{}, ErrAccountNotActive
 	}
 	// Defensive: the account's handle must still be the one the challenge was
@@ -553,7 +558,7 @@ func (s *Service) finishNamedLogin(
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %v", ErrVerification, err)
 	}
-	return s.completeLogin(ctx, user, cred)
+	return s.completeLogin(ctx, user, cred, pending.EmailBinding)
 }
 
 // finishDiscoverableLogin completes a usernameless assertion.
@@ -623,7 +628,7 @@ func (s *Service) finishDiscoverableLogin(
 	if resolved.ID == uuid.Nil {
 		return LoginResult{}, ErrVerification
 	}
-	return s.completeLogin(ctx, resolved, cred)
+	return s.completeLogin(ctx, resolved, cred, "")
 }
 
 // resolveDiscoverableUser maps the user handle an authenticator reported back to
@@ -662,6 +667,7 @@ func (s *Service) completeLogin(
 	ctx context.Context,
 	user db.User,
 	cred *gowebauthn.Credential,
+	emailBinding string,
 ) (LoginResult, error) {
 	// The library reports a non-increasing counter as a warning flag on the
 	// credential rather than an error, so it must be inspected explicitly.
@@ -674,7 +680,7 @@ func (s *Service) completeLogin(
 		return LoginResult{}, ErrAccountNotActive
 	}
 
-	if err := s.commitSignCountChecked(ctx, cred, &user); err != nil {
+	if err := s.commitSignCountWithEmail(ctx, cred, &user, emailBinding); err != nil {
 		return LoginResult{}, err
 	}
 	return LoginResult{ID: user.ID, AuthVersion: user.AuthVersion, UserVerified: cred.Flags.UserVerified, AuthenticatedAt: s.now().UTC()}, nil
@@ -693,6 +699,10 @@ func (s *Service) commitSignCount(ctx context.Context, cred *gowebauthn.Credenti
 }
 
 func (s *Service) commitSignCountChecked(ctx context.Context, cred *gowebauthn.Credential, authenticated *db.User) error {
+	return s.commitSignCountWithEmail(ctx, cred, authenticated, "")
+}
+
+func (s *Service) commitSignCountWithEmail(ctx context.Context, cred *gowebauthn.Credential, authenticated *db.User, emailBinding string) error {
 	return s.runInTx(ctx, func(users UserStore, creds CredentialStore) error {
 		if authenticated != nil {
 			current, err := users.GetUserByIDForUpdate(ctx, authenticated.ID)
@@ -704,6 +714,15 @@ func (s *Service) commitSignCountChecked(ctx context.Context, cred *gowebauthn.C
 			}
 			if !isLoginEligible(current.Status) || current.AuthVersion != authenticated.AuthVersion {
 				return ErrAccountNotActive
+			}
+			if emailBinding != "" {
+				binding, err := s.bindEmail(ctx, users, current)
+				if err != nil {
+					return fmt.Errorf("webauthn: read primary email evidence: %w", err)
+				}
+				if binding != emailBinding {
+					return ErrVerification
+				}
 			}
 		}
 		row, err := creds.GetWebauthnCredentialForUpdate(ctx, cred.ID)

@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -37,6 +38,8 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -216,8 +219,8 @@ func run(args []string) error {
 		return errors.New("subject does not belong to this fixture run")
 	}
 	if args[0] == "email-absent" {
-		if _, err := pool.Exec(ctx, `UPDATE users SET email=NULL WHERE id=$1`, userID); err != nil {
-			return errors.New("cannot remove owned fixture email")
+		if err := seedMobileOnlyContact(ctx, pool, userID, runID); err != nil {
+			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]bool{"absent": true})
 	}
@@ -721,4 +724,49 @@ func notifierRole(ctx context.Context, pool *pgxpool.Pool, runID, dsn string) er
 	endpoint, _ := url.Parse(dsn)
 	endpoint.User = url.UserPassword(role, secret)
 	return json.NewEncoder(os.Stdout).Encode(map[string]string{"database_url": endpoint.String()})
+}
+
+// seedMobileOnlyContact is test-only and never calls public signup or contact removal.
+func seedMobileOnlyContact(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, runID string) error {
+	cipher, err := fixtureEncryptor()
+	if err != nil {
+		return err
+	}
+	pepper, err := config.LoadBlindIndexPepper()
+	if err != nil {
+		return errors.New("invalid fixture blind index configuration")
+	}
+	defer clear(pepper)
+	indexer, err := blindindex.New(pepper, 0)
+	if err != nil {
+		return errors.New("cannot construct fixture blind indexer")
+	}
+	phone := fmt.Sprintf("+989%09d", binary.BigEndian.Uint64(id[:8])%1_000_000_000)
+	encrypted, err := cipher.Encrypt(ctx, []byte(phone))
+	if err != nil {
+		return errors.New("cannot protect fixture phone")
+	}
+	evidence, err := contactproof.Seal(ctx, cipher, id, contactproof.Phone, phone, contactproof.SMSOTP, time.Now())
+	if err != nil {
+		return errors.New("cannot seal fixture phone evidence")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return errors.New("cannot begin fixture contact transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := tx.Exec(ctx, `UPDATE users SET email=NULL, phone_encrypted=$2, phone_blind_index=$3
+		WHERE id=$1 AND email LIKE $4`, id, encrypted, indexer.Compute(phone), "%@"+runID+".example.test")
+	if err != nil || result.RowsAffected() != 1 {
+		return errors.New("cannot set owned mobile-only fixture")
+	}
+	if err := db.New(tx).PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{
+		UserID: id, Channel: contactproof.Phone, EvidenceEncrypted: evidence,
+	}); err != nil {
+		return errors.New("cannot persist fixture phone evidence")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return errors.New("cannot commit fixture contact transaction")
+	}
+	return nil
 }

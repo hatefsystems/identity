@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 )
@@ -25,14 +26,21 @@ const RecoveryTransactionTTL = 10 * time.Minute
 // UserLookup is the account lookup needed by the enumeration-resistant start
 // endpoint. *db.Queries satisfies it.
 type UserLookup interface {
+	contactproof.EvidenceReader
 	GetUserByEmail(ctx context.Context, email string) (db.User, error)
+}
+
+// TransactionSubject binds the account to the original protected email proof.
+type TransactionSubject struct {
+	UserID       uuid.UUID
+	EmailBinding string
 }
 
 // TransactionStore holds only hash-addressed, short-lived recovery state.
 // Take must atomically consume an entry.
 type TransactionStore interface {
-	Save(ctx context.Context, tokenHash string, userID uuid.UUID, ttl time.Duration) error
-	Take(ctx context.Context, tokenHash string) (uuid.UUID, error)
+	Save(ctx context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error
+	Take(ctx context.Context, tokenHash string) (TransactionSubject, error)
 }
 
 // FlowService starts anonymous recovery transactions and consumes them before
@@ -40,6 +48,7 @@ type TransactionStore interface {
 type FlowService struct {
 	codes        *Service
 	users        UserLookup
+	bindEmail    contactproof.EmailBinder
 	transactions TransactionStore
 	floor        time.Duration
 	now          func() time.Time
@@ -54,12 +63,12 @@ type StartResult struct {
 }
 
 // NewFlowService constructs the restricted recovery workflow.
-func NewFlowService(codes *Service, users UserLookup, transactions TransactionStore, floor time.Duration) (*FlowService, error) {
+func NewFlowService(codes *Service, users UserLookup, transactions TransactionStore, floor time.Duration, bindEmail contactproof.EmailBinder) (*FlowService, error) {
 	if codes == nil {
 		return nil, errors.New("recovery: code service is required")
 	}
-	if users == nil {
-		return nil, errors.New("recovery: user lookup is required")
+	if users == nil || bindEmail == nil {
+		return nil, errors.New("recovery: verified user lookup is required")
 	}
 	if transactions == nil {
 		return nil, errors.New("recovery: transaction store is required")
@@ -70,6 +79,7 @@ func NewFlowService(codes *Service, users UserLookup, transactions TransactionSt
 	return &FlowService{
 		codes:        codes,
 		users:        users,
+		bindEmail:    bindEmail,
 		transactions: transactions,
 		floor:        floor,
 		now:          time.Now,
@@ -91,11 +101,17 @@ func (s *FlowService) Start(ctx context.Context, email string) (*StartResult, er
 	if err != nil {
 		return nil, ErrInvalidCode
 	}
-	userID := decoyRecoverySubject(normalized)
+	subject := TransactionSubject{UserID: decoyRecoverySubject(normalized)}
 	user, err := s.users.GetUserByEmail(ctx, normalized)
 	switch {
 	case err == nil && user.Status == "active" && user.Email != nil && *user.Email == normalized:
-		userID = user.ID
+		binding, err := s.bindEmail(ctx, s.users, user)
+		if err != nil {
+			return nil, fmt.Errorf("recovery: read primary email evidence: %w", err)
+		}
+		if binding != "" {
+			subject = TransactionSubject{UserID: user.ID, EmailBinding: binding}
+		}
 	case err == nil:
 		// Non-active accounts intentionally retain the decoy subject.
 	case errors.Is(err, pgx.ErrNoRows):
@@ -110,7 +126,7 @@ func (s *FlowService) Start(ctx context.Context, email string) (*StartResult, er
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	expiresAt := s.now().Add(RecoveryTransactionTTL)
-	if err := s.transactions.Save(ctx, hashTransactionToken(token), userID, RecoveryTransactionTTL); err != nil {
+	if err := s.transactions.Save(ctx, hashTransactionToken(token), subject, RecoveryTransactionTTL); err != nil {
 		return nil, fmt.Errorf("recovery: save transaction: %w", err)
 	}
 	return &StartResult{TransactionID: token, ExpiresAt: expiresAt}, nil
@@ -130,14 +146,23 @@ func (s *FlowService) VerifyWithVersion(ctx context.Context, transactionID, code
 	if err != nil || len(raw) != recoveryTransactionBytes {
 		return uuid.Nil, 0, ErrInvalidCode
 	}
-	userID, err := s.transactions.Take(ctx, hashTransactionToken(transactionID))
+	subject, err := s.transactions.Take(ctx, hashTransactionToken(transactionID))
 	if err != nil {
 		if errors.Is(err, errTransactionNotFound) {
 			return uuid.Nil, 0, ErrInvalidCode
 		}
 		return uuid.Nil, 0, fmt.Errorf("recovery: consume transaction: %w", err)
 	}
-	version, err := s.codes.VerifyWithVersion(ctx, userID, code, clientIP)
+	version, err := s.codes.verifyWithVersion(ctx, subject.UserID, code, clientIP, func(store Store, user db.User) error {
+		binding, err := s.bindEmail(ctx, store, user)
+		if err != nil {
+			return fmt.Errorf("recovery: read primary email evidence: %w", err)
+		}
+		if binding == "" || binding != subject.EmailBinding {
+			return ErrInvalidCode
+		}
+		return nil
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidCode), errors.Is(err, ErrUserNotFound), errors.Is(err, ErrAccountNotActive):
@@ -146,7 +171,7 @@ func (s *FlowService) VerifyWithVersion(ctx context.Context, transactionID, code
 			return uuid.Nil, 0, err
 		}
 	}
-	return userID, version, nil
+	return subject.UserID, version, nil
 }
 
 func hashTransactionToken(token string) string {

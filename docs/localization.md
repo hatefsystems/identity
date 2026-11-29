@@ -106,6 +106,16 @@ alone creates preauthentication and cannot clear it. Messages must not label bac
 consumption as TOTP, new-passkey UV as old-factor ownership, or successful repair
 as authentication. Persian security/legal wording requires independent review.
 
+## Absent email and display name
+
+The dashboard and profile editor use the localized absence message for a NULL
+email. The overview uses its localized profile heading when the display name is
+empty, and the profile editor has a localized name label and saved-name state.
+Administrative account lists and detail views distinguish a disclosed NULL
+address from an address withheld by permission. Present mailbox and technical
+values use LTR isolation, while display names use automatic direction. See the
+[optional-email reader inventory](optional-email-readers.md).
+
 ## Catalogs and maintenance
 
 `apps/web/messages/en.ts` is the `as const` type source. Namespaces are `common`,

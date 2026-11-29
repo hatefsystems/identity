@@ -2,8 +2,10 @@ package recovery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
-	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,7 +15,8 @@ import (
 
 var errTransactionNotFound = errors.New("recovery: transaction not found")
 
-const recoveryTransactionKeyPrefix = "recovery:transaction:"
+// The prior UUID-only values cannot prove which email the caller selected.
+const recoveryTransactionKeyPrefix = "recovery:transaction:v2:"
 
 // RedisTransactionStore implements single-use recovery transactions with
 // Redis GETDEL. The key contains only SHA-256(transaction_id).
@@ -31,8 +34,8 @@ func NewRedisTransactionStore(client redis.Cmdable) (*RedisTransactionStore, err
 }
 
 // Save records a recovery transaction subject under an opaque hash until ttl.
-func (s *RedisTransactionStore) Save(ctx context.Context, tokenHash string, userID uuid.UUID, ttl time.Duration) error {
-	ok, err := s.client.SetNX(ctx, recoveryTransactionKeyPrefix+tokenHash, userID.String(), ttl).Result()
+func (s *RedisTransactionStore) Save(ctx context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error {
+	ok, err := s.client.SetNX(ctx, recoveryTransactionKeyPrefix+tokenHash, subject.UserID.String()+":"+subject.EmailBinding, ttl).Result()
 	if err != nil {
 		return err
 	}
@@ -43,23 +46,30 @@ func (s *RedisTransactionStore) Save(ctx context.Context, tokenHash string, user
 }
 
 // Take atomically consumes a recovery transaction and returns its subject.
-func (s *RedisTransactionStore) Take(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+func (s *RedisTransactionStore) Take(ctx context.Context, tokenHash string) (TransactionSubject, error) {
 	raw, err := s.client.GetDel(ctx, recoveryTransactionKeyPrefix+tokenHash).Result()
 	if errors.Is(err, redis.Nil) {
-		return uuid.Nil, errTransactionNotFound
+		return TransactionSubject{}, errTransactionNotFound
 	}
 	if err != nil {
-		return uuid.Nil, err
+		return TransactionSubject{}, err
 	}
-	id, err := uuid.Parse(raw)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("recovery: corrupt transaction subject: %w", err)
+	idText, binding, found := strings.Cut(raw, ":")
+	id, err := uuid.Parse(idText)
+	if err != nil || !found || id == uuid.Nil {
+		return TransactionSubject{}, errors.New("recovery: corrupt transaction subject")
 	}
-	return id, nil
+	if binding != "" {
+		digest, err := hex.DecodeString(binding)
+		if err != nil || len(digest) != sha256.Size {
+			return TransactionSubject{}, errors.New("recovery: corrupt transaction email binding")
+		}
+	}
+	return TransactionSubject{UserID: id, EmailBinding: binding}, nil
 }
 
 type memoryTransaction struct {
-	userID    uuid.UUID
+	subject   TransactionSubject
 	expiresAt time.Time
 }
 
@@ -77,27 +87,27 @@ func NewMemoryTransactionStore() *MemoryTransactionStore {
 }
 
 // Save records a recovery transaction subject under an opaque hash until ttl.
-func (s *MemoryTransactionStore) Save(_ context.Context, tokenHash string, userID uuid.UUID, ttl time.Duration) error {
+func (s *MemoryTransactionStore) Save(_ context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.items[tokenHash]; exists {
 		return errors.New("recovery: transaction hash collision")
 	}
-	s.items[tokenHash] = memoryTransaction{userID: userID, expiresAt: s.now().Add(ttl)}
+	s.items[tokenHash] = memoryTransaction{subject: subject, expiresAt: s.now().Add(ttl)}
 	return nil
 }
 
 // Take atomically consumes a recovery transaction and returns its subject.
-func (s *MemoryTransactionStore) Take(_ context.Context, tokenHash string) (uuid.UUID, error) {
+func (s *MemoryTransactionStore) Take(_ context.Context, tokenHash string) (TransactionSubject, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.items[tokenHash]
 	if !ok {
-		return uuid.Nil, errTransactionNotFound
+		return TransactionSubject{}, errTransactionNotFound
 	}
 	delete(s.items, tokenHash)
 	if s.now().After(entry.expiresAt) {
-		return uuid.Nil, errTransactionNotFound
+		return TransactionSubject{}, errTransactionNotFound
 	}
-	return entry.userID, nil
+	return entry.subject, nil
 }

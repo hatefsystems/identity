@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
@@ -860,6 +861,11 @@ func buildWebAuthnService(environment string, wc config.WebAuthnConfig, redisCli
 		return nil, nil, fmt.Errorf("main: ping database: %w", err)
 	}
 
+	cipher, err := buildProfileCipher()
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
 	queries := db.New(pool)
 	svc, err := webauthn.New(webauthn.Config{
 		AccountState:     session.NewDBAccountState(pool),
@@ -871,7 +877,7 @@ func buildWebAuthnService(environment string, wc config.WebAuthnConfig, redisCli
 		ResidentKey:      wc.ResidentKey,
 		MockChallengeKey: wc.MockChallengeKey,
 		NamedLoginFloor:  wc.NamedLoginFloor,
-	}, queries, queries, challenges, webauthn.WithTransacter(pool))
+	}, queries, queries, challenges, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(cipher)))
 
 	if err != nil {
 		pool.Close()
@@ -1154,7 +1160,11 @@ func buildRecoveryService(environment string, pool *pgxpool.Pool, redisClient *r
 	if err != nil {
 		return nil, nil, err
 	}
-	flow, err := recovery.NewFlowService(svc, db.New(pool), transactionStore, webAuthnCfg.NamedLoginFloor)
+	cipher, err := buildProfileCipher()
+	if err != nil {
+		return nil, nil, err
+	}
+	flow, err := recovery.NewFlowService(svc, db.New(pool), transactionStore, webAuthnCfg.NamedLoginFloor, contactproof.BindPrimaryEmail(cipher))
 	if err != nil {
 		return nil, nil, fmt.Errorf("main: build recovery flow: %w", err)
 	}

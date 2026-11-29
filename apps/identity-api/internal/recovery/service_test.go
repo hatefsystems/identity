@@ -42,6 +42,10 @@ type fakeRecoveryStore struct {
 	beforeGet        func()
 }
 
+func (*fakeRecoveryStore) GetCurrentContactEvidence(context.Context, db.GetCurrentContactEvidenceParams) (db.GetCurrentContactEvidenceRow, error) {
+	return db.GetCurrentContactEvidenceRow{}, pgx.ErrNoRows
+}
+
 func newFakeStore() *fakeRecoveryStore {
 	return &fakeRecoveryStore{
 		users: make(map[uuid.UUID]db.User),

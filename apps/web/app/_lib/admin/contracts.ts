@@ -175,7 +175,7 @@ export function capabilitiesResponse(value: unknown): AdminCapabilities {
 export function userResponse(value: unknown): AdminUser {
   const item = record(value);
   const email = item.email === undefined ? undefined : nullable(item.email, (value) => text(value, 320));
-  if (email === '') throw new PortalError('invalid_response');
+  if (typeof email === 'string' && /^\p{White_Space}*$/u.test(email)) throw new PortalError('invalid_response');
   return {
     id: uuid(item.id),
     ...(email === undefined ? {} : { email }),
