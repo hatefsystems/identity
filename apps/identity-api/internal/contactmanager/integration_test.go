@@ -999,6 +999,22 @@ func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *test
 					t.Fatal("first ownership verification failed", err)
 				}
 				f.sess = f.freshSession(t)
+				calls := f.delivery.count()
+				if _, err := f.service.Start(f.ctx, f.sess, target, destination, f.grant(f.sess), "203.0.113.8"); !errors.Is(err, ErrRateLimited) {
+					t.Fatal("reverification bypassed the shared destination minute budget", err)
+				}
+				if f.delivery.count() != calls {
+					t.Fatal("rate-limited reverification contacted the provider")
+				}
+				// Earn a second real proof only after the unchanged production
+				// minute budget expires; never clear quota keys or raise limits.
+				window := time.NewTimer(time.Minute)
+				defer window.Stop()
+				select {
+				case <-window.C:
+				case <-f.ctx.Done():
+					t.Fatal("fixture expired while awaiting the ownership budget")
+				}
 			}
 			q := db.New(f.pool)
 			params := db.GetCurrentContactEvidenceParams{UserID: f.user.ID, Channel: target}
