@@ -122,11 +122,52 @@ bash /workspace/work/t13-text-scale.IvJP10/run.sh
   Returning to the tab restored the authorized view with no stale mailbox.
 - Native Back navigation reopened the truthful profile. Chromium did not
   restore it from the back/forward cache and reported `no-store` and a
-  network request as reasons. A native back/forward-cache restore remains
-  unobserved.
+  network request as reasons. The follow-up below tested a cacheable control
+  and history return after session expiry.
 
 Both harness runs exited 0 and confirmed teardown. A Docker inventory check
 found zero test-owned containers or networks.
+
+### Native history after contact change and session expiry
+
+A follow-up used headful Chromium 156.0.8078.4 on a disposable Linux
+Xorg/Xfce session with a fresh browser and disposable API services for each
+locale. Chrome's native history was driven through its DevTools navigation
+API. The probe recorded trusted `pageshow` events and the browser's navigation
+timing reasons. It passed in English and Persian.
+
+- Two cacheable loopback control pages restored on Back and Forward with
+  `pageshow.persisted=true` in the same browser and tab.
+- The private profile sent `Cache-Control: private, no-store`. On Back after
+  removing the fixture mailbox while away, Chromium made a fresh history
+  navigation with `pageshow.persisted=false`. It reported
+  `response-cache-control-no-store` and
+  `response-cache-control-no-store-with-js-network-request`. Bootstrap returned
+  `email: null`, `email_verified: false` and `email_verified_at: null`.
+  The profile showed the localized absent-email message and an empty
+  display-name input. The old mailbox stayed absent.
+- A separate history entry for a fixture with a mailbox was revisited after its
+  Redis session expired. Bootstrap returned 401, the localized passkey sign-in
+  prompt appeared, and the private view and old mailbox stayed absent.
+
+This records the observed cache exclusion and privacy behavior for the private
+route. A cached private-profile restore was outside the observed path. The
+cache policy remained in force for the entire test.
+
+```bash
+bash /workspace/work/t13-history.Wzmm75/run.sh
+docker ps -a --filter label=ldp.run --format '{{.Names}}'
+docker network ls --filter label=ldp.run --format '{{.Name}}'
+```
+
+The run exited 0 with both locale journeys complete and no skips, against
+commit `45f00b08240df43907d74fa865b1e0b6316dc5b3`, source fingerprint
+`9a80187796c96f440b0df250871310939a52926e9ade0c67e9c1c2d24b891775` and web build
+`V7_Jh8XV3oXVrGm6-to8A`. Both locale reports confirmed teardown. The Docker
+inventory returned no run-owned containers or networks, and the harness
+removed both browser profiles. Earlier attempts corrected the probe's history
+driver and put session expiry before fixture email removal so the expiry
+helper retained its ownership guard.
 
 ### Native screen-reader and keyboard observations
 
@@ -164,9 +205,19 @@ this evidence and installer were added. Both confirmed fixture teardown.
 No run-owned containers or networks remained, and the desktop sessions and
 temporary browser profiles were removed.
 
-T13-C01 remains open. An assigned accessibility reviewer still needs to
-record the independent keyboard and screen-reader assessment required by
-[the UX audit release gates](localization.md#ux-audit-release-gates).
-Native back/forward-cache restore also remains unobserved under the existing
-private-route cache policy. T41C owns production activation and the T27
-present-email removal gate remains in effect.
+### Independent accessibility review
+
+T13-C01 remains open. The assigned accessibility reviewer needs to record the
+independent assessment required by [the UX audit release gates](localization.md#ux-audit-release-gates).
+Use a disposable fixture with absent email and display name in both locales.
+Use native Tab, Shift+Tab and Enter to reach Profile and navigate the form.
+Record the focus order and visible focus, the screen reader's announcements
+for the absent-email message, saved-name state and display-name input, and
+whether the controls remain usable at native zoom and supported system text
+scaling. With the present-email fixture, record whether the mailbox reads in
+LTR order and retains its exact text. Include the reviewer, platform, browser
+and assistive-technology versions and both locale outcomes.
+
+The history test records the private route's observed Chromium cache exclusion.
+A cached private-profile restore remains unobserved. T41C owns production
+activation and the T27 present-email removal gate remains in effect.
