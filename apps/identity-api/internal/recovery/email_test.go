@@ -24,7 +24,7 @@ func TestRecoveryUsesCanonicalEmailForRealAndDecoySubjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			transactions := &flowTransactionSpy{}
-			flow, err := NewFlowService(codes, store, transactions, 0)
+			flow, err := NewFlowService(codes, store, transactions, 0, verifiedFixtureEmail)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +48,7 @@ func TestRecoveryRejectsInvalidEmailBeforeSavingAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	transactions := &flowTransactionSpy{}
-	flow, err := NewFlowService(codes, store, transactions, 0)
+	flow, err := NewFlowService(codes, store, transactions, 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestRecoveryAbsentEmailCannotResolveAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	transactions := &flowTransactionSpy{}
-	flow, err := NewFlowService(codes, store, transactions, 0)
+	flow, err := NewFlowService(codes, store, transactions, 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatal(err)
 	}

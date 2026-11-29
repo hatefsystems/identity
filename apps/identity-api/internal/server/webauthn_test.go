@@ -42,6 +42,10 @@ type fakeWebAuthnUserStore struct {
 	byEmail map[string]uuid.UUID
 }
 
+func (*fakeWebAuthnUserStore) GetCurrentContactEvidence(context.Context, db.GetCurrentContactEvidenceParams) (db.GetCurrentContactEvidenceRow, error) {
+	return db.GetCurrentContactEvidenceRow{}, pgx.ErrNoRows
+}
+
 func (f *fakeWebAuthnUserStore) GetUserByEmail(_ context.Context, email string) (db.User, error) {
 	id, ok := f.byEmail[email]
 	if !ok {
@@ -239,7 +243,7 @@ func newWebAuthnTestServerWithStepUp(t *testing.T, withStepUp bool) *webAuthnTes
 		// No timing pad: the handler tests would otherwise sleep on every
 		// user-named request for no assertion value.
 		NamedLoginFloor: 0,
-	}, users, creds, webauthn.NewMemoryChallengeStore())
+	}, users, creds, webauthn.NewMemoryChallengeStore(), webauthn.WithPrimaryEmailBinding(verifiedFixtureEmail))
 
 	if err != nil {
 		t.Fatalf("webauthn.New: %v", err)
@@ -876,8 +880,6 @@ func TestLoginOptionsOmittedEmailRunsDiscoverableFlow(t *testing.T) {
 		"empty body":   {},
 		"empty object": []byte(`{}`),
 		"other field":  []byte(`{"other":"field"}`),
-		"empty string": []byte(`{"email":""}`),
-		"blank string": []byte(`{"email":"   "}`),
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
@@ -915,13 +917,14 @@ func TestLoginOptionsOmittedEmailRunsDiscoverableFlow(t *testing.T) {
 func TestLoginOptionsMalformedJSONReturns400(t *testing.T) {
 	fx := newWebAuthnTestServer(t)
 
-	rec := fx.do(http.MethodPost, "/api/v1/auth/webauthn/login/generate-options", []byte("nope"), nil)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
-	}
-	if got := decodeWebAuthnError(t, rec); got.Error != "invalid_request" {
-		t.Errorf("error = %q, want %q", got.Error, "invalid_request")
+	for _, body := range []string{"nope", `{"email":""}`, `{"email":"   "}`, `{"email":"\u0085\t"}`, `{"email":null}`, `{"email":42}`, `{"email":" ","Email":"named@example.test"}`} {
+		rec := fx.do(http.MethodPost, "/api/v1/auth/webauthn/login/generate-options", []byte(body), nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+		if got := decodeWebAuthnError(t, rec); got.Error != "invalid_request" {
+			t.Errorf("error = %q, want %q", got.Error, "invalid_request")
+		}
 	}
 }
 

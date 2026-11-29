@@ -33,7 +33,7 @@ func TestRedisTransactionStorePersistsOnlyHashAddressedState(t *testing.T) {
 	opaqueID := "raw-recovery-transaction-value"
 	tokenHash := hashTransactionToken(opaqueID)
 	userID := uuid.New()
-	if err := store.Save(context.Background(), tokenHash, userID, 10*time.Minute); err != nil {
+	if err := store.Save(context.Background(), tokenHash, TransactionSubject{UserID: userID, EmailBinding: strings.Repeat("aa", 32)}, 10*time.Minute); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -58,7 +58,7 @@ func TestRedisTransactionStoreGetDelHasOneClusterWinner(t *testing.T) {
 		t.Fatalf("NewRedisTransactionStore(second): %v", err)
 	}
 	userID := uuid.New()
-	if err := first.Save(context.Background(), "contended-hash", userID, time.Minute); err != nil {
+	if err := first.Save(context.Background(), "contended-hash", TransactionSubject{UserID: userID}, time.Minute); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -71,7 +71,7 @@ func TestRedisTransactionStoreGetDelHasOneClusterWinner(t *testing.T) {
 		}
 		go func(store *RedisTransactionStore) {
 			got, err := store.Take(context.Background(), "contended-hash")
-			if err == nil && got != userID {
+			if err == nil && got.UserID != userID {
 				err = errors.New("wrong subject returned")
 			}
 			results <- err
@@ -95,7 +95,7 @@ func TestRedisTransactionStoreGetDelHasOneClusterWinner(t *testing.T) {
 
 func TestRedisTransactionStoreExpiresAndFailsClosed(t *testing.T) {
 	store, mr, _ := newTestRedisTransactionStore(t)
-	if err := store.Save(context.Background(), "expiring", uuid.New(), time.Minute); err != nil {
+	if err := store.Save(context.Background(), "expiring", TransactionSubject{UserID: uuid.New()}, time.Minute); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	mr.FastForward(time.Minute + time.Second)
@@ -104,7 +104,7 @@ func TestRedisTransactionStoreExpiresAndFailsClosed(t *testing.T) {
 	}
 
 	mr.Close()
-	if err := store.Save(context.Background(), "outage", uuid.New(), time.Minute); err == nil {
+	if err := store.Save(context.Background(), "outage", TransactionSubject{UserID: uuid.New()}, time.Minute); err == nil {
 		t.Fatal("Save during Redis outage succeeded")
 	}
 	if _, err := store.Take(context.Background(), "outage"); err == nil || errors.Is(err, errTransactionNotFound) {
@@ -117,17 +117,17 @@ func TestMemoryTransactionStoreExpiresAndConsumesOnce(t *testing.T) {
 	now := time.Now()
 	store.now = func() time.Time { return now }
 	userID := uuid.New()
-	if err := store.Save(context.Background(), "one-shot", userID, time.Minute); err != nil {
+	if err := store.Save(context.Background(), "one-shot", TransactionSubject{UserID: userID}, time.Minute); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if got, err := store.Take(context.Background(), "one-shot"); err != nil || got != userID {
-		t.Fatalf("first Take = %s/%v, want %s/nil", got, err, userID)
+	if got, err := store.Take(context.Background(), "one-shot"); err != nil || got.UserID != userID {
+		t.Fatalf("first Take = %s/%v, want %s/nil", got.UserID, err, userID)
 	}
 	if _, err := store.Take(context.Background(), "one-shot"); !errors.Is(err, errTransactionNotFound) {
 		t.Fatalf("second Take = %v, want not found", err)
 	}
 
-	if err := store.Save(context.Background(), "expired", userID, time.Minute); err != nil {
+	if err := store.Save(context.Background(), "expired", TransactionSubject{UserID: userID}, time.Minute); err != nil {
 		t.Fatalf("Save expired fixture: %v", err)
 	}
 	now = now.Add(time.Minute + time.Nanosecond)

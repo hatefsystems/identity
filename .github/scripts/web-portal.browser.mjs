@@ -874,7 +874,8 @@ async function privateProfile(page, harness, evidence, publicProfile) {
   assert.equal(initial.body.username, null);
   assert.equal(initial.body.lifecycle_revision, publicProfile.lifecycle_revision);
   assert(!('private_data' in publicProfile), 'Private attributes entered routine bootstrap');
-  const givenName = '\u0639\u0644\u06cc';
+  // Keep the private marker distinct from public catalog text checked in the no-JS shell.
+  const givenName = 'آذرمهرنوش';
   const familyName = '\u0631\u0636\u0627\u06cc\u06cc';
   const birthday = { calendar: 'gregorian', date: '1990-03-21' };
   const candidate = {
@@ -924,13 +925,25 @@ async function absentEmail(page, harness, evidence, fixture) {
   const profile = await api(page, '/api/v1/users/me');
   assert.equal(profile.status, 200);
   assert.equal(profile.body.email, null);
+  assert.equal(profile.body.email_verified, false);
+  assert.equal(profile.body.email_verified_at, null);
+  assert.equal(profile.body.display_name, '');
+  const en = browserLocale() === 'en';
+  const absent = en ? 'No email address is set for this account.' : 'نشانی ایمیلی برای این حساب ثبت نشده است.';
   await page.reload();
   await page.getByTestId('portal-ready').waitFor({ state: 'visible' });
-  await page.getByText(browserLocale() === 'en' ? 'No email address is set for this account.' : 'نشانی ایمیلی برای این حساب ثبت نشده است.', { exact: true }).waitFor({ state: 'visible' });
+  const overview = page.getByRole('region', { name: en ? 'Your profile' : 'نمایهٔ شما', exact: true });
+  await overview.getByText(absent, { exact: true }).waitFor({ state: 'visible' });
   await navigate(page, harness.origin, 'Profile', '/dashboard/profile');
-  await page.getByText(browserLocale() === 'en' ? 'No email address is set for this account.' : 'نشانی ایمیلی برای این حساب ثبت نشده است.', { exact: true }).waitFor({ state: 'visible' });
+  const editor = page.getByRole('region', { name: en ? 'Shared profile' : 'نمایهٔ مشترک', exact: true });
+  await editor.getByText(absent, { exact: true }).waitFor({ state: 'visible' });
+  const name = editor.getByRole('textbox', { name: en ? 'Display name' : 'نام نمایشی', exact: true });
+  assert.equal(await name.inputValue(), '');
+  assert.equal(await editor.getByTestId('saved-display-name').textContent(), en ? 'Not set' : 'تنظیم نشده');
   assert(!(await page.locator('body').innerText()).includes(fixture.email), 'Absent email rendered a stale mailbox');
-  evidence.checks.push('real fixture without email reads email:null and renders truthful absence in dashboard and profile in the active locale');
+  await appearance(page, evidence, 'portal-absent-contact');
+  await noJavaScript(page.context().browser(), page.context(), harness, evidence);
+  evidence.checks.push('real mobile-only fixture reads email:null/email_verified:false/email_verified_at:null and renders accessible absent email and absent name in dashboard and profile');
 }
 
 async function profileAndSessions(browser, harness, evidence, contexts, initial) {
@@ -1078,6 +1091,11 @@ async function profileAndSessions(browser, harness, evidence, contexts, initial)
   await page.waitForFunction((email) => !document.body.textContent.includes(email), fixture.email);
 
   await privateProfile(loginTab, harness, evidence, changed);
+  await navigate(loginTab, harness.origin, 'Overview', '/dashboard');
+  const mailbox = loginTab.locator('main bdi[dir="ltr"]').filter({ hasText: other.email });
+  await mailbox.waitFor({ state: 'visible' });
+  assert.equal(await mailbox.count(), 1, 'Present mailbox must be isolated LTR');
+  assert(await mailbox.evaluate((node, expected) => node.textContent === expected && getComputedStyle(node).direction === 'ltr', other.email), 'Mailbox display changed technical bytes');
   await absentEmail(loginTab, harness, evidence, other);
 
   await navigate(loginTab, harness.origin, 'Sessions', '/dashboard/sessions');

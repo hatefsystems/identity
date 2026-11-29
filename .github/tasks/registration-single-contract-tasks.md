@@ -64,7 +64,7 @@ recorded documentation evidence.
 | T10        | T10                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T11        | T11                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T12        | Excluded; no executable record    | Excluded by original purpose and AGENTS.md          | Out of scope, no claim lane                           |
-| T13        | T13                               | No explicit status recorded                         | Planned truthful optional email                       |
+| T13        | T13                               | No explicit status recorded                         | Implemented. Independent GATE03 evidence pending                       |
 | T14        | T14                               | No explicit status recorded                         | Planned exact verified-contact evidence               |
 | T15        | T15                               | No explicit status recorded                         | Planned unchanged exact-byte hashing                  |
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
@@ -870,7 +870,7 @@ T10-C01 and hosted evidence.
 
 | Section                         | Requirement                                                                                                                            |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T13 - Represent Absent Email Truthfully. Status: Planned.                                                                              |
+| ID/title                        | T13 - Represent Absent Email Truthfully. Implemented. Automated checks passed. Independent GATE03 evidence pending.                                                                              |
 | Objective                       | Preserve actual optional-email readers and remove fabricated-email assumptions only after compatible reader inventory.                 |
 | Scope                           | Models/adapters/bootstrap/presentation/SQL nullable email, optional protobuf field and current present/absent privacy behavior.        |
 | Explicit out of scope           | Fabricated mailbox/empty digest, protobuf field removal, phone-only launch, T27 gate retirement or silent notification fallback.       |
@@ -885,6 +885,8 @@ T10-C01 and hosted evidence.
 | Browser/accessibility tests     | T13-B01: GATE03 truthful absent email/name states expose no inferred identity and retain technical LTR bytes.                          |
 | Documentation updates           | T13-D01: inventory actual optional readers and link T41C full lifecycle activation gate; do not erase current nullable support.        |
 | Completion criteria             | T13-C01: GATE01/GATE03 and compatible reader evidence; mobile-only production stays blocked on T41C.                                   |
+
+**Implementation and verification.** The existing nullable storage, optional protobuf field 2, and bootstrap NULL projection were exercised with disposable PostgreSQL and real API clients. Migration 13 closes the whitespace-only storage gap. Named sign-in and email-based recovery require the exact current verified association. Both English and Persian Chromium suites passed their automated checks. The [reader inventory and verification record](../../docs/optional-email-readers.md#verification) lists the commands, outcomes, skips and teardown. Local native zoom, text scaling, keyboard navigation and Orca speech output were observed in both locales. Independent accessibility review and a native back/forward-cache restore remain open, so T13-C01 is pending. T41C remains blocked, and the T27 present-email removal gate stays enforced.
 
 ### T14
 

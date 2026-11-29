@@ -8,6 +8,7 @@ import (
 
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 )
 
@@ -17,6 +18,7 @@ import (
 // with a fake and documents exactly which queries the flows touch. *db.Queries
 // satisfies it.
 type UserStore interface {
+	contactproof.EvidenceReader
 	// GetUserByEmail resolves an active (non-deleted) account by email; it
 	// returns pgx.ErrNoRows when there is no match.
 	GetUserByEmail(ctx context.Context, email string) (db.User, error)

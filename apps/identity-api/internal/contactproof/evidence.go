@@ -4,6 +4,8 @@ package contactproof
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
@@ -104,6 +107,42 @@ func Open(ctx context.Context, cipher Cipher, blob []byte, id uuid.UUID, channel
 		return nil, ErrInvalid
 	}
 	return &e, nil
+}
+
+// EvidenceReader reads the current contact and its protected evidence together.
+type EvidenceReader interface {
+	GetCurrentContactEvidence(context.Context, db.GetCurrentContactEvidenceParams) (db.GetCurrentContactEvidenceRow, error)
+}
+
+// EmailBinder returns an opaque binding for the exact verified primary email.
+// Missing or stale evidence returns an empty binding and confers no authority.
+type EmailBinder func(context.Context, EvidenceReader, db.User) (string, error)
+
+// BindPrimaryEmail verifies evidence before deriving a binding from its sealed bytes.
+// No address or reusable verification credential enters ceremony storage.
+func BindPrimaryEmail(cipher Cipher) EmailBinder {
+	return func(ctx context.Context, q EvidenceReader, user db.User) (string, error) {
+		if user.Email == nil || user.ID == uuid.Nil || user.Status != "active" || user.DeletedAt.Valid ||
+			!emailaddress.ValidCanonicalMailbox(*user.Email) {
+			return "", nil
+		}
+		row, err := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: user.ID, Channel: Email})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", nil
+			}
+			return "", err
+		}
+		if row.ID != user.ID || row.Email == nil || *row.Email != *user.Email {
+			return "", nil
+		}
+		proof, err := Open(ctx, cipher, row.EvidenceEncrypted, user.ID, Email, *user.Email)
+		if err != nil || proof == nil {
+			return "", nil
+		}
+		digest := sha256.Sum256(row.EvidenceEncrypted)
+		return hex.EncodeToString(digest[:]), nil
+	}
 }
 
 // Read checks the protected proof against the contact in the same SQL snapshot.

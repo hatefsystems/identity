@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,9 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/recovery"
@@ -114,8 +118,28 @@ func TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession(t *testin
 	if err != nil {
 		t.Fatalf("recovery.New: %v", err)
 	}
+	provider, err := kms.NewMockProvider(bytes.Repeat([]byte{0x74}, 32), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := envelope.New(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeProof := func(destination string) {
+		t.Helper()
+		blob, err := contactproof.Seal(ctx, cipher, user.ID, contactproof.Email, destination, contactproof.EmailLink, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{
+			UserID: user.ID, Channel: contactproof.Email, EvidenceEncrypted: blob,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	transactions := recovery.NewMemoryTransactionStore()
-	flow, err := recovery.NewFlowService(codes, q, transactions, 0)
+	flow, err := recovery.NewFlowService(codes, q, transactions, 0, contactproof.BindPrimaryEmail(cipher))
 	if err != nil {
 		t.Fatalf("NewFlowService: %v", err)
 	}
@@ -123,6 +147,25 @@ func TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession(t *testin
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
+	unverified, err := flow.Start(ctx, *user.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeProof(*user.Email)
+	if _, err := flow.Verify(ctx, unverified.TransactionID, batch.Codes[0], "203.0.113.8"); !errors.Is(err, recovery.ErrInvalidCode) {
+		t.Fatal("unverified email selected the account", err)
+	}
+	stale, err := flow.Start(ctx, *user.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace the protected evidence at the same address without changing the
+	// account version. A ceremony must bind the original association.
+	storeProof(*user.Email)
+	if _, err := flow.Verify(ctx, stale.TransactionID, batch.Codes[0], "203.0.113.8"); !errors.Is(err, recovery.ErrInvalidCode) {
+		t.Fatal("replaced evidence retained recovery authority", err)
+	}
+
 	first, err := flow.Start(ctx, *user.Email)
 	if err != nil {
 		t.Fatalf("first Start: %v", err)

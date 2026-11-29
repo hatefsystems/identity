@@ -28,7 +28,7 @@ func TestPrivateProfileRevisionMigrationPreservesUnboundRows(t *testing.T) {
 					INSERT INTO users(email,status) VALUES ('private-migration@fixture.invalid','active') RETURNING id
 				) INSERT INTO private_profile(account_id,details_encrypted) SELECT id,decode(repeat('ab',100),'hex') FROM account`)
 			}
-			_, err = provider.Up(ctx)
+			_, err = provider.UpTo(ctx, 12)
 			if populated {
 				if err == nil || !strings.Contains(err.Error(), "requires an empty private_profile table") {
 					t.Fatal("migration must refuse existing unbound ciphertext", err)

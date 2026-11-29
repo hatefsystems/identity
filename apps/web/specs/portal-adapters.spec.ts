@@ -163,6 +163,11 @@ describe('portal validation and transient authority', () => {
     };
     expect(profileResponse(value).lifecycle_revision).toBe('9223372036854775807');
     expect(profileResponse(value).deletion_enabled).toBe(false);
+    const email = 'مالک@example.test';
+    expect(profileResponse({ ...value, email }).email).toBe(email);
+    expect(profileResponse({ ...value, email: null }).email).toBeNull();
+    for (const invalid of [undefined, '', ' ', '\t\n', '\u0085\u00a0'])
+      expect(() => profileResponse({ ...value, email: invalid })).toThrow();
     for (const enabled of [true, false])
       expect(profileResponse({ ...value, deletion_enabled: enabled }).deletion_enabled).toBe(
         enabled

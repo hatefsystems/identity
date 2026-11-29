@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/recovery"
@@ -38,6 +39,10 @@ type recoveryStoredCode struct {
 type recoveryFakeStore struct {
 	users map[uuid.UUID]db.User
 	codes map[uuid.UUID][]recoveryStoredCode
+}
+
+func (*recoveryFakeStore) GetCurrentContactEvidence(context.Context, db.GetCurrentContactEvidenceParams) (db.GetCurrentContactEvidenceRow, error) {
+	return db.GetCurrentContactEvidenceRow{}, pgx.ErrNoRows
 }
 
 func newRecoveryFakeStore() *recoveryFakeStore {
@@ -171,7 +176,7 @@ func setupRecoveryTestFixture(t *testing.T) *recoveryTestFixture {
 	if err != nil {
 		t.Fatalf("recovery.New: %v", err)
 	}
-	flow, err := recovery.NewFlowService(svc, store, recovery.NewMemoryTransactionStore(), 0)
+	flow, err := recovery.NewFlowService(svc, store, recovery.NewMemoryTransactionStore(), 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatalf("recovery.NewFlowService: %v", err)
 	}
@@ -750,7 +755,7 @@ func TestRecoveryAndMFACoMountedRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recovery.New: %v", err)
 	}
-	recoveryFlow, err := recovery.NewFlowService(recoverySvc, recoveryStore, recovery.NewMemoryTransactionStore(), 0)
+	recoveryFlow, err := recovery.NewFlowService(recoverySvc, recoveryStore, recovery.NewMemoryTransactionStore(), 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatalf("recovery.NewFlowService: %v", err)
 	}
@@ -874,4 +879,11 @@ func TestRecoveryGenerateRejectsStaleOrUncapturedSession(t *testing.T) {
 			t.Fatalf("stale/uncaptured generation succeeded: status %d", response.Code)
 		}
 	}
+}
+
+func verifiedFixtureEmail(_ context.Context, _ contactproof.EvidenceReader, user db.User) (string, error) {
+	if user.Email == nil {
+		return "", nil
+	}
+	return *user.Email, nil
 }

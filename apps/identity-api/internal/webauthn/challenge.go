@@ -99,8 +99,9 @@ type PendingChallenge struct {
 	FirstRegistration *FirstRegistrationMetadata `json:"first_registration,omitempty"`
 	// Named ceremonies pin a version; usernameless ceremonies pin a global
 	// epoch so a ban/reactivation during the challenge cannot be overlooked.
-	AuthVersion int64 `json:"auth_version,string"`
-	AuthEpoch   int64 `json:"auth_epoch,string"`
+	AuthVersion  int64  `json:"auth_version,string"`
+	AuthEpoch    int64  `json:"auth_epoch,string"`
+	EmailBinding string `json:"email_binding,omitempty"`
 	// Session is the go-webauthn SessionData produced by BeginRegistration /
 	// BeginLogin and required verbatim by CreateCredential / ValidateLogin.
 	Session gowebauthn.SessionData

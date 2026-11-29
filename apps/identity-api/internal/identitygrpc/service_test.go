@@ -422,12 +422,12 @@ func TestProfilesMinimizeEveryStatusAndAuditMTLS(t *testing.T) {
 		{"deleted", "", 0, false, pgx.ErrNoRows, codes.NotFound},
 		{"missing", "", 0, false, fmt.Errorf("lookup: %w", pgx.ErrNoRows), codes.NotFound},
 		{"unknown", "unexpected-private-status", 0, false, nil, codes.Internal},
-		{"outage", "", 0, false, errors.New("profile@example.invalid ciphertext database failure"), codes.Unavailable},
+		{"outage", "", 0, false, errors.New("مالک@example.invalid ciphertext database failure"), codes.Unavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			cfg.Queries = queryFuncs{profile: func(_ context.Context, id uuid.UUID) (db.GetInternalUserInfoRow, error) {
-				return db.GetInternalUserInfoRow{ID: id, Status: tc.stored, Email: new("profile@example.invalid"), DisplayName: "Private display name", LifecycleRevision: 42}, tc.queryErr
+				return db.GetInternalUserInfoRow{ID: id, Status: tc.stored, Email: new("مالک@example.invalid"), DisplayName: "Private display name", LifecycleRevision: 42}, tc.queryErr
 			}}
 			client := newMTLSHarness(t, cfg, allGrants(testCaller)).client(t, testCaller)
 			response, err := client.GetInternalUserInfo(rpcContext(t), &identityv1.GetInternalUserInfoRequest{UserId: testUserID})
@@ -443,7 +443,7 @@ func TestProfilesMinimizeEveryStatusAndAuditMTLS(t *testing.T) {
 			}
 			want := &identityv1.GetInternalUserInfoResponse{UserId: testUserID, Status: tc.status, LifecycleRevision: 42}
 			if tc.email {
-				want.Email = new("profile@example.invalid")
+				want.Email = new("مالک@example.invalid")
 				want.DisplayName = "Private display name"
 			}
 			if !proto.Equal(response, want) {
@@ -459,7 +459,7 @@ func TestProfilesMinimizeEveryStatusAndAuditMTLS(t *testing.T) {
 				t.Fatalf("unsafe or incomplete routine disclosure audit: %+v", e)
 			}
 			encoded, err := json.Marshal(e)
-			if err != nil || bytes.Contains(encoded, []byte("profile@example.invalid")) || bytes.Contains(encoded, []byte("Private display name")) {
+			if err != nil || bytes.Contains(encoded, []byte("مالک@example.invalid")) || bytes.Contains(encoded, []byte("Private display name")) {
 				t.Fatal("audit copied profile PII")
 			}
 		})
@@ -710,5 +710,17 @@ func TestCancellationReachesEveryHandlerDependencyMTLS(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestProfileRejectsInvalidBlankEmailWithoutDisclosure(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Queries = queryFuncs{profile: func(_ context.Context, id uuid.UUID) (db.GetInternalUserInfoRow, error) {
+		return db.GetInternalUserInfoRow{ID: id, Status: "active", Email: new("\t\u00a0")}, nil
+	}}
+	client := newMTLSHarness(t, cfg, allGrants(testCaller)).client(t, testCaller)
+	response, err := client.GetInternalUserInfo(rpcContext(t), &identityv1.GetInternalUserInfoRequest{UserId: testUserID})
+	if response != nil || status.Code(err) != codes.Internal || len(cfg.Recorder.(*testRecorder).snapshot()) != 0 {
+		t.Fatal("invalid email produced a successful or attributed disclosure")
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
@@ -122,6 +123,7 @@ type Service struct {
 	firstProofs    FirstPasskeyProofs
 	firstSessions  SessionReader
 	firstUsernames *username.Store
+	bindEmail      contactproof.EmailBinder
 	// challengeTTL is the validity window stamped onto each pending ceremony.
 	challengeTTL time.Duration
 	// residentKey is the residentKey requirement applied to registration.
@@ -135,6 +137,11 @@ type Service struct {
 	now func() time.Time
 	// sleep is injectable so the timing floor does not slow the test suite.
 	sleep func(time.Duration)
+}
+
+// WithPrimaryEmailBinding enables named sign-in only for a verified association.
+func WithPrimaryEmailBinding(bind contactproof.EmailBinder) Option {
+	return func(s *Service) { s.bindEmail = bind }
 }
 
 // SetAccountPolicy configures account protection before serving requests.

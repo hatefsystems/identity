@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 )
 
@@ -20,13 +21,13 @@ type flowTransactionSpy struct {
 	ttl    time.Duration
 }
 
-func (s *flowTransactionSpy) Save(_ context.Context, tokenHash string, userID uuid.UUID, ttl time.Duration) error {
-	s.hash, s.userID, s.ttl = tokenHash, userID, ttl
+func (s *flowTransactionSpy) Save(_ context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error {
+	s.hash, s.userID, s.ttl = tokenHash, subject.UserID, ttl
 	return nil
 }
 
-func (s *flowTransactionSpy) Take(_ context.Context, _ string) (uuid.UUID, error) {
-	return uuid.Nil, errTransactionNotFound
+func (s *flowTransactionSpy) Take(_ context.Context, _ string) (TransactionSubject, error) {
+	return TransactionSubject{}, errTransactionNotFound
 }
 
 type flowCodeRow struct {
@@ -41,6 +42,10 @@ type flowStore struct {
 	byEmail map[string]uuid.UUID
 	codes   []flowCodeRow
 	deletes int
+}
+
+func (*flowStore) GetCurrentContactEvidence(context.Context, db.GetCurrentContactEvidenceParams) (db.GetCurrentContactEvidenceRow, error) {
+	return db.GetCurrentContactEvidenceRow{}, pgx.ErrNoRows
 }
 
 func newFlowStore(user db.User) *flowStore {
@@ -143,7 +148,7 @@ func TestFlowStartStoresOnlyAHashAddressedOpaqueTransaction(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	transactions := &flowTransactionSpy{}
-	flow, err := NewFlowService(codes, store, transactions, 0)
+	flow, err := NewFlowService(codes, store, transactions, 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatalf("NewFlowService: %v", err)
 	}
@@ -175,7 +180,7 @@ func TestFlowStartUsesDecoySubjectsForUnknownAndInactiveAccounts(t *testing.T) {
 	for _, email := range []string{"inactive@example.com", "unknown@example.com"} {
 		t.Run(email, func(t *testing.T) {
 			transactions := &flowTransactionSpy{}
-			flow, err := NewFlowService(codes, store, transactions, 0)
+			flow, err := NewFlowService(codes, store, transactions, 0, verifiedFixtureEmail)
 			if err != nil {
 				t.Fatalf("NewFlowService: %v", err)
 			}
@@ -200,7 +205,7 @@ func TestFlowVerifyConcurrentSubmissionHasOnePhysicalDelete(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	transactions := NewMemoryTransactionStore()
-	flow, err := NewFlowService(codes, store, transactions, 0)
+	flow, err := NewFlowService(codes, store, transactions, 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatalf("NewFlowService: %v", err)
 	}
@@ -247,12 +252,12 @@ func TestFlowVerifyConcurrentSubmissionHasOnePhysicalDelete(t *testing.T) {
 
 type failingTransactionStore struct{ err error }
 
-func (f failingTransactionStore) Save(context.Context, string, uuid.UUID, time.Duration) error {
+func (f failingTransactionStore) Save(context.Context, string, TransactionSubject, time.Duration) error {
 	return f.err
 }
 
-func (f failingTransactionStore) Take(context.Context, string) (uuid.UUID, error) {
-	return uuid.Nil, f.err
+func (f failingTransactionStore) Take(context.Context, string) (TransactionSubject, error) {
+	return TransactionSubject{}, f.err
 }
 
 func TestFlowVerifyDoesNotDisguiseTransactionStoreOutageAsBadCredentials(t *testing.T) {
@@ -263,7 +268,7 @@ func TestFlowVerifyDoesNotDisguiseTransactionStoreOutageAsBadCredentials(t *test
 		t.Fatalf("New: %v", err)
 	}
 	outage := errors.New("redis unavailable")
-	flow, err := NewFlowService(codes, store, failingTransactionStore{err: outage}, 0)
+	flow, err := NewFlowService(codes, store, failingTransactionStore{err: outage}, 0, verifiedFixtureEmail)
 	if err != nil {
 		t.Fatalf("NewFlowService: %v", err)
 	}
@@ -271,4 +276,11 @@ func TestFlowVerifyDoesNotDisguiseTransactionStoreOutageAsBadCredentials(t *test
 	if !errors.Is(err, outage) {
 		t.Fatalf("Verify error = %v, want wrapped outage", err)
 	}
+}
+
+func verifiedFixtureEmail(_ context.Context, _ contactproof.EvidenceReader, user db.User) (string, error) {
+	if user.Email == nil {
+		return "", nil
+	}
+	return *user.Email, nil
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -64,6 +65,10 @@ type fakeUserStore struct {
 	// setHandleCalls counts writes so "the handle is pinned exactly once" is
 	// observable.
 	setHandleCalls int
+}
+
+func (*fakeUserStore) GetCurrentContactEvidence(context.Context, db.GetCurrentContactEvidenceParams) (db.GetCurrentContactEvidenceRow, error) {
+	return db.GetCurrentContactEvidenceRow{}, pgx.ErrNoRows
 }
 
 func newFakeUserStore(users ...db.User) *fakeUserStore {
@@ -641,7 +646,7 @@ func newFixture(t *testing.T) *ceremonyFixture {
 	clock := testNow
 	challenges := newFixedChallengeStore(&clock)
 
-	svc, err := New(testConfig(), users, creds, challenges)
+	svc, err := New(testConfig(), users, creds, challenges, WithPrimaryEmailBinding(verifiedFixtureEmail))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -2344,4 +2349,11 @@ func TestListCredentialsWrapsStoreFailure(t *testing.T) {
 	if !strings.Contains(err.Error(), "webauthn: list credentials") {
 		t.Errorf("error = %q, want it to mention the failing operation", err)
 	}
+}
+
+func verifiedFixtureEmail(_ context.Context, _ contactproof.EvidenceReader, user db.User) (string, error) {
+	if user.Email == nil {
+		return "", nil
+	}
+	return *user.Email, nil
 }
