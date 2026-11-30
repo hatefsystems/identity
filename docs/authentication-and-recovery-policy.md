@@ -321,8 +321,14 @@ MFA/hardware, 6.4.3 reset not bypassing MFA, 6.4.4 lost-MFA identity proofing an
 private attributes/contact verification are not identity proofing. These gaps
 remain explicit without expanding the owner-confirmed product requirements.
 
-Passwords retain the exact-byte current contract: no trim, normalization, substring
-verification or localization mutation. NIST's Unicode NFC SHOULD recommendation
+New passwords must be valid UTF-8, contain at least 15 supplied Unicode code
+points, fit in 1024 bytes, and not match the reviewed local blocklist. Stored
+hashes verify against the exact supplied bytes without applying creation rules:
+no trim, normalization, substring verification or localization mutation. Creation,
+rehash, verification and dummy verification share two Argon2 slots per process.
+Excess work is rejected without queuing; cancellation stops the caller's wait,
+not the computation. A match is primary or purpose-specific evidence, not MFA.
+NIST's Unicode NFC SHOULD recommendation
 is a documented divergence, not falsely reported as a SHALL violation or blanket
 conformity. Password-length/blocklist/cost/profile and lookup-secret binding
 requirements need specific assessment before any NIST/ASVS claim. A privileged

@@ -67,7 +67,7 @@ recorded documentation evidence.
 | T12        | Excluded; no executable record    | Excluded by original purpose and AGENTS.md          | Out of scope, no claim lane                           |
 | T13        | T13                               | No explicit status recorded                         | Implemented. Pre-launch release acceptance pending   |
 | T14        | T14                               | No explicit status recorded                         | Implemented; verification pending                     |
-| T15        | T15                               | No explicit status recorded                         | Planned unchanged exact-byte hashing                  |
+| T15        | T15                               | No explicit status recorded                         | Implemented; verification pending                     |
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
 | T18        | T18, T18A                         | No explicit status recorded                         | Planned primary login and deliberate identifiers      |
@@ -924,7 +924,7 @@ present-email removal gate are unchanged.
 
 | Section                         | Requirement                                                                                                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T15 - Bound Password Policy and Hashing. Status: Planned; unchanged product definition.                                                                                                                                   |
+| ID/title                        | T15 - Bound Password Policy and Hashing. Implemented; verification pending.                                                                                                                                               |
 | Objective                       | Preserve exact-byte password creation/verification and finite native hashing admission.                                                                                                                                   |
 | Scope                           | At least 15 Unicode code points, at most 1024 UTF-8 bytes, reviewed local compromised choices, shared Argon2 admission and actual stored-hash verification.                                                               |
 | Explicit out of scope           | Trim/NFC/password localization, high-entropy-code Argon2, arbitrary policy tuning or hypothetical compatibility hashes.                                                                                                   |
