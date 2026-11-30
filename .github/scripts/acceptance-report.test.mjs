@@ -270,7 +270,9 @@ test('workflow shares only verified current-attempt inputs and caches both Go mo
       assert.deepEqual(step.with['cache-dependency-path']?.trim().split('\n'), ['apps/identity-api/go.sum', 'libs/schemas/go.sum']);
     }
   }
-  for (const [consumer, cell, command] of [['race-cell', null, '--integration-race-package='],
+  for (const [consumer, cell, command] of [['integration-cell', null, '--integration-target='],
+    ['race-cell', null, '--integration-race-package='],
+    ['geography-browser', null, 'nx run web:test-geography-browser --skipNxCache'],
     ['security-race', 'race-cell', ' aggregate race '], ['security-db', 'integration-cell', ' aggregate integration ']]) {
     const job = jobs[consumer];
     assert.deepEqual(job.needs, cell ? [cell, 'acceptance-inputs'] : ['acceptance-inputs']);
@@ -286,7 +288,8 @@ test('workflow shares only verified current-attempt inputs and caches both Go mo
       assert.equal(step['continue-on-error'], undefined);
     }
     const runs = job.steps.map((step) => step.run).join('\n');
-    assert.doesNotMatch(runs, /schemas:generate|sqlc-generate|npm /);
+    assert.doesNotMatch(runs, /schemas:generate|sqlc-generate/);
+    if (cell || consumer === 'race-cell') assert.doesNotMatch(runs, /npm /);
     const node = job.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
     assert.equal(node.with['package-manager-cache'], false);
     if (cell) {
@@ -294,13 +297,14 @@ test('workflow shares only verified current-attempt inputs and caches both Go mo
       assert.match(job.steps[verify].run, /needs\.acceptance-inputs\.result.*= success/);
       assert(job.steps[verify].run.includes(`needs.${cell}.result`));
       assert(!job.steps.some((step) => step.uses?.startsWith('actions/setup-go@')));
-    } else {
+    } else if (consumer === 'integration-cell') {
+      assert.match(job.steps[execute].run, /^npm exec -- nx exec -p schemas -- node "\$GITHUB_WORKSPACE\/\.github\/scripts\/portal-harness\.mjs" --integration-target=/);
+    } else if (consumer === 'race-cell') {
       assert.match(job.steps[execute].run, /^node \.github\/scripts\/portal-harness\.mjs --integration-race-package=/);
     }
   }
   const registration = jobs['registration-browser'];
   assert.deepEqual(registration.needs, ['quality', 'acceptance-inputs']);
-  assert.equal(jobs['integration-cell'].needs, undefined);
   assert(!registration.steps.some((step) => step.uses?.startsWith('actions/setup-go@')));
   const registrationDownload = registration.steps.findIndex((step) => step.with?.name === name);
   const registrationVerify = registration.steps.findIndex((step) => step.run?.includes(' restore-inputs '));
@@ -311,7 +315,6 @@ test('workflow shares only verified current-attempt inputs and caches both Go mo
   assert.doesNotMatch(registration.steps.map((step) => step.run ?? '').join('\n'), /schemas:generate|sqlc-generate/);
   for (const id of ['integration-cell', 'geography-browser']) {
     const runs = jobs[id].steps.map((step) => step.run ?? '').join('\n');
-    assert.doesNotMatch(runs, /schemas:generate|sqlc-generate/);
     assert.match(runs, /postgresql-client-16/);
   }
   const qualityRuns = jobs.quality.steps.map((step) => step.run ?? '').join('\n');

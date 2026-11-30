@@ -201,6 +201,13 @@ The verification-record commit adds these results to the tested fixture diff.
 | `libs/schemas/gen/go`           |     4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
 | `libs/schemas/gen/ts`           |     3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
 
+The caching update at `4599d25d415cabc63933b09213bf98f7cc85a262` removed
+generation before the CI integration and geography browser harnesses checked
+the generated input inventory. The workflow now uses the pinned artifact
+download and `node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER_TEMP/acceptance-inputs"`
+in both jobs before starting the harness. The restore verifies run, attempt,
+source and generated digests. [CI setup failure](https://github.com/hatefsystems/identity/actions/runs/46430639139)
+
 ## Standards Evidence
 
 Official retrieval date 2026-11-24. [Policy standards applicability](authentication-and-recovery-policy.md#standards-applicability)
