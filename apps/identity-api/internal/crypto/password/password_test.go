@@ -296,6 +296,26 @@ func TestHashExactBytes(t *testing.T) {
 	}
 }
 
+func TestStoredHashExactBytes(t *testing.T) {
+	// libargon2 reference vector for the original writer's parameters and format.
+	// The synthetic password predates the creation minimum and contains decomposed text.
+	const encoded = "$argon2id$v=19$m=65536,t=3,p=4$dDE1LWZpeHR1cmUtc2FsdA$6GPqb4xb3aeawh89XtmxwIYlFYC7KNBhnb+BMCv0xKI"
+	for _, tc := range []struct {
+		name, input string
+		want        bool
+	}{
+		{"as-stored", " e\u0301 ", true},
+		{"trimmed", "e\u0301", false},
+		{"nfc", " \u00e9 ", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if ok, err := VerifyContext(t.Context(), tc.input, encoded); err != nil || ok != tc.want {
+				t.Fatalf("VerifyContext = (%t, %v), want (%t, nil)", ok, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestExistingPasswordsBypassCreationRules(t *testing.T) {
 	for name, password := range map[string]string{
 		"empty": "", "short": "old", "invalid-utf8": "old\xff",

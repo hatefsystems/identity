@@ -991,16 +991,29 @@ func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *test
 	for _, target := range []string{contactproof.Email, contactproof.Phone} {
 		t.Run(target, func(t *testing.T) {
 			f := realManager(t, true)
+			q := db.New(f.pool)
 			destination := *f.user.Email
 			if target == contactproof.Phone {
+				// Like the email fixture, seed an already verified contact so the
+				// reverification runs under the real one-per-minute delivery limit.
 				destination = randomPhone()
-				started := f.start(t, target, destination)
-				if _, err := f.service.Finish(f.ctx, f.sess, target, started.VerificationID, f.delivery.code(destination)); err != nil {
-					t.Fatal("first ownership verification failed", err)
+				cipher := f.service.deps.Cipher
+				encrypted, err := cipher.Encrypt(f.ctx, []byte(destination))
+				if err != nil {
+					t.Fatal("encrypt pre-existing phone fixture", err)
 				}
-				f.sess = f.freshSession(t)
+				index := f.service.deps.Indexer.Compute(destination)
+				if count, err := q.SetUserPhone(f.ctx, db.SetUserPhoneParams{ID: f.user.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: &index}); err != nil || count != 1 {
+					t.Fatal("set pre-existing phone fixture", err)
+				}
+				proof, err := contactproof.Seal(f.ctx, cipher, f.user.ID, target, destination, contactproof.SMSOTP, time.Now().Add(-time.Minute), contactproof.OriginRegistration)
+				if err != nil {
+					t.Fatal("seal pre-existing phone evidence", err)
+				}
+				if err := q.PutContactVerificationEvidence(f.ctx, db.PutContactVerificationEvidenceParams{UserID: f.user.ID, Channel: target, EvidenceEncrypted: proof}); err != nil {
+					t.Fatal("store pre-existing phone evidence", err)
+				}
 			}
-			q := db.New(f.pool)
 			params := db.GetCurrentContactEvidenceParams{UserID: f.user.ID, Channel: target}
 			original, err := q.GetCurrentContactEvidence(f.ctx, params)
 			if err != nil || len(original.EvidenceEncrypted) == 0 {

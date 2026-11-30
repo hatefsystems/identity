@@ -1,0 +1,21 @@
+name: Playwright Chromium cache
+description: Restore the Playwright 1.64.1 Chromium browser. The caller still installs system libraries.
+
+outputs:
+  cache-hit:
+    description: True when the exact Chromium cache was restored
+    value: ${{ steps.browser.outputs.cache-hit }}
+  cache-primary-key:
+    description: Exact browser key for the one allowed save
+    value: ${{ steps.browser.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Chromium browser
+      id: browser
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-v1-${{ runner.os }}-1.64.1

@@ -245,44 +245,101 @@ test('workflow publishes only after all existing gates and full-stack acceptance
 
 test('only frontend reuses an exact installed npm tree, without skipping security or build checks', () => {
   const { jobs } = parse(readFileSync(new URL('../workflows/identity-api.yml', import.meta.url), 'utf8'));
-  const { env, steps } = jobs.frontend;
-  const restore = steps.find((step) => step.id === 'frontend-dependencies');
-  const save = steps.find((step) => step.uses?.startsWith('actions/cache/save@'));
-  const install = steps.find((step) => step.id === 'frontend-clean-install');
-  const miss = steps.find((step) => step.with?.cache === 'npm');
+  const action = parse(readFileSync(new URL('../actions/workspace-deps/action.yml', import.meta.url), 'utf8'));
+  const browser = parse(readFileSync(new URL('../actions/playwright-browser/action.yml', import.meta.url), 'utf8'));
+  const goBuild = parse(readFileSync(new URL('../actions/go-build-cache/action.yml', import.meta.url), 'utf8'));
+  const lock = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8'));
+  const { steps } = jobs.frontend;
+  const deps = action.runs.steps;
+  const restore = deps.find((step) => step.id === 'deps');
+  const install = deps.find((step) => step.id === 'install');
+  const miss = deps.find((step) => step.with?.cache === 'npm');
+  const npm = deps.find((step) => step.id === 'npm');
   const audit = steps.find((step) => step.run?.startsWith('npm audit '));
+  const save = steps.find((step) => step.name === 'Save clean installed frontend dependencies on main');
+  const main = "github.repository == 'hatefsystems/identity' && github.event_name == 'push' && github.ref == 'refs/heads/main'";
   assert.equal(steps.find((step) => step.id === 'frontend-node').with['package-manager-cache'], false);
-  assert.match(steps.find((step) => step.id === 'frontend-npm').run, /test "\$\(npm --version\)" = "\$FRONTEND_NPM_VERSION"/);
-  assert.equal(restore.if, "steps.frontend-npm.outputs.image != ''");
+  assert.match(npm.run, /npm install --global npm@11\.21\.0/);
+  assert.match(npm.run, /test "\$\(npm --version\)" = "11\.21\.0"/);
+  assert.equal(restore.if, "steps.npm.outputs.image != ''");
   assert.match(restore.uses, /^actions\/cache\/restore@[a-f0-9]{40}$/);
   assert.equal(save.uses, restore.uses.replace('/restore@', '/save@'));
   assert.deepEqual(Object.keys(restore.with).sort(), ['key', 'path']);
   assert.equal(restore['continue-on-error'], true);
-  assert.deepEqual(env.FRONTEND_NODE_MODULES_PATHS.trim().split('\n'), ['node_modules', 'apps/*/node_modules', 'libs/*/node_modules']);
-  assert.equal(restore.with.path, '${{ env.FRONTEND_NODE_MODULES_PATHS }}');
-  for (const input of ['runner.os', 'runner.arch', 'steps.frontend-npm.outputs.image', 'steps.frontend-node.outputs.node-version',
-    'env.FRONTEND_NPM_VERSION', 'package-lock.json', 'package.json', '.npmrc', 'apps/*/package.json', 'apps/*/.npmrc', 'libs/*/package.json', 'libs/*/.npmrc']) {
-    assert(restore.with.key.includes(input));
+  assert.deepEqual(restore.with.path.trim().split('\n'), ['node_modules', 'apps/*/node_modules', 'libs/*/node_modules']);
+  assert.deepEqual(save.with.path.trim().split('\n'), restore.with.path.trim().split('\n'));
+  for (const input of ['runner.os', 'runner.arch', 'steps.npm.outputs.image', 'inputs.node-version', 'npm11.21.0',
+    'package-lock.json', 'package.json', '.npmrc', 'apps/*/package.json', 'apps/*/.npmrc', 'libs/*/package.json', 'libs/*/.npmrc']) {
+    assert(restore.with.key.includes(input), input);
   }
-  const fallback = "steps.frontend-dependencies.outcome != 'success' || steps.frontend-dependencies.outputs.cache-hit != 'true'";
+  const fallback = "steps.npm.outputs.image == '' || steps.deps.outcome != 'success' || steps.deps.outputs.cache-hit != 'true'";
   assert.equal(miss.if, fallback);
   assert.equal(install.if, fallback);
-  assert.equal(install.run, 'time npm ci --include=dev --include=optional --no-audit');
+  assert.match(install.run, /^time npm ci --include=dev --include=optional --no-audit\n/);
   assert.equal(install['continue-on-error'], undefined);
   assert.equal(audit.if, undefined);
   assert.equal(audit['continue-on-error'], true);
-  assert.equal(save.if, "github.repository == 'hatefsystems/identity' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.frontend-clean-install.outcome == 'success' && steps.frontend-dependencies.outputs.cache-primary-key != ''");
-  assert.deepEqual(save.with, { path: restore.with.path, key: '${{ steps.frontend-dependencies.outputs.cache-primary-key }}' });
-  assert(steps.indexOf(restore) < steps.indexOf(miss) && steps.indexOf(miss) < steps.indexOf(install));
-  assert(steps.indexOf(install) < steps.indexOf(audit) && steps.indexOf(audit) < steps.indexOf(save));
+  assert.equal(save.if, `${main} && steps.frontend-deps.outputs.installed == 'true' && steps.frontend-deps.outputs.cache-primary-key != ''`);
+  assert.equal(save.with.key, '${{ steps.frontend-deps.outputs.cache-primary-key }}');
+  assert(deps.indexOf(restore) < deps.indexOf(miss) && deps.indexOf(miss) < deps.indexOf(install));
+  const depsStep = steps.find((step) => step.uses === './.github/actions/workspace-deps');
+  assert(steps.indexOf(depsStep) < steps.indexOf(audit) && steps.indexOf(audit) < steps.indexOf(save));
   for (const name of ['Test CI release and container policies', 'Lint web and shared UI', 'Test shared UI', 'Test web',
     'Build production web app', 'Build non-root web image', 'Smoke-test standalone web image and browser CSP']) {
     const check = steps.find((step) => step.name === name);
     assert(steps.indexOf(save) < steps.indexOf(check));
     assert.equal(check.if, undefined);
   }
+  const depsUsers = ['acceptance-inputs', 'quality', 'integration-cell', 'frontend', 'portal-browser', 'admin-browser', 'geography-browser', 'registration-browser', 'compose-smoke'];
+  for (const name of depsUsers) {
+    const step = jobs[name].steps.find((candidate) => candidate.uses === './.github/actions/workspace-deps');
+    const node = jobs[name].steps.find((candidate) => candidate.uses?.startsWith('actions/setup-node@'));
+    assert.equal(node.with['package-manager-cache'], false);
+    assert.equal(step.with['node-version'], '${{ steps.' + (name === 'frontend' ? 'frontend-node' : 'node') + '.outputs.node-version }}');
+  }
+  for (const name of ['race-cell', 'security-db', 'security-race', 'publish']) {
+    assert(!jobs[name].steps.some((step) => step.uses === './.github/actions/workspace-deps'));
+    assert(!jobs[name].steps.some((step) => step.uses?.startsWith('actions/cache/save@')));
+  }
+  assert.equal(lock.packages['node_modules/playwright'].version, '1.64.1');
+  assert.equal(browser.runs.steps[0].with.key, 'playwright-chromium-v1-${{ runner.os }}-1.64.1');
+  assert.equal(browser.runs.steps[0].with.path, '~/.cache/ms-playwright');
+  assert.equal(browser.runs.steps[0]['continue-on-error'], true);
+  const browserUsers = ['frontend', 'portal-browser', 'admin-browser', 'geography-browser', 'registration-browser'];
+  for (const name of browserUsers) {
+    assert(jobs[name].steps.some((step) => step.uses === './.github/actions/playwright-browser'));
+    assert(jobs[name].steps.some((step) => step.run?.includes('playwright install --with-deps chromium')));
+  }
+  const browserSave = steps.find((step) => step.name === 'Save Chromium browser on main');
+  assert.equal(browserSave.if, `${main} && steps.playwright-browser.outputs.cache-hit != 'true' && steps.playwright-browser.outputs.cache-primary-key != ''`);
+  assert.equal(browserSave.with.path, '~/.cache/ms-playwright');
+  for (const name of browserUsers.filter((name) => name !== 'frontend')) {
+    assert(!jobs[name].steps.some((step) => step.uses?.startsWith('actions/cache/save@')));
+  }
+  assert.match(goBuild.runs.steps[0].with.key, /hashFiles\('apps\/identity-api\/go\.sum', 'libs\/schemas\/go\.sum'\)/);
+  assert.equal(goBuild.runs.steps[0].with['restore-keys'].trim(), 'go-build-v1-${{ runner.os }}-${{ runner.arch }}-');
+  assert.equal(goBuild.runs.steps[0].with.path, '~/.cache/go-build');
+  const goUsers = ['acceptance-inputs', 'quality', 'integration-cell', 'race-cell', 'portal-browser', 'admin-browser', 'geography-browser'];
+  for (const name of goUsers) assert(jobs[name].steps.some((step) => step.uses === './.github/actions/go-build-cache'));
+  for (const name of ['frontend', 'registration-browser', 'compose-smoke', 'security-db', 'security-race', 'publish']) {
+    assert(!jobs[name].steps.some((step) => step.uses === './.github/actions/go-build-cache'));
+  }
+  const goSave = jobs.quality.steps.find((step) => step.name === 'Save Go build cache on main');
+  assert.equal(goSave.if, `${main} && steps.go-build.outputs.cache-hit != 'true' && steps.go-build.outputs.cache-primary-key != ''`);
+  assert.equal(goSave.with.path, '~/.cache/go-build');
+  const lintRestore = jobs.quality.steps.find((step) => step.id === 'golangci-lint');
+  const lintInstall = jobs.quality.steps.find((step) => step.name === 'Install golangci-lint');
+  const lintSave = jobs.quality.steps.find((step) => step.name === 'Save golangci-lint on main');
+  assert.equal(lintRestore.with.key, 'golangci-lint-v1-${{ runner.os }}-${{ runner.arch }}-v2.12.2');
+  assert.equal(lintInstall.if, "steps.golangci-lint.outputs.cache-hit != 'true'");
+  assert.equal(lintInstall.run, 'go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2');
+  assert.match(jobs.quality.steps.find((step) => step.name === 'Require golangci-lint v2.12.2').run, /2\.12\.2/);
+  assert(jobs.quality.steps.indexOf(lintInstall) < jobs.quality.steps.indexOf(lintSave));
+  assert.equal(jobs.quality.permissions.actions, 'write');
+  assert.equal(jobs.frontend.permissions.actions, 'write');
   for (const [name, job] of Object.entries(jobs)) {
-    if (name !== 'frontend') assert(!job.steps.some((step) =>
-      step.with?.path === restore.with.path || step.with?.key?.startsWith('frontend-node-modules-')));
+    if (name !== 'frontend' && name !== 'quality') assert.equal(job.permissions?.actions, undefined);
+    const saves = job.steps.filter((step) => step.uses?.startsWith('actions/cache/save@'));
+    for (const step of saves) assert(step.if.startsWith(main));
   }
 });

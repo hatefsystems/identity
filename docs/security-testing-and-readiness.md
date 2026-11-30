@@ -111,6 +111,103 @@ lint/test/typecheck/build, image/CSP, portal/admin/geography/registration browse
 and Compose acceptance. T42 adds missing property/fuzz/abuse/failover/security
 review evidence; it must not silently implement those prerequisites or weaken CI.
 
+## T15 Password Verification
+
+The standalone hasher criteria T15-F01, T15-S01 and T15-U01 cover
+the 14/15 code-point and 1024/1025 byte boundaries, invalid UTF-8, reviewed local
+blocklist, exact spaces and Unicode bytes, and bounded PHC parsing before
+derivation. The independent Argon2id reference vector verifies a stored
+credential below the creation minimum. Trimming it or substituting NFC text
+fails verification. Review confirmed constant-time key comparison and errors
+that omit password and PHC contents.
+[T15 backlog](../.github/tasks/registration-single-contract-tasks.md#t15)
+
+T15-X01 exercises 24 simultaneous admissions, with two computations admitted
+and 22 callers receiving `ErrBusy`. Cancelled callers return while both slots
+are still occupied. Creation, rehash, stored-hash and dummy verification reject
+overload until those computations finish. T15-D01 records the NFC SHOULD
+divergence and the role of a password match as primary or purpose-specific
+evidence. [Authentication policy](authentication-and-recovery-policy.md#standards-applicability)
+
+Local verification on 2026-11-30 (Asia/Tehran) used HEAD
+`58c7b2447c32afb16644cbb8f5166df362204f24` on `t15`. The source was clean
+for the retention run. The contact-manager regression runs and admin browser
+used the same HEAD plus the integration fixture diff
+`796e3e3323aa107a34270f9fb586a6a14a3a6b4ebca8e553c2955ca552f22f13`
+(SHA-256 of `git diff --binary`). That integration-tagged fixture is outside
+the retention, untagged Go and CI policy test inputs. The fixture seeds prior
+encrypted phone evidence before real same-destination reverification, replay
+denial and persisted-evidence checks. This avoids issuing two codes in the
+one-per-minute delivery window while exercising the production quota.
+The earlier failure appeared in both the portal integration and contact-manager
+race jobs. [Base workflow](https://github.com/hatefsystems/identity/actions/runs/46261017058)
+
+Toolchain was Linux amd64, Node 24.18.0, npm 11.21.0, Nx 23.1.0, Go 1.26.5
+(`GOTOOLCHAIN=local`), GCC 14.2.0, golangci-lint 2.12.2, Docker 29.9.2 and
+Playwright 1.64.1.
+Commands ran from the repository root with `CI=true` and the Nx daemon off.
+The first lint attempts reached the local five-minute analysis timeout. Both
+exact commands passed on retry with zero issues. In the first race run, the
+SMTP timeout fixture did not reach its protocol boundary within its 100 ms
+negotiation budget. The targeted and full race retries kept that budget and
+its assertions.
+
+| Command                                                                                                                                 | Observed result                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CGO_ENABLED=1 GOFLAGS=-json npm exec -- nx run identity-api:test --skipNxCache`                                                        | 6,565 tests/subtests in 69 test packages, 6,503 passed, 0 failed and 62 skipped. Three additional packages had no test files.                                                                           |
+| `CGO_ENABLED=1 GOFLAGS=-json npm exec -- nx run identity-api:test-race --skipNxCache`                                                   | Full retry exited 0. Of 6,565, 6,503 passed, 0 failed and 62 skipped. All 98 password tests/subtests passed. First attempt had 6,501 passes, 62 skips and 2 failures (one SMTP subtest and its parent). |
+| `CGO_ENABLED=1 npm exec -- nx exec -p schemas -- go -C "$PWD/apps/identity-api" test -race -count=1 -json ./internal/smtptransport`     | The unchanged SMTP package passed all 72 tests/subtests with 0 failures or skips on retry.                                                                                                              |
+| `npm exec -- nx run identity-api:lint --skipNxCache`                                                                                    | Passed with zero issues.                                                                                                                                                                                |
+| `npm exec -- nx run identity-api:lint --skipNxCache --args='--build-tags=integration'`                                                  | Passed with zero issues.                                                                                                                                                                                |
+| `npm exec -- nx run identity-api:vet --skipNxCache`                                                                                     | Passed.                                                                                                                                                                                                 |
+| `GOFLAGS=-tags=integration npm exec -- nx run identity-api:vet --skipNxCache`                                                           | Passed.                                                                                                                                                                                                 |
+| `npm exec -- nx exec -p schemas -- node --test "$PWD"/.github/scripts/*.test.mjs`                                                       | 527 passed, 0 failed, 0 skipped.                                                                                                                                                                        |
+| `npm exec -- nx run schemas:generate --skipNxCache` and `npm exec -- nx run identity-api:sqlc-generate --skipNxCache`                   | Passed. Generated inputs were fingerprinted by the integration harness.                                                                                                                                 |
+| `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-retention-integration`      | 355 passed, 0 failed, 0 skipped. The three packages contributed 65 audit retention, 51 ledger proof and 239 retention database checks.                                                                  |
+| `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-race-package=./internal/contactmanager` | 71 passed in one package, 0 failed, 0 skipped. Teardown confirmed.                                                                                                                                      |
+| `npm exec -- nx run web:test-admin-browser --skipNxCache`                                                                               | Passed 29 checks and 70 layouts in `en`, 29 checks and 70 layouts in `fa-IR`. Both locales completed teardown.                                                                                          |
+| `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-portal-integration`         | 4,629 passed in 21 packages, 0 failed, 0 skipped. Teardown confirmed.                                                                                                                                   |
+
+All 62 untagged Go skips require PostgreSQL. The migration package accounts
+for 61, and `TestPgAdvisoryLockerMutualExclusion` accounts for one. The
+`test-security-db` cell covers both packages and passed 3,538 checks in 22
+packages with zero failures/skips and confirmed teardown on main at
+`cbadc244b7d15031b113cca580b6de59cab91ee2`. All 62 skip identities appear
+in that cell’s passing test inventory. The password package had zero skips.
+The same baseline had zero-skip registration (161), action-proof (199) and
+password-manager (57) integration race results with confirmed teardown.
+[Security database cell](https://github.com/hatefsystems/identity/actions/runs/46261017058/job/141340475254)
+| [Registration race](https://github.com/hatefsystems/identity/actions/runs/46261017058/job/141341416260)
+| [Action-proof race](https://github.com/hatefsystems/identity/actions/runs/46261017058/job/141341416236)
+| [Password-manager race](https://github.com/hatefsystems/identity/actions/runs/46261017058/job/141341416217)
+
+The retention source SHA-256 was
+`1a670fe6cb650eb92bc170fe4931174a1495e9e3ae85ab1d647d9de9efe8c0db`.
+The harness reported exit 0 and confirmed teardown for run
+`t15-retention-58c7b244`. Its freshly owned PostgreSQL, Redis and JetStream
+containers and bridge network were retired. Container, network and volume
+inventories matched their respective pre-run snapshots.
+The contact-manager race and portal harnesses recorded source SHA-256
+`acd947f56105ee72a10e7e46ebacc0d80d3cb847fa6329c141f97ff5d52a1875`
+and completed teardown. Both browser reports recorded the same tested
+worktree at start and finish and confirmed process and service teardown.
+The browser and integration runs returned container, network, volume and
+harness temporary-directory inventories to their corresponding baselines.
+The verification-record commit adds these results to the tested fixture diff.
+
+| Generated input                 | Files | SHA-256                                                            |
+| ------------------------------- | ----: | ------------------------------------------------------------------ |
+| `apps/identity-api/internal/db` |    32 | `73747244ef7ea17bfa5c4811901188ed894251c60584089937678298c13b56bd` |
+| `libs/schemas/gen/go`           |     4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| `libs/schemas/gen/ts`           |     3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+
+The caching update at `4599d25d415cabc63933b09213bf98f7cc85a262` removed
+generation before the CI integration and geography browser harnesses checked
+the generated input inventory. The workflow now uses the pinned artifact
+download and `node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER_TEMP/acceptance-inputs"`
+in both jobs before starting the harness. The restore verifies run, attempt,
+source and generated digests. [CI setup failure](https://github.com/hatefsystems/identity/actions/runs/46430639139)
+
 ## Standards Evidence
 
 Official retrieval date 2026-11-24. [Policy standards applicability](authentication-and-recovery-policy.md#standards-applicability)

@@ -1,0 +1,23 @@
+name: Go build cache
+description: Restore the Go compilation cache. Module downloads stay on actions/setup-go.
+
+outputs:
+  cache-hit:
+    description: True when the exact Go build cache was restored
+    value: ${{ steps.build.outputs.cache-hit }}
+  cache-primary-key:
+    description: Exact build-cache key for the one allowed save
+    value: ${{ steps.build.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Go build cache
+      id: build
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/identity-api/go.sum', 'libs/schemas/go.sum') }}
+        restore-keys: |
+          go-build-v1-${{ runner.os }}-${{ runner.arch }}-

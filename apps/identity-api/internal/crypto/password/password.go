@@ -1,16 +1,11 @@
-// Package password implements NIST-compliant Argon2id password hashing and
-// verification for the Hatef Identity Platform (docs/architecture.md
-// "NIST-Compliant Password Hashing", docs/threat-modeling.md §1.1).
+// Package password hashes and verifies the exact password bytes with Argon2id.
+// It deliberately does not apply the Unicode NFC normalization recommended by
+// NIST SP 800-63B-4. Creation policy does not apply to stored-hash verification.
 //
-// Passwords are hashed with Argon2id using strict parameters (m=64MB, t=3,
-// p=4) and a cryptographically secure per-user salt. Hashes are encoded in the
-// standard PHC string format so the parameters travel with each hash, enabling
-// transparent parameter upgrades without a schema change. Verification uses a
-// constant-time comparison (crypto/subtle) to eliminate timing side-channels.
-//
-// This package operates on strings; the NULL password_hash case for
-// passwordless WebAuthn-only accounts (users.password_hash NULL in the schema)
-// is handled by callers at the query layer, not here.
+// Each new hash uses a fresh random salt. Verification reads bounded costs from
+// the stored PHC string and compares the derived key in constant time. All
+// derivations share a process-wide limit; cancellation does not free capacity
+// until the derivation finishes.
 package password
 
 import (
