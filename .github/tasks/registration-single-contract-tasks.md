@@ -67,7 +67,7 @@ recorded documentation evidence.
 | T12        | Excluded; no executable record    | Excluded by original purpose and AGENTS.md          | Out of scope, no claim lane                           |
 | T13        | T13                               | No explicit status recorded                         | Implemented. Pre-launch release acceptance pending   |
 | T14        | T14                               | No explicit status recorded                         | Implemented; verification pending                     |
-| T15        | T15                               | No explicit status recorded                         | Implemented; verification pending                     |
+| T15        | T15                               | No explicit status recorded                         | Completed standalone verification (T15-C01)           |
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
 | T18        | T18, T18A                         | No explicit status recorded                         | Planned primary login and deliberate identifiers      |
@@ -924,7 +924,7 @@ present-email removal gate are unchanged.
 
 | Section                         | Requirement                                                                                                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T15 - Bound Password Policy and Hashing. Implemented; verification pending.                                                                                                                                               |
+| ID/title                        | T15 - Bound Password Policy and Hashing. T15-C01 completed.                                                                                                                                                               |
 | Objective                       | Preserve exact-byte password creation/verification and finite native hashing admission.                                                                                                                                   |
 | Scope                           | At least 15 Unicode code points, at most 1024 UTF-8 bytes, reviewed local compromised choices, shared Argon2 admission and actual stored-hash verification.                                                               |
 | Explicit out of scope           | Trim/NFC/password localization, high-entropy-code Argon2, arbitrary policy tuning or hypothetical compatibility hashes.                                                                                                   |
@@ -939,6 +939,15 @@ present-email removal gate are unchanged.
 | Browser/accessibility tests     | T15-B01: N/A for hasher; T36/T38A support paste/password managers and client-only confirmation without byte normalization.                                                                                                |
 | Documentation updates           | T15-D01: preserve exact-byte contract and explicit NIST NFC SHOULD divergence, not a false compliance claim.                                                                                                              |
 | Completion criteria             | T15-C01: GATE01 and finite concurrency/exact-byte evidence; no stronger account assurance inferred from password length.                                                                                                  |
+
+**T15-C01 completed 2026-11-30 (Asia/Tehran).** The exact-byte creation and
+stored-hash tests and two-slot cancellation/overload tests passed under the
+race detector. GATE01 evidence includes uncached lint and vet, the policy
+suite, zero-skip isolated retention and portal integrations, and real admin
+acceptance in English and Persian with confirmed teardown. The source,
+commands, counts, initial SMTP race failure and passing retry, and the 62
+PostgreSQL-dependent skips are recorded in
+[T15 password verification](../../docs/security-testing-and-readiness.md#t15-password-verification).
 
 ### T16
 
