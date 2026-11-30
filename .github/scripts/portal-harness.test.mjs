@@ -2397,7 +2397,7 @@ test('registration target uses only immutable image and production web build, no
   assert.match(target.command, /registration-browser\.mjs/);
   const workflow = readFileSync(new URL('../workflows/identity-api.yml', import.meta.url), 'utf8');
   const job = workflow.slice(workflow.indexOf('  registration-browser:'), workflow.indexOf('  publish:'));
-  assert.match(job, /needs: \[quality\]/);
+  assert.match(job, /needs: \[quality, acceptance-inputs\]/);
   assert.match(job, /load-api/);
   assert.match(job, /verify-registration/);
   assert.doesNotMatch(job, /docker build|build-portal-fixture/);

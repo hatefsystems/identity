@@ -253,7 +253,7 @@ test('workflow shares only verified current-attempt inputs and caches both Go mo
   const name = 'acceptance-inputs-${{ github.run_id }}-${{ github.run_attempt }}';
   const path = '${{ runner.temp }}/acceptance-inputs';
   const producer = jobs['acceptance-inputs'];
-  assert.deepEqual(permissions, { contents: 'read' });
+  assert.deepEqual(permissions, { contents: 'read', actions: 'read' });
   assert.equal(producer.permissions, undefined);
   assert.equal(producer.needs, undefined);
   assert.equal(producer.steps[0].with['persist-credentials'], false);
@@ -298,6 +298,24 @@ test('workflow shares only verified current-attempt inputs and caches both Go mo
       assert.match(job.steps[execute].run, /^node \.github\/scripts\/portal-harness\.mjs --integration-race-package=/);
     }
   }
+  const registration = jobs['registration-browser'];
+  assert.deepEqual(registration.needs, ['quality', 'acceptance-inputs']);
+  assert.equal(jobs['integration-cell'].needs, undefined);
+  assert(!registration.steps.some((step) => step.uses?.startsWith('actions/setup-go@')));
+  const registrationDownload = registration.steps.findIndex((step) => step.with?.name === name);
+  const registrationVerify = registration.steps.findIndex((step) => step.run?.includes(' restore-inputs '));
+  const registrationRun = registration.steps.findIndex((step) => step.run?.includes('nx run web:test-registration-browser --skipNxCache'));
+  assert(registrationDownload > 0 && registrationDownload < registrationVerify && registrationVerify < registrationRun);
+  assert.deepEqual(registration.steps[registrationDownload].with, { name, path, 'digest-mismatch': 'error' });
+  assert.equal(registration.steps[registrationDownload].if, undefined);
+  assert.doesNotMatch(registration.steps.map((step) => step.run ?? '').join('\n'), /schemas:generate|sqlc-generate/);
+  for (const id of ['integration-cell', 'geography-browser']) {
+    const runs = jobs[id].steps.map((step) => step.run ?? '').join('\n');
+    assert.doesNotMatch(runs, /schemas:generate|sqlc-generate/);
+    assert.match(runs, /postgresql-client-16/);
+  }
+  const qualityRuns = jobs.quality.steps.map((step) => step.run ?? '').join('\n');
+  for (const target of ['schemas:generate', 'identity-api:sqlc-generate']) assert(qualityRuns.includes(`nx run ${target} --skipNxCache`));
 });
 
 test('local partial cells cannot certify an aggregate without a shared explicit run identity', () => {
