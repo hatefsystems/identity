@@ -84,32 +84,37 @@ authorization, credential or session findings block normal launch; exceptional
 handling requires the explicit recorded process, never silent acceptance. No
 support override or higher-assurance recovery procedure is approved by that text.
 
-## Future CI Authority
+## CI execution authority
 
-The current `.github/workflows/identity-api.yml` and resolved Nx projects remain
-the command/toolchain authority. Node 24 / `.nvmrc` 24.18.0, npm 11.21.0, Go
-1.26.x and golangci-lint 2.12.2 are the current requirements. Every independent
-agent command must use its verified installed environment prefix; do not install
-workspace tools or change global/startup files to repair PATH. Go/linter versions
-were not executed for this documentation-only pass, so no matching Go gate is claimed.
+`.github/workflows/identity-api.yml` and the resolved Nx projects remain the
+command and toolchain authority. Node is `.nvmrc` `24.18.0` and workflow
+`node-version: '24'`. Go is `1.26.5` in `apps/identity-api/go.mod` and workflow
+`1.26.x`. golangci-lint is workflow `v2.12.2`. Nx is `23.1.0`. Node `24.18.0`
+currently provides npm `11.21.0`. The workflow selects Node 24 and does not pin
+the npm patch separately.
 
-Current required real-service inventory: eight integration suites and thirteen
-race packages, enumerated in [operations](devops-operations.md#automated-portal-acceptance).
-The resolved `schemas`, `identity-api` and `web` projects were inspected using
-`npm exec -- nx show project <name> --json`. No runtime target was executed here.
-Application implementation must load `task-verification` and run its final combined
-required local gates, plus affected CI targets. Use uncached tests and owned
-services; skipped tests, cached browser evidence, incomplete teardown and a
-different source identity are not passes. The integrating agent owns that pass,
-not one full-suite duplicate per child.
+Every independent agent command must use its verified installed environment
+prefix. Do not install workspace tools or change global or startup files to
+repair PATH.
 
-For future code work, required local classes remain standard/integration-tag Go
-lint, CI release/container policy tests, real retention integration and real
-admin browser acceptance. The workflow additionally supplies SQL/schema/generated
-reproducibility, Go tests/race/vet/build, integration/race inventories, frontend
-lint/test/typecheck/build, image/CSP, portal/admin/geography/registration browsers
-and Compose acceptance. T42 adds missing property/fuzz/abuse/failover/security
-review evidence; it must not silently implement those prerequisites or weaken CI.
+The required real-service inventory remains eight integration suites and
+thirteen race packages, enumerated in
+[operations](devops-operations.md#automated-portal-acceptance) and
+[automated validation](admin-operations.md#current-bundle-requirements).
+Assertions, expected inventories, zero-skip rules, source and generated
+artifact identity, teardown, and release authority are unchanged.
+
+Repository execution policy is the CI-driven development section of `AGENTS.md`.
+The focused local pass, the workflow job for each hosted gate, and the commit,
+push, dispatch, and watch loop are defined only in
+`.agents/skills/task-verification/SKILL.md`. Load that skill for code,
+configuration, and test work. Historical command logs and acceptance tables
+below keep their original dates, sources, and results.
+
+T42 adds missing property, fuzz, abuse, failover, and security-review evidence.
+That evidence is not implied by a green workflow, and this policy does not
+implement those prerequisites or weaken CI. G02–G14 and the localization UX
+audit gates remain explicit until their owners record them.
 
 ## T15 Password Verification
 

@@ -318,7 +318,10 @@ Never capture admin query strings, bodies, cookies, DPoP proofs, step-up/`Idempo
 
 Resolve fresh targets from the repository root using `npm exec -- nx show project
 identity-api --json` and `npm exec -- nx show project web --json`. The mandatory
-normal service matrix has exactly these eight identities:
+normal service matrix has exactly these eight identities. Task completion runs
+this inventory in the GitHub Actions cells mapped by
+`.agents/skills/task-verification/SKILL.md`. Use the local harness when that
+skill calls for a diagnosis or when hosted coverage for the same source is absent.
 
 | Required suite                                 |
 | ---------------------------------------------- |

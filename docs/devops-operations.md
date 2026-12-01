@@ -876,6 +876,13 @@ independent Persian security/legal review require separately observed evidence.
 
 ### Automated Portal Acceptance
 
+These commands define the acceptance behavior and remain valid diagnostics.
+For authorized task completion, each equivalent gate runs in the GitHub Actions
+job mapped by `.agents/skills/task-verification/SKILL.md`. Run a command from
+this section on the local machine when that skill requires it: hosted coverage
+is missing, a failure needs a focused diagnosis, or the procedure depends on
+this environment, including the Windows signer-image path below.
+
 From the workspace root, with npm dependencies, Go 1.26.5+ and Docker available:
 
 ```bash

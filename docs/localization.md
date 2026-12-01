@@ -276,6 +276,11 @@ Do not add locale changes as security effects or replay API work to translate a 
 
 ## Validation and evidence boundary
 
+The assertions in this section stay mandatory. Automated browser, integration,
+lint, and build gates use the execution locations in
+`.agents/skills/task-verification/SKILL.md`. The manual gates below remain
+outside those jobs.
+
 Use fresh configured Nx targets with `NX_DAEMON=false CI=true
 NEXT_TELEMETRY_DISABLED=1` and `--skipNxCache`. The existing portal/admin/CSP browser
 programs execute both locales with isolated fixtures/services and unchanged real
