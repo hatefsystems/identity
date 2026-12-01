@@ -318,7 +318,10 @@ Never capture admin query strings, bodies, cookies, DPoP proofs, step-up/`Idempo
 
 Resolve fresh targets from the repository root using `npm exec -- nx show project
 identity-api --json` and `npm exec -- nx show project web --json`. The mandatory
-normal service matrix has exactly these eight identities:
+normal service matrix has exactly these eight identities. Task completion runs
+this inventory in the GitHub Actions cells mapped by
+`.agents/skills/task-verification/SKILL.md`. Use the local harness when that
+skill calls for a diagnosis or when hosted coverage for the same source is absent.
 
 | Required suite                                 |
 | ---------------------------------------------- |
@@ -331,7 +334,7 @@ normal service matrix has exactly these eight identities:
 | `identity-api:test-geography-integration`      |
 | `identity-api:test-portal-integration`         |
 
-Run one suite per owned-service cell with `max-parallel: 1`, `fail-fast: false`,
+Run one suite per owned-service cell with `max-parallel: 8`, `fail-fast: false`,
 unchanged 30-minute target and 60-minute job deadlines, `-count=1`, `-p=1` and
 mandatory dependency flags. Local exhaustive `--integration` and allowlisted
 partial `--integration-target=<unqualified-target>` modes do not alter the frozen
@@ -340,7 +343,9 @@ gate: matching source/generated fingerprints, nonzero package/test evidence,
 zero failures/skips and verified cleanup are mandatory. Missing/stale/duplicate/
 wrong-source/partial reports or zero exit without evidence fail the gate.
 
-Thirteen affected race packages are a separate serial inventory: `internal/recovery`,
+Thirteen affected race packages are a separate inventory. `race-cell` schedules
+them with `max-parallel: 8` on distinct runners, while one local Docker daemon
+still runs a single cell. The packages are `internal/recovery`,
 `internal/mfa`, `internal/oidc/clientauth`, `internal/adminaction`, `internal/smsotp`,
 `internal/registration`, `internal/audit/signer`, `internal/geography`,
 `internal/contactcode`, `internal/actionproof`, `internal/passwordmanager`,

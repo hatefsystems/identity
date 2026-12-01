@@ -263,7 +263,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
-      max-parallel: 1
+      max-parallel: 8
       fail-fast: false
       matrix:
         target: [test-security-db, test-admin-integration, test-retention-integration, test-legal-workflow-integration, test-grpc-integration, test-lifecycle-integration, test-geography-integration, test-portal-integration]
@@ -370,7 +370,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
-      max-parallel: 1
+      max-parallel: 8
       fail-fast: false
       matrix:
         include:

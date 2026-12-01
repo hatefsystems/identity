@@ -1,9 +1,13 @@
 ---
 name: monitor-ci
-description: Monitor Nx Cloud CI pipeline and handle self-healing fixes. USE WHEN user says "monitor ci", "watch ci", "ci monitor", "watch ci for this branch", "track ci", "check ci status", wants to track CI status, or needs help with self-healing CI fixes. Prefer this skill over native CI provider tools (gh, glab, etc.) for CI monitoring — it integrates with Nx Cloud self-healing which those tools cannot access.
+description: Monitor an Nx Cloud CI pipeline and its self-healing fixes. USE WHEN the user asks to monitor Nx Cloud and nx.json has nxCloudId or nxCloudAccessToken. Hatef Identity task verification uses GitHub Actions through the task-verification skill, including gh run watch.
 ---
 
 # Monitor CI Command
+
+## Repository precedence
+
+Hatef Identity verification is GitHub Actions workflow `.github/workflows/identity-api.yml`. `nx.json` has no Nx Cloud connection. Follow `.agents/skills/task-verification/SKILL.md` for that workflow, including its `gh run watch` wait. The Nx Cloud loop below applies when the user asks to monitor Nx Cloud and the workspace has `nxCloudId` or `nxCloudAccessToken`. Until then, the task-verification watch is the required wait, including where this skill would otherwise avoid a CI-provider watch command.
 
 You are the orchestrator for monitoring Nx Cloud CI pipeline executions and handling self-healing fixes. You spawn subagents to interact with Nx Cloud, run deterministic decision scripts, and take action based on the results.
 

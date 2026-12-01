@@ -876,6 +876,13 @@ independent Persian security/legal review require separately observed evidence.
 
 ### Automated Portal Acceptance
 
+These commands define the acceptance behavior and remain valid diagnostics.
+For authorized task completion, each equivalent gate runs in the GitHub Actions
+job mapped by `.agents/skills/task-verification/SKILL.md`. Run a command from
+this section on the local machine when that skill requires it: hosted coverage
+is missing, a failure needs a focused diagnosis, or the procedure depends on
+this environment, including the Windows signer-image path below.
+
 From the workspace root, with npm dependencies, Go 1.26.5+ and Docker available:
 
 ```bash
@@ -915,11 +922,12 @@ uses the controller's owned private broker address. Do not expose backing servic
 or relax production transport admission to repair fixture connectivity.
 
 The final normal service gate is exactly eight one-suite cells under
-`max-parallel: 1`, `fail-fast: false`, unchanged target/job deadlines (30m/60m),
+`max-parallel: 8`, `fail-fast: false`, unchanged target/job deadlines (30m/60m),
 nonzero executed evidence, zero failures/skips and verified run-owned cleanup.
 The [eight-suite inventory](admin-operations.md#automated-validation) is explicit;
 new package coverage is additive and overlapping runs must remain. Thirteen affected
-Linux CGO race cells/aggregate are separate, with `-json -tags=integration -race
+Linux CGO race cells use the same `max-parallel: 8` cap and stay a separate
+aggregate, with `-json -tags=integration -race
 -count=1 -p=1 -timeout=20m`, never replacements for normal suite evidence.
 
 From the repository root, set `REPO` to the exact absolute checkout directory.

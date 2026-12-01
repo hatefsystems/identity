@@ -2329,9 +2329,13 @@ test('local integration inventory matches every mandatory CI suite in order', ()
   assert.deepEqual(integrationTargets, targets);
   assert.deepEqual(Object.keys(integrationPackages), targets);
   assert(Object.isFrozen(integrationTargets));
-  assert.match(job, /max-parallel: 1/);
+  assert.match(job, /max-parallel: 8/);
   assert.match(job, /fail-fast: false/);
   assert.match(job, /timeout-minutes: 60/);
+  const race = workflow.slice(workflow.indexOf('  race-cell:'), workflow.indexOf('  security-race:'));
+  assert.match(race, /max-parallel: 8/);
+  assert.match(race, /fail-fast: false/);
+  assert.match(race, /timeout-minutes: 60/);
   const harness = readFileSync(new URL('./portal-harness.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(harness, /docker-compose\.dev|--volumes-from|--mount.*volume/);
   assert.match(harness, /outcomes\.skipped, 0/);

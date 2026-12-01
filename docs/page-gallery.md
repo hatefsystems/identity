@@ -84,8 +84,12 @@ successful full fixture run.
    and [localization gates](localization.md#validation-and-evidence-boundary).
    This includes `web:test-portal-browser`, `web:test-admin-browser`, the existing
    image CSP/auth check, and `web:test-registration-browser` with an explicitly
-   validated immutable API image and matching checksum/source manifest. Keep the
-   remaining manual/platform/deployed-ingress gates honestly recorded. Old images,
+   validated immutable API image and matching checksum/source manifest. The
+   default evidence for those gates is the successful GitHub Actions jobs mapped
+   by `.agents/skills/task-verification/SKILL.md` for the source being accepted.
+   Run the targets locally when that skill requires local execution. The gallery
+   precheck and generator in this procedure still run in the local environment.
+   Keep the remaining manual/platform/deployed-ingress gates honestly recorded. Old images,
    screenshots, cached checks or historical reports are not fresh acceptance.
    Do not overlap service/browser harnesses on the same Docker daemon. The gallery
    cannot certify or replace these prerequisites.

@@ -276,6 +276,11 @@ Do not add locale changes as security effects or replay API work to translate a 
 
 ## Validation and evidence boundary
 
+The assertions in this section stay mandatory. Automated browser, integration,
+lint, and build gates use the execution locations in
+`.agents/skills/task-verification/SKILL.md`. The manual gates below remain
+outside those jobs.
+
 Use fresh configured Nx targets with `NX_DAEMON=false CI=true
 NEXT_TELEMETRY_DISABLED=1` and `--skipNxCache`. The existing portal/admin/CSP browser
 programs execute both locales with isolated fixtures/services and unchanged real
@@ -293,7 +298,7 @@ and dark OS preferences. It uses representative 320/390/768/1280 widths and shor
 The short viewport and 200% text-size probes are automated approximations, not
 observed native browser zoom. Forced colors and composited checked/enabled
 destructive-control contrast are separate checks from disabled states. The eight
-serial disposable integration targets are security-db, admin, retention, legal
+disposable integration targets are security-db, admin, retention, legal
 workflow, gRPC, lifecycle, geography and portal; the helper must not silently omit a suite.
 Execution results belong in the delivery evidence/PR, not inferred from test
 existence or historical acceptance notes.

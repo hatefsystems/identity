@@ -1,117 +1,260 @@
 ---
 name: task-verification
-description: Required completion gate for every code, configuration or test task in this repository. Use before reporting completion or an authorized commit/push, after resolving conflicts, and when preventing recurrence of CI failures.
+description: Required completion gate for every code, configuration, or test task in this repository. Use before reporting completion or an authorized commit or push, after resolving conflicts, and when a GitHub Actions run fails. Defines the focused local pass, the workflow job for each expensive gate, and the commit, push, dispatch, and watch loop.
 ---
 
 # Task Completion Verification
 
-Use this repository skill for local completion checks. Keep GitHub Actions as
-the independent release gate; do not move or disable its checks. This is agent
-workflow guidance, not a Git hook or an automatic authorization to commit/push.
+`AGENTS.md` holds the repository-wide CI-driven default. This skill is the only
+procedure and gate map. `.github/workflows/identity-api.yml` and the resolved
+Nx targets are the command and toolchain authority. Historical evidence tables
+keep their original dates and results. A green workflow does not satisfy a gate
+this workflow omits.
+
+Prepare Node, npm, Go, and golangci-lint with the command-execution rules in
+`AGENTS.md` before the first check. The pinned toolchain is `.nvmrc` `24.18.0`,
+workflow Node `24`, `apps/identity-api/go.mod` Go `1.26.5`, workflow Go
+`1.26.x`, golangci-lint `v2.12.2`, and Nx `23.1.0`. Node `24.18.0` currently
+provides npm `11.21.0`; confirm the pairing before relying on it. The workflow
+selects Node 24 and does not pin the npm patch. Use `GOTOOLCHAIN=local` and
+confirm `go version` is 1.26.x before a local Go check. A newer host Go is a
+different toolchain. Set `CI=true`, `NX_DAEMON=false`, and
+`NEXT_TELEMETRY_DISABLED=1` for Nx checks.
 
 ## Final Source, One Pass
 
-1. Finish implementation and resolve conflicts before the completion pass.
-2. Inspect `git status --short` and the combined staged, unstaged and untracked
-   changes. Include newly created files; never review the index alone.
-3. Read `.github/workflows/identity-api.yml` and resolve projects with
-   `npm exec -- nx show project <name> --json`. Use those current commands and
-   toolchain versions, not remembered target names or a newer host toolchain.
+1. Finish the implementation and resolve conflicts before the completion pass.
+2. Inspect `git status --short` and the combined staged, unstaged, and
+   untracked diff. Review new files. Reviewing the index alone is not enough.
+3. Read the workflow triggers, job conditions, and the Nx targets the change
+   uses. Resolve a project with
+   `npm exec -- nx show project <name> --json` when selecting a target.
 4. The integrating agent runs each required gate once on the final source.
-   Reuse already observed results only when their relevant source, configuration
-   and toolchain remain unchanged. Do not duplicate full suites in every child
-   agent or after every small edit.
-5. If a failure needs a fix, or external edits/conflict resolution change the
-   verified source, rerun the invalidated gates. "Once" never means preserving a
-   stale result. Freeze source and Git identity during real browser acceptance.
+   Reuse an observed result only when its source, configuration, and toolchain
+   are unchanged. Child agents do not each repeat the full hosted matrix.
+5. A fix, an external edit, or conflict resolution invalidates the affected
+   evidence. Rerun those gates. Freeze source and Git identity during a local
+   browser acceptance run.
+6. Shared databases, Compose projects, containers, files, and processes stay
+   outside disposable verification ownership. Integration and browser gates use
+   the allowlisted harness or the hosted job. A bare database target against an
+   inherited `DATABASE_URL` is not evidence.
 
-## Required Regression Gates
+## Focused Local Pass
 
-Run these four regression classes for every code, configuration or test task,
-even if focused unit tests already pass. They cover failures that escaped local
-checks in the registration/username delivery. Commands below run from the
-repository root; verify them against the workflow before executing.
+Run this pass before an authorized push. Choose the smallest existing check
+that exercises the changed behavior. Leave Docker, databases, and browsers
+stopped unless a row below requires them.
 
-### Go Lint, Including Integration Tags
+| Changed behavior                                                             | Local command                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Documentation under `README.md`, `tasks.md`, `.github/tasks/`, or `docs/`    | `git diff --check`, then `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/check-documentation.mjs" --references-only`                                                                                                                                        |
+| `AGENTS.md`, skills, or other agent instructions                             | `git diff --check`. Compare every documented command with the workflow and `npm exec -- nx show project <name> --json`. The documentation checker does not read those files.                                                                                              |
+| Go packages                                                                  | `gofmt -l` on the changed Go files must print nothing. Then `npm exec -- nx exec -p identity-api -- go -C "$PWD/apps/identity-api" test -count=1 <package>` and the same `go` invocation with `vet` for those packages.                                                   |
+| Concurrent or security-sensitive Go                                          | Add `-race` to that package's `go test` only, with `CGO_ENABLED=1` and a C compiler.                                                                                                                                                                                      |
+| SQL or protobuf contracts                                                    | `npm exec -- nx run identity-api:sqlc-vet --skipNxCache` for SQL, `npm exec -- nx run schemas:lint --skipNxCache` for protobuf.                                                                                                                                           |
+| Web or UI types and behavior                                                 | `npm exec -- nx run web:typecheck --skipNxCache` or `npm exec -- nx run ui:typecheck --skipNxCache` for the project that changed, and that project's `test` target. Limit Jest to the changed spec when `npm exec -- nx run <project>:test --help` shows a path selector. |
+| Lint-sensitive web or UI edits                                               | `npm exec -- nx run <project>:lint --skipNxCache --args='--max-warnings=0'` for the changed project.                                                                                                                                                                      |
+| One CI script and its test                                                   | `npm exec -- nx exec -p schemas -- node --test "$PWD/.github/scripts/<name>.test.mjs"`                                                                                                                                                                                    |
+| Formatting-sensitive files when `node_modules/prettier` is already installed | `npm exec -- prettier --check <files>`. A failure entirely outside the current diff is pre-existing; format the changed lines and leave unrelated historical tables untouched.                                                                                            |
+
+A documentation-only change reports runtime gates as not run locally and uses
+the hosted jobs below for the workflow that applies to the pushed SHA. The
+live-tree documentation checker stays local: the frontend job's
+`.github/scripts/*.test.mjs` run uses fixtures and does not validate the
+working tree. There is no workflow step for
+`check-documentation.mjs --references-only`.
+
+`web:typecheck` is `tsc --noEmit --project apps/web/tsconfig.spec.json`. The
+hosted frontend job invokes that compiler through `nx exec` because Nx 23.1.0
+can skip an exec command that uses `--excludeTaskDependencies`. The local
+typecheck target above is the focused check. The hosted command remains the
+workflow step.
+
+## Hosted Gates
+
+These gates keep their assertions, package inventories, zero-skip rules,
+source and generated identity, teardown, and release authority. The default
+execution location is the successful job below, including its setup steps.
+The command column quotes the exercising step from
+`.github/workflows/identity-api.yml`.
+
+`acceptance-inputs` generates `schemas:generate` and
+`identity-api:sqlc-generate` twice, compares them, and uploads the
+source-bound input artifact. Integration, race, geography, and registration
+jobs restore it with
+`node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER_TEMP/acceptance-inputs"`.
+A cell that did not restore that artifact is not equivalent.
+
+| Gate                                                         | Job                                                                                                                   | Command                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Full Go unit tests                                           | `quality`, step "Run fresh tests"                                                                                     | `npm exec -- nx run identity-api:test --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Full unit race detector                                      | `quality`, step "Run race detector"                                                                                   | `CGO_ENABLED=1` and `npm exec -- nx run identity-api:test-race --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Go vet                                                       | `quality`, step "Run go vet"                                                                                          | `npm exec -- nx run identity-api:vet --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Integration-tagged vet                                       | `quality`, step "Vet integration-tagged packages"                                                                     | `GOFLAGS=-tags=integration` and `npm exec -- nx run identity-api:vet --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Full Go lint                                                 | `quality`, step "Run golangci-lint"                                                                                   | `npm exec -- nx run identity-api:lint --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Integration-tagged Go lint                                   | `quality`, step "Lint integration-tagged packages"                                                                    | `npm exec -- nx run identity-api:lint --skipNxCache --args='--build-tags=integration'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| SQL vet                                                      | `quality`, step "Vet sqlc queries"                                                                                    | `npm exec -- nx run identity-api:sqlc-vet --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Protobuf lint                                                | `quality`, step "Lint canonical protobuf contracts"                                                                   | `npm exec -- nx run schemas:lint --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Generated-code reproducibility                               | `quality`, step "Check generated-code reproducibility"                                                                | `schemas:generate` and `identity-api:sqlc-generate`, twice, then `diff -ru`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| API, admin, geography, migrate, lifecycle, and worker builds | `quality`, the five build steps after integration-tagged lint                                                         | `npm exec -- nx run identity-api:build --skipNxCache`; `npm exec -- nx run-many -t build-admin-audit-publisher,build-admin-roles,build-admin-legal -p identity-api --skipNxCache`; `npm exec -- nx run-many -t build-geography,build-migrate -p identity-api --skipNxCache --parallel=1`; `npm exec -- nx run identity-api:build-lifecycle-publisher --skipNxCache`; `npm exec -- nx run-many -t build-audit-signer,build-purge-worker,build-security-ledger-purge,build-deletion-notifier,build-registration-cleanup -p identity-api --skipNxCache --parallel=1` |
+| API image and credential-free entrypoint smoke               | `quality`, steps "Build non-root runtime image" and "Smoke-test packaged maintenance entrypoints without credentials" | `docker build` of `apps/identity-api/Dockerfile`, then `node .github/scripts/smoke-image.mjs api identity-api:ci`                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Eight integration suites, including retention                | `integration-cell`                                                                                                    | `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/portal-harness.mjs" --integration-target=<target>`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Exact eight-suite inventory                                  | `security-db`                                                                                                         | `node .github/scripts/acceptance-report.mjs aggregate integration "$RUNNER_TEMP/integration-evidence" "$RUNNER_TEMP/integration-aggregate.json"`                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Thirteen owned-service race packages                         | `race-cell`                                                                                                           | `node .github/scripts/portal-harness.mjs --integration-race-package=<package>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Exact thirteen-package race inventory                        | `security-race`                                                                                                       | `node .github/scripts/acceptance-report.mjs aggregate race "$RUNNER_TEMP/race-evidence" "$RUNNER_TEMP/race-aggregate.json"`                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| CI release and container policy tests                        | `frontend`, step "Test CI release and container policies"                                                             | `npm exec -- nx exec -p schemas -- node --test "$GITHUB_WORKSPACE"/.github/scripts/*.test.mjs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Web and UI lint                                              | `frontend`, step "Lint web and shared UI"                                                                             | `npm exec -- nx run-many -t lint -p web,ui --skipNxCache --args='--max-warnings=0'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| UI typecheck, UI tests, web tests, web build                 | `frontend`                                                                                                            | `npm exec -- nx run ui:typecheck --skipNxCache`; `npm exec -- nx run ui:test --skipNxCache --ci --runInBand --coverage`; `npm exec -- nx run web:test --skipNxCache --ci --runInBand --coverage`; `npm exec -- nx run web:build --skipNxCache`                                                                                                                                                                                                                                                                                                                    |
+| Web spec typecheck                                           | `frontend`, step "Type-check web and security tests"                                                                  | `npm exec -- nx exec -p web -- tsc --project "$GITHUB_WORKSPACE/apps/web/tsconfig.spec.json" --noEmit`                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Web image and browser CSP                                    | `frontend`, steps "Build non-root web image" and "Smoke-test standalone web image and browser CSP"                    | `docker build` of `apps/web/Dockerfile`, then `npm exec -- nx exec -p web -- node "$GITHUB_WORKSPACE/.github/scripts/web-csp.browser.mjs" identity-web:ci`                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Portal browser                                               | `portal-browser`                                                                                                      | `npm exec -- nx run web:test-portal-browser --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Admin browser                                                | `admin-browser`                                                                                                       | `npm exec -- nx run web:test-admin-browser --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Geography browser                                            | `geography-browser`                                                                                                   | `npm exec -- nx run web:test-geography-browser --skipNxCache`, then `node .github/scripts/acceptance-report.mjs verify-geography`                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Registration browser on the checksum-bound API image         | `registration-browser`                                                                                                | load `acceptance-api` from the same run, then `npm exec -- nx run web:test-registration-browser --skipNxCache` and `verify-registration`                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Compose stack                                                | `compose-smoke`                                                                                                       | `docker compose build`; `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/tools/docker/smoke-compose.mjs"`; `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/tools/docker/smoke-registration-config.mjs"`                                                                                                                                                                                                                                                                                                                                      |
+
+The integration matrix is `test-security-db`, `test-admin-integration`,
+`test-retention-integration`, `test-legal-workflow-integration`,
+`test-grpc-integration`, `test-lifecycle-integration`,
+`test-geography-integration`, and `test-portal-integration`, with
+`max-parallel: 8` and `fail-fast: false`. Each cell has its own runner. A local
+harness on one Docker daemon still runs one cell at a time. The race matrix
+uses the same cap and is
+`./internal/recovery`, `./internal/mfa`, `./internal/oidc/clientauth`,
+`./internal/adminaction`, `./internal/smsotp`, `./internal/registration`,
+`./internal/audit/signer`, `./internal/geography`, `./internal/contactcode`,
+`./internal/actionproof`, `./internal/passwordmanager`,
+`./internal/webauthn`, and `./internal/contactmanager`.
+
+The former every-task local set has this equivalent hosted coverage:
+
+- Both Go lint commands are the two `quality` lint steps, including
+  `--build-tags=integration`.
+- The policy-test command is the `frontend` step, with `$GITHUB_WORKSPACE`
+  standing in for the local `$PWD`.
+- Retention is `integration-cell` target `test-retention-integration` through
+  the same allowlisted harness. `security-db` still requires the exact
+  eight-suite aggregate; one retention cell does not replace that aggregate.
+- Admin browser is the `admin-browser` job's
+  `npm exec -- nx run web:test-admin-browser --skipNxCache` command.
+
+The move preserves the rules of each gate. Keep both lint commands, including
+integration tags, and do not disable a linter or add a blanket suppression.
+Policy tests keep explicit feature-environment fixtures, inactive worker-only
+provisioning, and provider-free runs. Integration cells keep zero skips, the
+expected package inventory, owned-service teardown, and intact safety triggers.
+Migration changes still require exact lineage and forward-only recovery tests.
+Admin, portal, geography, and registration browsers still cover `en` and
+`fa-IR`, their required viewports and security assertions, structural privacy
+masks, unchanged source identity, and complete teardown.
+
+Registration acceptance is equivalent only in `registration-browser`, because
+that job loads the checksum-bound `acceptance-api` artifact produced by
+`quality`. A local run that rebuilds the API is a different procedure.
+
+## Local, Manual, And Release Gates
+
+Run a hosted gate locally when this environment is required, the hosted job is
+missing or insufficient, or a failure needs a focused diagnosis. Use the
+allowlisted harness and a fresh owned service. Record teardown.
+
+These stay outside the workflow:
+
+- Live-tree `check-documentation.mjs --references-only`.
+- `web:check-page-gallery` and `web:page-gallery`. Formal browser evidence may
+  come from the hosted browser jobs on the same source. The gallery generator
+  itself has no workflow job.
+- The Windows `ADMIN_BROWSER_SIGNER_IMAGE` path in `docs/devops-operations.md`.
+  Linux `admin-browser` uses the job's built signer binary.
+- G02–G14 in `docs/security-testing-and-readiness.md`, the localization UX
+  audit gates, physical-device and provider-receipt checks, and deployed-ingress
+  acceptance.
+- T42 property, fuzz, abuse, failover, and independent security-review evidence.
+- `publish`. It runs only for `hatefsystems/identity` on a push to `main` or a
+  `v*` tag, after the acceptance jobs succeed. A task branch never treats a
+  skipped `publish` job as publication.
+
+Cache-save steps run only for a `main` push that missed the cache. Release
+image export runs only when image metadata sets `publish=true`. The frontend
+`npm audit` step is `continue-on-error` and is not a gate. An unexpected skip,
+cancellation, missing artifact, or different source identity leaves the gate
+unverified.
+
+## Commit, Push, And Watch
+
+For an authorized implementation task, after the focused local pass and the
+diff review, commit the intended files and push the task branch. A
+higher-priority session control, or a task instruction to stay local, review
+only, or plan only, overrides that standing authorization. Creating a pull
+request, merging, releasing, and deploying need their own authorization.
+
+Preserve existing commits and uncommitted user changes. Stage named files.
+Keep secrets, private fixtures, generated trees, and unrelated edits out of
+the commit. Stop when an external edit conflicts with the work unless conflict
+resolution is authorized. Do not force-push, delete a branch, or bypass hooks.
+
+After the push, record the full SHA from `git rev-parse HEAD` and confirm the
+remote ref with
+`git ls-remote origin "refs/heads/<task-branch>"`. Continue only when that
+remote SHA is the recorded SHA.
+
+The workflow triggers are `pull_request`, `push` to `main`, tags matching
+`v*`, and `workflow_dispatch`. A push to a task branch does not start it
+unless an open pull request makes GitHub send `pull_request`.
+
+- When a pull request is already open, use the run GitHub starts. Its checkout
+  is the synthetic merge commit. Accept it only when `gh run view <id> --json headSha`
+  is that merge commit and
+  `gh api repos/hatefsystems/identity/commits/<headSha> --jq '.parents[].sha'`
+  lists the expected base first and the pushed SHA second.
+- When no run will test the pushed SHA, dispatch the existing workflow:
 
 ```bash
-npm exec -- nx run identity-api:lint --skipNxCache
-npm exec -- nx run identity-api:lint --skipNxCache --args='--build-tags=integration'
+gh workflow run "Identity API" --ref "<task-branch>"
 ```
 
-Use the CI-pinned Go and golangci-lint versions. Resolve hidden diagnostics after
-the first failure; a capped output is not the complete issue inventory. Never
-disable linters, add blanket suppressions or remove integration-tag coverage.
-
-### CI Release And Container Policy Tests
+Find the new run with:
 
 ```bash
-npm exec -- nx exec -p schemas -- node --test "$PWD"/.github/scripts/*.test.mjs
+gh run list --workflow "Identity API" --branch "<task-branch>" --json databaseId,headSha,event,status,url,createdAt --limit 10
 ```
 
-This includes Compose interpolation, secret isolation, release provenance,
-source identity, browser privacy and acceptance-report contracts. Required
-feature environment values must be explicit test fixtures, not production
-defaults. Keep worker-only provisioning inactive and provider-free.
+Watch the run whose `headSha` is the pushed SHA and whose event is
+`workflow_dispatch`. Opening a pull request only to start CI needs separate
+authorization. If dispatch is unavailable, report that blocker and leave the
+branch unmerged.
 
-### Real Retention Integration
+`gh` 2.45.0 supports `--interval` and `--exit-status` and does not support
+`--compact`. Check `gh run watch --help` and add `--compact` only when it is
+listed. Otherwise wait with:
 
 ```bash
-npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-retention-integration
+gh run watch "$RUN_ID" --interval 60 --exit-status
 ```
 
-Use the existing allowlisted harness with freshly owned disposable services.
-Never run a bare database target against inherited `DATABASE_URL`, migrate a
-shared database, bypass a safety trigger or relax zero-skip evidence. Confirm
-successful tests, the expected package inventory and complete teardown.
-Migration changes also require exact lineage and forward-only recovery tests.
+The wait belongs in one blocking shell or persistent terminal. If the watch
+process is interrupted, run the same command again for the same run id. Let
+the workflow finish when it takes 10–30 minutes or longer. Do not cancel a
+run. Concurrency cancels an in-progress run only for `pull_request`.
 
-### Real Admin Browser Acceptance
+On success, use the job conclusions and the compact acceptance artifacts
+(`integration-aggregate`, `security-race-aggregate`, and the browser evidence
+summaries). Do not load successful job logs. On failure, retrieve the failed
+job log with `gh run view "$RUN_ID" --log-failed` and read the failing step.
+Separate a code defect from an infrastructure failure. Fix the defect with the
+smallest change, repeat the focused local pass, commit, push, and watch the
+new SHA. Continue until every applicable job passes, or a concrete blocker
+remains.
 
-```bash
-npm exec -- nx run web:test-admin-browser --skipNxCache
-```
+## Completion Evidence
 
-Use Chromium and the real API dependency chain, including both `en` and `fa-IR`.
-Confirm mobile/desktop keyboard focus, contrast, structural privacy masks,
-security assertions, unchanged source identity and complete teardown. Unit
-geometry probes supplement this target; they do not replace it. Never relax
-viewport assertions, mask private diagnostics incorrectly or silently skip the
-second locale after the first locale fails.
+Report implementation status separately from verification status. Mark the task
+fully verified only when every applicable local, hosted, and task-specific gate
+has passed on the final SHA.
 
-## Additional Affected Gates
-
-- Go changes: run the applicable unit tests, race detector and vet. Security,
-  database and integration fixture changes also require integration-tag vet and
-  the relevant allowlisted integration/race suites from the workflow.
-- Web/shared UI changes: run lint, tests and type checking for the affected
-  projects. Use `--max-warnings=0` and the workflow's test flags when matching CI.
-  Production presentation changes require the corresponding build/browser gate.
-- SQL/protobuf changes: run SQL vet, schema lint and generation checks through
-  Nx. Keep ignored generated outputs out of commits; preserve reproducibility.
-- Registration/container changes: include the existing registration and Compose
-  acceptance gates when affected. Missing immutable images/manifests are explicit
-  unverified prerequisites, never permission to invent evidence or activate a
-  production username policy.
-- Documentation-only work: check formatting and referenced paths/commands; report
-  the scope as documentation-only instead of claiming runtime gates passed.
-
-Use compiler-enabled Linux/CGO tooling for race checks. Check the workflow for
-current Node, npm, Go and linter versions. Do not count an environment failure as
-successful verification or change project/global toolchain configuration to hide it.
-
-## Completion Evidence And Git Safety
-
-- Record the final source/commit identity, commands, toolchain, pass/fail status,
-  test/package counts where available, skipped tests and teardown result.
-- Fix failed gates before marking a task fully verified. If a required gate
-  cannot run, report it as not run with the exact prerequisite; request explicit
-  acceptance of partial verification before proceeding as if the task were green.
-- Preserve user changes and external staging. Stop for conflicting external
-  edits unless the user explicitly authorizes conflict resolution.
-- Stage only intended files and never secrets. Commit, amend, push or create a
-  PR only when explicitly authorized. Do not use stash/autostash to integrate
-  concurrent worktrees, bypass hooks or force-push.
-- After an authorized push, identify CI runs by the pushed SHA. A local green
-  pass is not a claim that GitHub CI passed. For a requested later check, schedule
-  a wakeup instead of sleeping or polling; inspect that exact run when it fires.
+For each gate, record its location, command or job URL, SHA, conclusion, and
+any expected skip. Include test and package counts when the tool prints them,
+skipped tests, and teardown. A gate that cannot run is not run, with the exact
+missing prerequisite. Ask for explicit acceptance before treating partial
+verification as complete. Leave CI and security assertions unchanged.

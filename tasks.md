@@ -46,7 +46,7 @@ bounded cleanup and capability+original-DPoP-key result reconciliation, not emai
 based capability recovery or exactly-once external delivery.
 
 Required final acceptance resolves fresh Nx targets and uses npm-prefixed Nx:
-seven one-suite service cells with `max-parallel: 1`, fail-fast disabled,
+seven one-suite service cells with `max-parallel: 8`, fail-fast disabled,
 unchanged deadlines, exactly seven aggregate results, nonzero test evidence,
 zero skips and verified run-owned cleanup. Seven affected race packages run
 separately; registration browser acceptance uses the immutable built image.

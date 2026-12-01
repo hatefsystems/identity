@@ -39,12 +39,17 @@ T12 (a one-time username claim for an existing account) is out of scope. Usernam
 - Apply the verified environment prefix to every independent shell, background process and delegated command that needs it. Do not assume an export in one tool invocation carries into another.
 - Keep environment preparation local to commands. Do not edit shell startup files, global settings, dependency manifests or install/reinstall tools merely to work around a missing `PATH` entry.
 
-# Task completion verification
+# CI-driven development
 
-- Before completing any code, configuration or test task, load the `task-verification` skill. If the skill is not available in the current session, read `.agents/skills/task-verification/SKILL.md` directly.
-- Run its required local CI gates once against the final combined working-tree changes, including staged, unstaged and untracked files. Do not run the entire suite after every edit or separately for each collaborating agent; the integrating agent owns the final verification pass.
-- Fix failures before declaring completion. Changes or conflict resolutions after a check invalidate affected evidence; rerun only the invalidated gates. Do not treat skipped tests, cached browser evidence, incomplete teardown or a different source identity as a passing run.
-- Keep `.github/workflows/identity-api.yml` and resolved Nx targets as the command/toolchain authority. Report each required gate as passed, failed or not run with a concrete reason; do not weaken CI or security assertions to obtain a green result.
+Authorized implementation uses a focused local pass, then GitHub Actions for every expensive gate the workflow covers with the same assertions, inventory, and failure rules. `.github/workflows/identity-api.yml` and the resolved Nx targets remain the command and toolchain authority. Load the `task-verification` skill before reporting completion or an authorized commit or push. If it is not already loaded, read `.agents/skills/task-verification/SKILL.md`. That skill is the only procedure and gate map. This section is the repository-wide default.
+
+- Before an authorized push, run the smallest formatting, compilation, type-check, focused unit, targeted security or concurrency, and lightweight static checks that exercise the changed behavior. Use the repository-pinned toolchain.
+- GitHub Actions is the default location for the full backend and frontend suites, full race detection, database and retention integration, browser and Playwright acceptance, container checks, and the full lint and build matrix. The skill names the workflow job and command that provide each gate.
+- Keep a gate on the local machine when it needs this environment, hosted coverage is missing or insufficient, or a focused diagnosis is required. Manual, hardware, deployment, and pre-launch acceptance stay separate. A green workflow does not satisfy a gate the workflow omits.
+- Run each required gate once on the final relevant source and configuration, including staged, unstaged, and untracked files. The integrating agent owns that pass. A later correction invalidates the affected evidence; rerun those gates. Skipped, cancelled, incomplete, stale, and different-source results are unverified.
+- For an authorized implementation task, commit the reviewed change and push it to the task branch. A higher-priority control, or a task instruction to stay local, review only, or plan only, overrides that standing authorization. Creating a pull request, merging, releasing, and deploying remain separate actions. Preserve existing commits and user changes.
+- Review the full diff, including new files, before pushing. Keep credentials, private fixtures, generated clutter, and unrelated changes out of the commit. Record the pushed SHA and confirm the remote branch points at it.
+- When a push to the task branch does not trigger verification, dispatch the existing workflow and wait for every applicable job on that SHA. Repair a code defect with the smallest change and verify the new SHA. Report each required gate as passed, failed, or not run. Leave assertions, expected inventories, failure thresholds, source and generated artifact identity, teardown, and release authority intact.
 
 # Localization conventions
 
@@ -101,7 +106,7 @@ Your mission is to build secure, scalable, reliable, maintainable, production-gr
 
 - Write clean, readable, idiomatic, and well-structured code.
 - Add or update meaningful tests for behavioral changes, bug fixes, and edge cases.
-- Run relevant tests, linters, type checks, and builds whenever the environment permits.
+- Run the focused local checks and hosted gates defined by the CI-driven development policy.
 - Investigate failures and distinguish newly introduced issues from pre-existing problems.
 - Never bypass quality gates or weaken security checks merely to make CI pass.
 
@@ -114,6 +119,7 @@ Your mission is to build secure, scalable, reliable, maintainable, production-gr
 ## 8. Git and Pull Request Discipline
 
 - Review diffs for correctness, security, regressions, and unintended changes.
+- For an authorized implementation task, the CI-driven development policy is the owner's standing authorization to commit reviewed work and push the task branch. Pull requests, merges, releases, and deployments stay separately authorized.
 - Keep changes focused, reviewable, and logically organized.
 - Respect branch policies, CI/CD pipelines, and repository contribution guidelines.
 - Never merge pull requests, force-push, delete branches, or perform destructive operations without explicit authorization.
