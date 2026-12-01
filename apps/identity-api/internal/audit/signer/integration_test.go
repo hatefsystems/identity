@@ -288,6 +288,40 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 	if _, err := js.Publish(ctx, subject, []byte(`{"occurred_at":"`+sensitiveSentinel+`"}`)); err != nil {
 		t.Fatal(err)
 	}
+	// Replay a valid change under a different broker message ID, then deliver an
+	// older revision. The audit chain tracks facts, not authority or a projection.
+	changePayloads := map[uuid.UUID]string{}
+	changeIDs := []uuid.UUID{uuid.New(), uuid.New()}
+	for i, id := range changeIDs {
+		change := audit.Envelope{SchemaVersion: audit.EnvelopeSchemaVersion, EventID: id, ActorID: testUser.ID.String(),
+			ActorSPIFFEID: audit.APIActorSPIFFEID, SubjectID: testUser.ID.String(), OccurredAt: time.Now().UTC(),
+			EventType: "security.change.authority", ActionStatus: audit.StatusSuccess,
+			Payload: fmt.Sprintf(`{ "revision": "%d", "operation": "issued" }`, 9-i*2)}
+		changePayloads[id] = change.Payload
+		data, err := json.Marshal(change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, msgID := range []string{id.String(), uuid.NewString()} {
+			if _, err := js.Publish(ctx, subject, data, jetstream.WithMsgID(msgID)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if i == 0 {
+			change.EventID = uuid.New()
+			change.Payload = `{"revision":"9","operation":"issued","proof":"` + sensitiveSentinel + `"}`
+			data, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.Publish(ctx, subject, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if existing, err := store.FilterExistingAuditLogIDs(ctx, changeIDs); err != nil || len(existing) != 0 {
+		t.Fatalf("publication without signer unexpectedly proved chain inclusion: %v", err)
+	}
 
 	// Clean up recorder
 	_ = recorder.Close(ctx)
@@ -300,10 +334,11 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 	}()
 
 	// Wait until the events are processed and written to the database.
+	allIDs := append([]uuid.UUID{event1ID, event2ID, event3ID}, changeIDs...)
 	for i := 0; i < 50; i++ {
 		time.Sleep(100 * time.Millisecond)
-		existing, filterErr := store.FilterExistingAuditLogIDs(ctx, []uuid.UUID{event1ID, event2ID, event3ID})
-		if filterErr == nil && len(existing) == 3 {
+		existing, filterErr := store.FilterExistingAuditLogIDs(ctx, allIDs)
+		if filterErr == nil && len(existing) == len(allIDs) {
 			break
 		}
 	}
@@ -318,17 +353,17 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 	}
 
 	// Verify records in mvp_audit_logs.
-	existingAudit, err := store.FilterExistingAuditLogIDs(ctx, []uuid.UUID{event1ID, event2ID, event3ID})
+	existingAudit, err := store.FilterExistingAuditLogIDs(ctx, allIDs)
 	if err != nil {
 		t.Fatalf("FilterExistingAuditLogIDs: %v", err)
 	}
-	if len(existingAudit) != 3 {
-		t.Fatalf("expected 3 published audit records persisted, got %d", len(existingAudit))
+	if len(existingAudit) != len(allIDs) {
+		t.Fatalf("expected %d published audit records persisted, got %d", len(allIDs), len(existingAudit))
 	}
 
 	// Verify records in security_event_ledger.
 	// Only event2 is a ledger event.
-	existingLedger, err := store.FilterExistingSecurityEventIDs(ctx, []uuid.UUID{event1ID, event2ID, event3ID})
+	existingLedger, err := store.FilterExistingSecurityEventIDs(ctx, allIDs)
 	if err != nil {
 		t.Fatalf("FilterExistingSecurityEventIDs: %v", err)
 	}
@@ -347,8 +382,8 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(persistedAudit) != 4 {
-		t.Fatalf("got %d audit rows, want three events and quarantine", len(persistedAudit))
+	if len(persistedAudit) != len(allIDs)+2 {
+		t.Fatalf("got %d audit rows, want %d distinct events and two quarantine records", len(persistedAudit), len(allIDs))
 	}
 	for _, row := range persistedAudit {
 		if !row.PayloadPresent {
@@ -375,6 +410,9 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 		}
 		if payload := derefString(row.Payload); strings.Contains(payload, testEmail) || strings.Contains(payload, index) || strings.Contains(payload, sensitiveSentinel) {
 			t.Fatal("raw identity/index leaked to Class C payload")
+		}
+		if want, ok := changePayloads[row.EventID]; ok && derefString(row.Payload) != want {
+			t.Fatal("signer rewrote the original security-change payload")
 		}
 	}
 	if persistedAudit[0].Seq <= auditAfter+1 {

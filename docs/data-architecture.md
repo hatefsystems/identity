@@ -14,11 +14,11 @@ authority. ClickHouse is a later target, not a deployed analytical ledger.
 
 ## Earned Authentication Evidence (T16)
 
-| Profile | Facts and permitted use |
-| --- | --- |
-| Normal | Password slot or digest of the verified passkey credential ID, actual assertion UV, original primary verification time (`auth_time`), independent factor facts and policy completion time. Normal browser access also requires the original JKT, captured account auth version and live session deadlines. |
-| Preauthentication | The eligible primary facts, captured account auth version, policy revision and original JKT. A separate opaque MFA handle carries a fixed deadline and finite attempts. It cannot be issued as either kind of cookie. |
-| Restricted repair | The restricted cookie and existing recovery deadline authorize only replacement-passkey enrollment. The profile carries no primary, TOTP, backup or policy completion evidence. |
+| Profile           | Facts and permitted use                                                                                                                                                                                                                                                                                    |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Normal            | Password slot or digest of the verified passkey credential ID, actual assertion UV, original primary verification time (`auth_time`), independent factor facts and policy completion time. Normal browser access also requires the original JKT, captured account auth version and live session deadlines. |
+| Preauthentication | The eligible primary facts, captured account auth version, policy revision and original JKT. A separate opaque MFA handle carries a fixed deadline and finite attempts. It cannot be issued as either kind of cookie.                                                                                      |
+| Restricted repair | The restricted cookie and existing recovery deadline authorize only replacement-passkey enrollment. The profile carries no primary, TOTP, backup or policy completion evidence.                                                                                                                            |
 
 For typed records, policy revision 1 treats actual TOTP as a matched counter
 and verification instant tied to the captured account auth version. A consumed
@@ -40,15 +40,15 @@ Evidence, absolute expiry, account version and JKT remain fixed. Later SQL
 authority must bind these facts to the deciding transaction and independently
 enforce the primary/factor generation, policy, revocation and replay rules.
 
-| Actual stored record or reader | T16 treatment |
-| --- | --- |
-| 13-field Redis session hash | Historical reader retains unknown evidence. Creation time is never projected as authentication time. |
-| 18-field Redis session hash | Historical reader preserves stored method, UV, TOTP and time. It cannot synthesize a typed profile, credential reference or factor step. The existing opt-in contact login uses this shape pending T20. |
-| Tagged 19-field Redis session hash | The kind includes an earned shape marker and requires the exact evidence payload. A missing payload fails closed. Session list, logout, recovery claim and idle renewal share the existing Redis store and indexes. Mixed-version readers require a coordinated rollout. |
-| Redis preauthentication | Password and passkey writers use the typed preauth profile. Old in-flight handles need a fresh sign-in when the stored shape is incomplete. Current contact preauth remains purpose-bound under the existing opt-in flow pending T20. |
-| Browser middleware, portal bootstrap, recovery routes | Read the existing kind, account version, JKT and deadlines. Bootstrap exposes only its existing session projection. |
-| OIDC token issue, refresh and access validation | Require the existing live normal parent session and applicable policy. ID-token `auth_time` reads the original stored primary time. It is omitted where unknown. |
-| Admin admission, step-up, account mutations | Admin eligibility reads current session evidence and role authorization. Step-up and action grants retain their own purpose and freshness rules. Existing grant/SQL records acquire no new factor claims. |
+| Actual stored record or reader                        | T16 treatment                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 13-field Redis session hash                           | Historical reader retains unknown evidence. Creation time is never projected as authentication time.                                                                                                                                                                     |
+| 18-field Redis session hash                           | Historical reader preserves stored method, UV, TOTP and time. It cannot synthesize a typed profile, credential reference or factor step. The existing opt-in contact login uses this shape pending T20.                                                                  |
+| Tagged 19-field Redis session hash                    | The kind includes an earned shape marker and requires the exact evidence payload. A missing payload fails closed. Session list, logout, recovery claim and idle renewal share the existing Redis store and indexes. Mixed-version readers require a coordinated rollout. |
+| Redis preauthentication                               | Password and passkey writers use the typed preauth profile. Old in-flight handles need a fresh sign-in when the stored shape is incomplete. Current contact preauth remains purpose-bound under the existing opt-in flow pending T20.                                    |
+| Browser middleware, portal bootstrap, recovery routes | Read the existing kind, account version, JKT and deadlines. Bootstrap exposes only its existing session projection.                                                                                                                                                      |
+| OIDC token issue, refresh and access validation       | Require the existing live normal parent session and applicable policy. ID-token `auth_time` reads the original stored primary time. It is omitted where unknown.                                                                                                         |
+| Admin admission, step-up, account mutations           | Admin eligibility reads current session evidence and role authorization. Step-up and action grants retain their own purpose and freshness rules. Existing grant/SQL records acquire no new factor claims.                                                                |
 
 This review records the shape and reader boundaries. [T16A](../.github/tasks/registration-single-contract-tasks.md#t16a)
 owns primary SQL issuance and persistent authority. [T20](../.github/tasks/registration-single-contract-tasks.md#t20)
@@ -375,6 +375,50 @@ are adapted at delivery without rewriting them or inventing revisions. The
 broadcast stream is not the audit work queue or legal-evidence archive. See the
 [wire contract](api-design.md#3-asynchronous-events-nats-jetstream) and
 [operations boundaries](devops-operations.md#user-lifecycle-publisher-task-63).
+
+#### Security event intent (T40B)
+
+The [API inventory](api-design.md#security-event-obligations-t40b) defines the
+wire allowlists. The account subject is the same locked account affected by the
+operation. A future writer must allocate one opaque event UUID per distinct
+committed obligation and persist the ID, occurrence time, exact revision and
+intent in the deciding transaction, after final authority and deadline checks.
+Use that same UUID as message ID on retry; distinct facts in one commit get
+distinct IDs, even at the same revision. No-op, rejected, expired and rolled-back
+mutations do not emit committed-change facts. A known replay reports the original
+result without another mutation/ID, and an unknown commit requires read-only
+reconciliation, not a new attempt, refreshed deadline, proof refund or session.
+
+| Obligation                                        | Transaction which must own intent                                                                                                                                                                                             | Idempotency boundary                                                                                                                                                              |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MFA backup/ARC issuance, regeneration, revocation | Lock active account and exact family; consume issuance or revocation authority, write family transition and invalidate derived grants as applicable.                                                                          | One event per family transition; regeneration records the new generation and invalidates the old without a second revocation event for that transition.                           |
+| MFA backup use                                    | Commit primary-bound MFA completion and one code consumption for the exact family generation.                                                                                                                                 | One event per committed consumption; distinct uses in one generation get distinct IDs.                                                                                            |
+| ARC use/grant                                     | Consume current ARC and eligible old-contact proof; persist one restricted, bound repair grant with its original deadline.                                                                                                    | One `arc/granted` fact per consume-and-grant decision; never also a generic code-family `used` event.                                                                             |
+| ARC repair                                        | Consume the exact live grant and perform one allowed factor mutation, security-version advance and barrier in the same commit.                                                                                                | One `arc/repaired` for that commit, not also a duplicate ordinary factor change.                                                                                                  |
+| Ordinary password/passkey/TOTP change             | Credential authority consumption, real factor mutation and applicable version/barrier/revocation writes in the same transaction.                                                                                              | One per real factor mutation; no event for a check, ceremony start, staged factor or matching no-op.                                                                              |
+| Contact or cooldown                               | Exact association/provenance and eligibility changes, proof consumption and applicable invalidation/revocation in the contact transaction.                                                                                    | One per committed fact; no event for a mere resend or reading an expired clock. An email-v1 projection invalidation is separate from the evidence or cooldown fact.               |
+| Role                                              | Authorize actor, lock target and apply real privilege and authority-version change together.                                                                                                                                  | One per effective grant/revoke, not each retry of the request. Preserve current role audit intent and existing administrative proof; no duplicate migration of historical events. |
+| Normal authority issuance/revocation              | The deciding SQL transaction for earned normal authority or explicit revocation; exact account, bound evidence, policy, counters and deadline rechecked, protected writes committed together.                                 | One per authoritative issuance/revocation decision; no event for refresh, notification, event consumption or read-only reconciliation.                                            |
+| Deletion request/cancellation/purge               | Existing lifecycle v1: privacy transaction changes status and owns outbox for request/cancellation; purge transaction emits only after a real hold-checked delete. Future deletion authority checks remain in their own task. | One per actual status transition or terminal delete; terminal ID/revision survive deletion independently of the user row.                                                         |
+
+For current lifecycle rows, `contactmanager` and `profile` own email-v1 and
+private-profile-v2 business commits respectively. The lifecycle publisher and
+cleanup reuse the same stored-row checks (subject, event ID, account, revision,
+time); no worker owns the originating transaction. Queued means committed intent
+only. A checked JetStream PubAck and the publisher update record broker acceptance,
+not a subscriber ack, notification delivery, audit-chain inclusion or authority.
+Trusted workload credentials and subject ACLs, not envelope actor labels,
+authenticate a publisher or reader. Existing strict cookie, same-origin, JKT,
+session, purpose, account and deadline checks are not changed by this reader work.
+
+The new reserved payload rules reuse audit v2 intake. They do not add Class B
+attribution or retention, or repurpose the privileged admin outbox lane. The
+signer deduplicates by UUID, not event revision; an audit sequence is signing
+order, not business causality. The existing nullable audit subject link does not
+promise permanent attribution after deletion. Before activating these audit
+writers, establish their durable routing, transaction and retention evidence;
+the current best-effort audit recorder is not a durable intent writer. T40A
+private-field snapshots and T41 notification work remain separate.
 
 ### 1.1.4 Portal Names and Profile Transactions (Task 7.3)
 

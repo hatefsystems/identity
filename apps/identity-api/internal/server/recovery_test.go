@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -325,6 +326,34 @@ func TestRecoveryRoutesRequireSession(t *testing.T) {
 	}
 	if got := len(fx.store.codes[fx.userID]); got != 0 {
 		t.Errorf("unauthenticated requests minted %d codes, want 0", got)
+	}
+}
+
+func TestSecurityChangeReceiptIsNotRecoveryAuthority(t *testing.T) {
+	fx := setupRecoveryTestFixture(t)
+	for _, event := range []string{"security.change.arc", "security.change.authority"} {
+		op := "granted"
+		if event == "security.change.authority" {
+			op = "issued"
+		}
+		body, err := json.Marshal(audit.Envelope{
+			SchemaVersion: audit.EnvelopeSchemaVersion, EventID: uuid.New(), OccurredAt: time.Now().UTC(),
+			EventType: event, ActionStatus: audit.StatusSuccess, SubjectID: fx.userID.String(),
+			ActorID: fx.userID.String(), ActorSPIFFEID: audit.APIActorSPIFFEID,
+			Payload: `{"operation":"` + op + `","revision":"1"}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := audit.DecodeEnvelope(body); err != nil {
+			t.Fatalf("invalid synthetic audit event: %v", err)
+		}
+		protected := fx.do(t, http.MethodPost, recoveryGeneratePath, body, session.Session{}, nil)
+		requirePortalSessionRequired(t, protected)
+		verify := fx.do(t, http.MethodPost, recoveryVerifyPath, body, session.Session{}, nil)
+		if verify.Code != http.StatusUnauthorized || len(verify.Result().Cookies()) != 0 || len(fx.store.codes[fx.userID]) != 0 {
+			t.Fatal("audit receipt was treated as a code, proof, or session")
+		}
 	}
 }
 

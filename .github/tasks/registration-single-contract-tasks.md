@@ -65,7 +65,7 @@ recorded documentation evidence.
 | T10        | T10                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T11        | T11                               | No explicit status recorded                         | Implemented. Release acceptance pending               |
 | T12        | Excluded; no executable record    | Excluded by original purpose and AGENTS.md          | Out of scope, no claim lane                           |
-| T13        | T13                               | No explicit status recorded                         | Implemented. Pre-launch release acceptance pending   |
+| T13        | T13                               | No explicit status recorded                         | Implemented. Pre-launch release acceptance pending    |
 | T14        | T14                               | No explicit status recorded                         | Implemented; verification pending                     |
 | T15        | T15                               | No explicit status recorded                         | Completed standalone verification (T15-C01)           |
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
@@ -476,7 +476,7 @@ defines separate authorizations for installation, activation, and deployment.
 
 | Section                         | Requirement                                                                                                                                                   |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T05 - Validate Date-Only Birthdays. Status: Standalone validator verified 2026-11-27; unchanged product definition.                                         |
+| ID/title                        | T05 - Validate Date-Only Birthdays. Status: Standalone validator verified 2026-11-27; unchanged product definition.                                           |
 | Objective                       | Preserve one civil Gregorian/Jalali birthday pair, never a timestamp or inferred age.                                                                         |
 | Scope                           | Explicit gregorian/jalali input; allowed three digit scripts; pinned integer converter; 1900-01-01 through server Tehran today inclusive.                     |
 | Explicit out of scope           | Alternate converters, unlimited calendar certification, timezone-derived DOB timestamps, age policy, UI defaults or inferred old birthdays.                   |
@@ -507,16 +507,16 @@ boundaries, exact static errors with zero pairs, 20 fuzz seeds, and 2,560 concur
 validator calls. The clock cases now exercise both the skipped midnight and repeated
 late-evening hour of Tehran's 2021 DST transitions for both input calendars.
 
-| Verification | Observed result |
-| ------------ | --------------- |
-| `npm exec -- nx exec -p schemas -- go -C "$PWD/apps/identity-api" test -count=1 -json -run='^(TestBirthday\|FuzzNormalizeBirthday)' ./internal/profile` | Passed 59 test/subtest events, zero skips. |
-| `npm exec -- nx run identity-api:test --skipNxCache` and `CGO_ENABLED=1 npm exec -- nx run identity-api:test-race --skipNxCache` | Each passed 69 test-bearing packages and 6,487 test/subtest events. Three packages have no tests; 59 existing migration/advisory-lock skip events require a separate database environment. All 59 T05 events passed in both runs. |
-| `npm exec -- nx run identity-api:vet --skipNxCache` (default and with `GOFLAGS=-tags=integration`) | Both passed. |
-| `npm exec -- nx run identity-api:lint --skipNxCache` (default and with `--args='--build-tags=integration'`) | Both passed with zero issues. |
-| `npm exec -- nx exec -p schemas -- node --test "$PWD"/.github/scripts/*.test.mjs` | Passed 524 checks, zero skips. |
-| `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-retention-integration` | Passed 355 checks in three packages, zero skips, confirmed teardown. |
-| Portal harness, `--integration-target=test-portal-integration` | Passed 4,609 checks in 21 packages, zero skips, confirmed teardown. The 242 profile checks include whole birthday replacement. |
-| `npm exec -- nx run web:test-admin-browser --skipNxCache` | Passed `en` and `fa-IR`, 29 checks and 70 layouts per locale, with matching worktree identities and confirmed teardown. |
+| Verification                                                                                                                                            | Observed result                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm exec -- nx exec -p schemas -- go -C "$PWD/apps/identity-api" test -count=1 -json -run='^(TestBirthday\|FuzzNormalizeBirthday)' ./internal/profile` | Passed 59 test/subtest events, zero skips.                                                                                                                                                                                        |
+| `npm exec -- nx run identity-api:test --skipNxCache` and `CGO_ENABLED=1 npm exec -- nx run identity-api:test-race --skipNxCache`                        | Each passed 69 test-bearing packages and 6,487 test/subtest events. Three packages have no tests; 59 existing migration/advisory-lock skip events require a separate database environment. All 59 T05 events passed in both runs. |
+| `npm exec -- nx run identity-api:vet --skipNxCache` (default and with `GOFLAGS=-tags=integration`)                                                      | Both passed.                                                                                                                                                                                                                      |
+| `npm exec -- nx run identity-api:lint --skipNxCache` (default and with `--args='--build-tags=integration'`)                                             | Both passed with zero issues.                                                                                                                                                                                                     |
+| `npm exec -- nx exec -p schemas -- node --test "$PWD"/.github/scripts/*.test.mjs`                                                                       | Passed 524 checks, zero skips.                                                                                                                                                                                                    |
+| `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-retention-integration`                      | Passed 355 checks in three packages, zero skips, confirmed teardown.                                                                                                                                                              |
+| Portal harness, `--integration-target=test-portal-integration`                                                                                          | Passed 4,609 checks in 21 packages, zero skips, confirmed teardown. The 242 profile checks include whole birthday replacement.                                                                                                    |
+| `npm exec -- nx run web:test-admin-browser --skipNxCache`                                                                                               | Passed `en` and `fa-IR`, 29 checks and 70 layouts per locale, with matching worktree identities and confirmed teardown.                                                                                                           |
 
 The unit/race reruns used `GOFLAGS=-json` in a private Linux loopback namespace
 after the initial host runs hit ephemeral-port bind errors. The initial portal
@@ -536,11 +536,11 @@ and no staged or untracked source. Both integration reports bound source SHA-256
 `1cca76201aae8e9f2165074df31a4daff5aeb9d0e159fe022119e25c99336b48` with identical
 generated inputs:
 
-| Generated root | Files | SHA-256 |
-| -------------- | ----- | ------- |
-| `apps/identity-api/internal/db` | 32 | `d99ae7539cd4032433c690b4bc37231380ac9c8ed168b68b936503477545eaea` |
-| `libs/schemas/gen/go` | 4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
-| `libs/schemas/gen/ts` | 3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+| Generated root                  | Files | SHA-256                                                            |
+| ------------------------------- | ----- | ------------------------------------------------------------------ |
+| `apps/identity-api/internal/db` | 32    | `d99ae7539cd4032433c690b4bc37231380ac9c8ed168b68b936503477545eaea` |
+| `libs/schemas/gen/go`           | 4     | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| `libs/schemas/gen/ts`           | 3     | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
 
 Toolchain: Linux amd64, Node 24.21.0, npm 11.21.0, Nx 23.1.0, local Go
 1.26.11, GCC 15.2.0 and golangci-lint 2.12.2. The dated record was added after
@@ -873,23 +873,23 @@ T10-C01 and hosted evidence.
 
 ### T13
 
-| Section                         | Requirement                                                                                                                            |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T13 - Represent Absent Email Truthfully. Implemented and verified locally. Pre-launch release acceptance pending.                                                                              |
-| Objective                       | Preserve actual optional-email readers and remove fabricated-email assumptions only after compatible reader inventory.                 |
-| Scope                           | Models/adapters/bootstrap/presentation/SQL nullable email, optional protobuf field and current present/absent privacy behavior.        |
-| Explicit out of scope           | Fabricated mailbox/empty digest, protobuf field removal, phone-only launch, T27 gate retirement or silent notification fallback.       |
-| Dependencies                    | T01.                                                                                                                                   |
-| Security invariants             | SEC01, SEC12, SEC14.                                                                                                                   |
-| Authorization requirements      | Email absence is data, not identity fallback; primary-email identification still requires current verified unique association.         |
-| Functional acceptance           | T13-F01: NULL/typed absence flows through existing HTTP/gRPC/storage readers; present email bytes and wire presence remain compatible. |
-| Security acceptance             | T13-S01: no empty-email blind index, UUID-shaped CLIENT-to-human substitution or placeholder identity is admitted.                     |
-| Unit tests                      | T13-U01: present/NULL/empty-invalid and optional protobuf presence vectors pass across inventoried adapters.                           |
-| Database/HTTP integration tests | T13-I01: real present/mobile-only synthetic rows produce truthful minimized reads and no fabricated audit attribution.                 |
-| Concurrency/failure tests       | T13-X01: reader-first/schema transition and rollback preserve actual stored/queued contracts; incompatible reader prevents activation. |
-| Browser/accessibility tests     | T13-B01: GATE03 truthful absent email/name states expose no inferred identity and retain technical LTR bytes.                          |
-| Documentation updates           | T13-D01: inventory actual optional readers and link T41C full lifecycle activation gate; do not erase current nullable support.        |
-| Completion criteria             | T13-C01: GATE01/GATE03 and compatible reader evidence. Outstanding acceptance is a pre-launch release gate. Mobile-only production stays blocked on T41C.                                   |
+| Section                         | Requirement                                                                                                                                               |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ID/title                        | T13 - Represent Absent Email Truthfully. Implemented and verified locally. Pre-launch release acceptance pending.                                         |
+| Objective                       | Preserve actual optional-email readers and remove fabricated-email assumptions only after compatible reader inventory.                                    |
+| Scope                           | Models/adapters/bootstrap/presentation/SQL nullable email, optional protobuf field and current present/absent privacy behavior.                           |
+| Explicit out of scope           | Fabricated mailbox/empty digest, protobuf field removal, phone-only launch, T27 gate retirement or silent notification fallback.                          |
+| Dependencies                    | T01.                                                                                                                                                      |
+| Security invariants             | SEC01, SEC12, SEC14.                                                                                                                                      |
+| Authorization requirements      | Email absence is data, not identity fallback; primary-email identification still requires current verified unique association.                            |
+| Functional acceptance           | T13-F01: NULL/typed absence flows through existing HTTP/gRPC/storage readers; present email bytes and wire presence remain compatible.                    |
+| Security acceptance             | T13-S01: no empty-email blind index, UUID-shaped CLIENT-to-human substitution or placeholder identity is admitted.                                        |
+| Unit tests                      | T13-U01: present/NULL/empty-invalid and optional protobuf presence vectors pass across inventoried adapters.                                              |
+| Database/HTTP integration tests | T13-I01: real present/mobile-only synthetic rows produce truthful minimized reads and no fabricated audit attribution.                                    |
+| Concurrency/failure tests       | T13-X01: reader-first/schema transition and rollback preserve actual stored/queued contracts; incompatible reader prevents activation.                    |
+| Browser/accessibility tests     | T13-B01: GATE03 truthful absent email/name states expose no inferred identity and retain technical LTR bytes.                                             |
+| Documentation updates           | T13-D01: inventory actual optional readers and link T41C full lifecycle activation gate; do not erase current nullable support.                           |
+| Completion criteria             | T13-C01: GATE01/GATE03 and compatible reader evidence. Outstanding acceptance is a pre-launch release gate. Mobile-only production stays blocked on T41C. |
 
 **Implementation and verification.** The existing nullable storage, optional protobuf field 2, and bootstrap NULL projection were exercised with disposable PostgreSQL and real API clients. Migration 13 closes the whitespace-only storage gap. Named sign-in and email-based recovery require the exact current verified association. Both English and Persian Chromium suites passed their automated checks. The [reader inventory and verification record](../../docs/optional-email-readers.md#verification) lists the commands, outcomes, skips and teardown. Local native zoom, text scaling, keyboard navigation and Orca speech output were observed in both locales. A native history follow-up restored cacheable control pages and confirmed the private profile revalidated after contact removal and session expiry. Chromium excluded the private route from back/forward cache under its existing policy. Independent accessibility review is pending and a cached private-profile restore remains unobserved.
 
@@ -953,7 +953,7 @@ PostgreSQL-dependent skips are recorded in
 
 | Section                         | Requirement                                                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16 - Specify Truthful Earned Authentication Evidence. Evidence contract implemented. GATE01 verification pending.                                                       |
+| ID/title                        | T16 - Specify Truthful Earned Authentication Evidence. Evidence contract implemented. GATE01 verification pending.                                                        |
 | Objective                       | Separate primary, actual UV, actual TOTP, consumed backup and original authentication time.                                                                               |
 | Scope                           | Extend existing evidence/session contracts with primary credential/method/time, independent completion, versions/JKT/deadlines and distinct normal/preauth/repair states. |
 | Explicit out of scope           | Inventory-as-authentication, reused TOTP booleans for backup, new session service or SQL implementation T16A.                                                             |
@@ -1779,7 +1779,7 @@ of the existing opt-in contact-login path.
 
 | Section                         | Requirement                                                                                                                                                                          |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ID/title                        | T40B - Define Security-Event Contracts and Compatible Readers First. Status: Planned.                                                                                                |
+| ID/title                        | T40B - Define Security-Event Contracts and Compatible Readers First. Implemented; completion evidence tracked below.                                                                 |
 | Objective                       | Provide an early metadata-only event foundation before enabling new security-changing writers, avoiding notification/recovery cycles.                                                |
 | Scope                           | Code family issue/revoke/use, ARC grant/repair, password/passkey/TOTP/contact/role/authority/deletion event obligations, stable IDs/revisions and immutable current formats/readers. |
 | Explicit out of scope           | Private DOB/gender/location/codes/passwords/contact/secret payloads, new format solely for feature branding, writer implementation or delivery claim.                                |
@@ -1794,6 +1794,11 @@ of the existing opt-in contact-login path.
 | Browser/accessibility tests     | T40B-B01: N/A for event foundation; downstream UI must consume descriptors, not private event bodies/authority.                                                                      |
 | Documentation updates           | T40B-D01: API/data/client security-event inventory and reader-first rollout/rollback, separate private snapshot T40A.                                                                |
 | Completion criteria             | T40B-C01: GATE01/GATE02 with actual format/reader compatibility and complete event-obligation coverage; no dependency on future repair writers.                                      |
+
+The [event inventory](../../docs/api-design.md#security-event-obligations-t40b)
+and [verification record](../../docs/security-testing-and-readiness.md#t40b-security-event-reader-foundation)
+identify the existing reader entry points, prerequisite evidence and separate
+deployment gates. No security-change or notification writer is activated.
 
 ### T41A
 
