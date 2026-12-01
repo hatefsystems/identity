@@ -52,6 +52,8 @@ type IssueParams struct {
 	AuthVersion    int64
 	AuthVersionSet bool
 	Evidence       Evidence
+	// PreauthDeadline is the original deadline for MFA completion, when used.
+	PreauthDeadline time.Time
 	// CheckPrimaryFactor revalidates mutable first-factor context under the same
 	// account lock as creation. It is not persisted as authentication evidence.
 	CheckPrimaryFactor func(context.Context) error `json:"-"`
@@ -172,6 +174,9 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 	}
 
 	persist := func() error {
+		if !p.PreauthDeadline.IsZero() && !m.now().Before(p.PreauthDeadline) {
+			return ErrAccountIneligible
+		}
 		if p.Evidence.PrimaryMethod == MethodContactCode && p.CheckPrimaryFactor == nil {
 			return ErrAccountIneligible
 		}

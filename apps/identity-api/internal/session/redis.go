@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -70,12 +71,22 @@ func (r *RedisStore) Create(ctx context.Context, tokenHash string, s Session) er
 	if !s.Evidence.AuthenticatedAt.IsZero() {
 		authenticatedAt = strconv.FormatInt(s.Evidence.AuthenticatedAt.UnixNano(), 10)
 	}
+	earned := ""
+	kind := string(s.Kind)
+	if s.Evidence.Earned != (Earned{}) {
+		body, err := json.Marshal(s.Evidence.Earned)
+		if err != nil {
+			return ErrStoreUnavailable
+		}
+		earned = string(body)
+		kind += ":earned:v1"
+	}
 	_, err := r.run(ctx, "create", tokenHash, s.UserID, s.ID,
-		s.ID, string(s.Kind), s.UserID, strconv.FormatInt(s.AuthVersion, 10), bit(s.AuthVersionSet),
+		s.ID, kind, s.UserID, strconv.FormatInt(s.AuthVersion, 10), bit(s.AuthVersionSet),
 		s.IP, s.UserAgent, s.DPoPJKT, strconv.FormatInt(s.CreatedAt.UnixNano(), 10),
 		strconv.FormatInt(s.LastSeenAt.UnixNano(), 10), strconv.FormatInt(s.AbsoluteExpiry.UnixNano(), 10),
 		strconv.FormatInt(s.IdleExpiry.UnixNano(), 10), bit(s.EnrollmentClaimed),
-		s.Evidence.PrimaryMethod, string(s.Evidence.UV), bit(s.Evidence.TOTP), bit(s.Evidence.TOTPSet), authenticatedAt)
+		s.Evidence.PrimaryMethod, string(s.Evidence.UV), bit(s.Evidence.TOTP), bit(s.Evidence.TOTPSet), authenticatedAt, earned)
 	return err
 }
 
@@ -199,7 +210,7 @@ func (r *RedisStore) run(ctx context.Context, op, hash, userID, sessionID string
 
 func decodeRedisSession(value any) (Session, error) {
 	values, ok := value.([]any)
-	if !ok || (len(values) != 13 && len(values) != 18) {
+	if !ok || (len(values) != 13 && len(values) != 18 && len(values) != 19) {
 		return Session{}, ErrStoreUnavailable
 	}
 	fields := make([]string, len(values))
@@ -226,10 +237,17 @@ func decodeRedisSession(value any) (Session, error) {
 		CreatedAt: times[0], LastSeenAt: times[1], AbsoluteExpiry: times[2], IdleExpiry: times[3],
 		EnrollmentClaimed: fields[12] == "1",
 	}
+	switch s.Kind {
+	case "authenticated:earned:v1":
+		s.Kind = KindAuthenticated
+	case "recovery_enrollment:earned:v1":
+		s.Kind = KindRecoveryEnrollment
+	}
+	typed := string(s.Kind) != fields[1]
 	if !validSession(s) || (fields[4] != "0" && fields[4] != "1") || (fields[12] != "0" && fields[12] != "1") {
 		return Session{}, ErrStoreUnavailable
 	}
-	if len(fields) == 18 {
+	if len(fields) >= 18 {
 		if (fields[15] != "0" && fields[15] != "1") || (fields[16] != "0" && fields[16] != "1") {
 			return Session{}, ErrStoreUnavailable
 		}
@@ -241,9 +259,16 @@ func decodeRedisSession(value any) (Session, error) {
 			}
 			s.Evidence.AuthenticatedAt = time.Unix(0, ns).UTC()
 		}
-		if !validSession(s) {
+	}
+	if len(fields) == 19 && fields[18] != "" {
+		if !typed || !DecodeCanonicalEvidenceJSON(fields[18], &s.Evidence.Earned) || s.Evidence.Earned == (Earned{}) {
 			return Session{}, ErrStoreUnavailable
 		}
+	} else if typed {
+		return Session{}, ErrStoreUnavailable
+	}
+	if !validSession(s) {
+		return Session{}, ErrStoreUnavailable
 	}
 	return s, nil
 }
@@ -256,7 +281,7 @@ local prefix = 'identity:session:v1:'
 local op, hash, user, id = ARGV[1], ARGV[3], ARGV[4], ARGV[5]
 local fields = {'id', 'kind', 'user_id', 'auth_version', 'auth_version_set', 'ip', 'user_agent',
                 'dpop_jkt', 'created_at', 'last_seen_at', 'absolute_expiry', 'idle_expiry', 'enrollment_claimed',
-                'primary_method', 'uv', 'totp', 'totp_set', 'authenticated_at'}
+                'primary_method', 'uv', 'totp', 'totp_set', 'authenticated_at', 'earned'}
 
 local function corrupt() error('SESSION_CORRUPT') end
 local function uint(s)
@@ -287,11 +312,14 @@ local function present(key, expected)
 end
 local function valid(s)
     for _, field in ipairs(fields) do if type(s[field]) ~= 'string' then corrupt() end end
+    local legacy = s.kind == 'authenticated' or s.kind == 'recovery_enrollment'
+    local typed = s.kind == 'authenticated:earned:v1' or s.kind == 'recovery_enrollment:earned:v1'
+    local repair = s.kind == 'recovery_enrollment' or s.kind == 'recovery_enrollment:earned:v1'
     if s.id == '' or s.user_id == '' or not uint(s.auth_version)
         or (s.auth_version_set ~= '0' and s.auth_version_set ~= '1')
         or (s.enrollment_claimed ~= '0' and s.enrollment_claimed ~= '1')
-        or (s.kind ~= 'authenticated' and s.kind ~= 'recovery_enrollment')
-        or (s.enrollment_claimed == '1' and s.kind ~= 'recovery_enrollment') then corrupt() end
+        or not (legacy and s.earned == '' or typed and s.earned ~= '')
+        or (s.enrollment_claimed == '1' and not repair) then corrupt() end
     for _, field in ipairs({'created_at', 'last_seen_at', 'absolute_expiry', 'idle_expiry'}) do
         if not uint(s[field]) or s[field] == '0' then corrupt() end
     end
@@ -315,7 +343,7 @@ local function record(h, uid, sid)
     local key = tokenKey(h)
     if not present(key, 'hash') then return nil end
     local count = redis.call('HLEN', key)
-    if count ~= 13 and count ~= #fields then corrupt() end
+    if count ~= 13 and count ~= 18 and count ~= #fields then corrupt() end
     local values = redis.call('HMGET', key, unpack(fields))
     local s = {}
     for i, field in ipairs(fields) do s[field] = values[i] end
@@ -323,6 +351,7 @@ local function record(h, uid, sid)
     if count == 13 then
         s.primary_method, s.uv, s.totp, s.totp_set, s.authenticated_at = '', '', '0', '0', ''
     end
+    if count < #fields then s.earned = '' end
     valid(s)
     if (uid and s.user_id ~= uid) or (sid and s.id ~= sid) then corrupt() end
     return s
@@ -371,7 +400,9 @@ if op == 'create' then
     if redis.call('HEXISTS', KEYS[3], s.id) ~= 0 then error('SESSION_EXISTS') end
     local ownerTTL = redis.call('PTTL', KEYS[3])
     local args = {}
-    for _, field in ipairs(fields) do args[#args + 1] = field; args[#args + 1] = s[field] end
+    for _, field in ipairs(fields) do
+        if field ~= 'earned' or s.earned ~= '' then args[#args + 1] = field; args[#args + 1] = s[field] end
+    end
     redis.call('HSET', KEYS[1], unpack(args))
     redis.call('PEXPIREAT', KEYS[1], milliseconds(s.idle_expiry))
     redis.call('SET', KEYS[2], hash)
@@ -446,12 +477,14 @@ if op == 'touch' then
     return 1
 end
 if op == 'claim' then
-    if s.kind ~= 'recovery_enrollment' or s.enrollment_claimed == '1' then return 0 end
+    if (s.kind ~= 'recovery_enrollment' and s.kind ~= 'recovery_enrollment:earned:v1') or s.enrollment_claimed == '1' then return 0 end
     redis.call('HSET', tokenKey(hash), 'enrollment_claimed', '1')
     return 1
 end
 if op == 'release' then
-    if s.kind == 'recovery_enrollment' then redis.call('HSET', tokenKey(hash), 'enrollment_claimed', '0') end
+    if s.kind == 'recovery_enrollment' or s.kind == 'recovery_enrollment:earned:v1' then
+        redis.call('HSET', tokenKey(hash), 'enrollment_claimed', '0')
+    end
     return 1
 end
 error('SESSION_OPERATION')

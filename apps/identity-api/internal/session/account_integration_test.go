@@ -166,15 +166,22 @@ func TestPersistentAccountCutoffIntegration(t *testing.T) {
 		if _, err := pool.Exec(ctx, "UPDATE users SET is_mfa_enabled=true WHERE id=$1", u.ID); err != nil {
 			t.Fatal(err)
 		}
-		for _, unknownOrUnverified := range []session.Evidence{{}, evidence} {
+		typed := session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", evidence.AuthenticatedAt)
+		partial := typed
+		typed.Earned.Profile, typed.Earned.CompletedAt = session.ProfileNormal, evidence.AuthenticatedAt
+		backup := typed
+		backup.Earned.Backup = session.BackupConsumption{Reference: "fixture-consumption", Generation: 1, ConsumedAt: evidence.AuthenticatedAt}
+		for _, unknownOrUnverified := range []session.Evidence{{}, evidence, partial, typed, backup} {
 			issued := false
 			err := accounts.WithActiveEvidence(ctx, u.ID.String(), u.AuthVersion, session.KindAuthenticated, unknownOrUnverified, func() error { issued = true; return nil })
 			if !errors.Is(err, session.ErrAccountIneligible) || issued {
 				t.Fatalf("MFA policy accepted unknown or UV-only evidence: issued=%t err=%v", issued, err)
 			}
 		}
-		evidence.TOTP = true
-		if err := accounts.WithActiveEvidence(ctx, u.ID.String(), u.AuthVersion, session.KindAuthenticated, evidence, func() error {
+		typed.TOTP = true
+		typed.Earned.TOTPVerifiedAt = evidence.AuthenticatedAt
+		typed.Earned.TOTPStep = evidence.AuthenticatedAt.Unix() / 30
+		if err := accounts.WithActiveEvidence(ctx, u.ID.String(), u.AuthVersion, session.KindAuthenticated, typed, func() error {
 			blocked, stop := context.WithTimeout(ctx, 200*time.Millisecond)
 			defer stop()
 			_, err := pool.Exec(blocked, "UPDATE users SET is_mfa_enabled=false WHERE id=$1", u.ID)

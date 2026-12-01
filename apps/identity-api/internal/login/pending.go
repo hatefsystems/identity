@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -25,6 +26,22 @@ type Pending struct {
 type ContactBinding struct {
 	Channel     string `json:"channel"`
 	Destination string `json:"destination"`
+}
+
+func (p Pending) valid(jkt string) bool {
+	issue := p.Issue
+	if jkt == "" || issue.DPoPJKT != jkt || !issue.AuthVersionSet || issue.AuthVersion < 0 ||
+		issue.Kind != "" || !issue.PreauthDeadline.IsZero() ||
+		!p.ExpiresAt.After(issue.Evidence.AuthenticatedAt) {
+		return false
+	}
+	if p.Contact != nil {
+		// The existing opt-in contact flow is separately superseded by T20.
+		e := issue.Evidence
+		return e.Earned == (session.Earned{}) && e.PrimaryMethod == session.MethodContactCode &&
+			e.UV == session.UVNotApplicable && e.TOTPSet && !e.TOTP && !e.AuthenticatedAt.IsZero()
+	}
+	return issue.Evidence.Admits(session.ProfilePreauth, true, false)
 }
 
 // PendingStore preserves deadlines/attempts and admits one completion at a time.
@@ -74,7 +91,7 @@ func (s *RedisPending) Create(ctx context.Context, handle string, pending Pendin
 		return err
 	}
 	body, err := json.Marshal(pending)
-	if err != nil || len(body) > 4096 {
+	if err != nil || len(body) > 4096 || !pending.valid(pending.Issue.DPoPJKT) {
 		return ErrUnavailable
 	}
 	result, err := s.client.Eval(ctx, createPendingLua, []string{key, pendingCapacityKey}, string(body), pending.Issue.DPoPJKT, pending.ExpiresAt.UnixMilli()).Int()
@@ -92,7 +109,7 @@ local t=redis.call('TIME'); local now=tonumber(t[1])*1000+math.floor(tonumber(t[
 if redis.call('HLEN',KEYS[1])~=6 or redis.call('HGET',KEYS[1],'purpose')~='login_mfa' or redis.call('HGET',KEYS[1],'jkt')~=ARGV[1] then return false end
 local deadline=tonumber(redis.call('HGET',KEYS[1],'deadline')); local attempts=tonumber(redis.call('HGET',KEYS[1],'attempts'))
 if not deadline or not attempts or deadline<=now or attempts>=3 or redis.call('HGET',KEYS[1],'claim')~='' then return false end
-redis.call('HINCRBY',KEYS[1],'attempts',1); redis.call('HSET',KEYS[1],'claim',ARGV[2]); return redis.call('HGET',KEYS[1],'payload')`
+redis.call('HINCRBY',KEYS[1],'attempts',1); redis.call('HSET',KEYS[1],'claim',ARGV[2]); return {redis.call('HGET',KEYS[1],'payload'),redis.call('HGET',KEYS[1],'deadline')}`
 
 // Claim spends one original attempt and exclusively reserves its completion.
 func (s *RedisPending) Claim(ctx context.Context, handle, jkt, claim string) (Pending, error) {
@@ -100,7 +117,7 @@ func (s *RedisPending) Claim(ctx context.Context, handle, jkt, claim string) (Pe
 	if err != nil {
 		return Pending{}, err
 	}
-	body, err := s.client.Eval(ctx, claimPendingLua, []string{key}, jkt, claim).Text()
+	values, err := s.client.Eval(ctx, claimPendingLua, []string{key}, jkt, claim).StringSlice()
 	if err == redis.Nil {
 		return Pending{}, ErrChallengeExpired
 	}
@@ -108,7 +125,8 @@ func (s *RedisPending) Claim(ctx context.Context, handle, jkt, claim string) (Pe
 		return Pending{}, ErrOutcomeUnknown
 	}
 	var p Pending
-	if len(body) > 4096 || json.Unmarshal([]byte(body), &p) != nil || !p.Issue.AuthVersionSet || p.Issue.DPoPJKT != jkt || p.ExpiresAt.IsZero() || p.Issue.Evidence.AuthenticatedAt.IsZero() {
+	if len(values) != 2 || !session.DecodeCanonicalEvidenceJSON(values[0], &p) ||
+		!p.valid(jkt) || values[1] != strconv.FormatInt(p.ExpiresAt.UnixMilli(), 10) {
 		return Pending{}, ErrChallengeExpired
 	}
 	return p, nil

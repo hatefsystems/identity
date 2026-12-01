@@ -62,10 +62,12 @@ type Deps struct {
 	Contacts  Contacts
 	Codes     *contactcode.Service
 	Pending   PendingStore
-	TOTP      stepup.TOTPVerifier
-	Replay    stepup.ReplayGuard
-	Accounts  session.AccountState
-	Limiter   ratelimit.Limiter
+	TOTP      interface {
+		VerifyEnabledEvidence(context.Context, uuid.UUID, string) (time.Time, int64, error)
+	}
+	Replay   stepup.ReplayGuard
+	Accounts session.AccountState
+	Limiter  ratelimit.Limiter
 }
 
 // Service coordinates proof without writing a normal session cookie itself.
@@ -141,7 +143,7 @@ func (s *Service) Password(ctx context.Context, name, secret, jkt, ip string) (R
 		return Result{}, ErrInvalidCredentials
 	}
 	return s.Prepare(ctx, session.IssueParams{UserID: user.ID.String(), AuthVersion: user.AuthVersion, AuthVersionSet: true, DPoPJKT: jkt,
-		Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: s.now().UTC()}})
+		Evidence: session.PrimaryEvidence(session.MethodPassword, session.UVNotApplicable, "password", s.now())})
 }
 
 func opaque() (string, error) {
@@ -232,6 +234,9 @@ func (s *Service) VerifyCode(ctx context.Context, handle, jkt, code string) (Res
 // Prepare rechecks captured authority. It never stamps a previously earned proof
 // with a newer version, nor turns enrollment into authentication evidence.
 func (s *Service) Prepare(ctx context.Context, p session.IssueParams) (Result, error) {
+	if !p.Evidence.Admits(session.ProfilePreauth, true, false) {
+		return Result{}, ErrInvalidCredentials
+	}
 	return s.prepare(ctx, p, nil)
 }
 
@@ -269,15 +274,22 @@ func (s *Service) prepare(ctx context.Context, p session.IssueParams, binding *C
 	if user.Status != "active" || user.DeletedAt.Valid || user.AuthVersion != p.AuthVersion {
 		return Result{}, ErrInvalidCredentials
 	}
-	if !user.IsMfaEnabled || p.Evidence.TOTPSet && p.Evidence.TOTP {
+	if !user.IsMfaEnabled {
+		if binding == nil {
+			p.Evidence.Earned.Profile = session.ProfileNormal
+			p.Evidence.Earned.CompletedAt = s.now().UTC()
+		}
 		return Result{Issue: &p}, nil
 	}
 	handle, err := opaque()
 	if err != nil {
 		return Result{}, err
 	}
-	deadline := s.now().UTC().Add(5 * time.Minute)
+	deadline := s.now().UTC().Add(5 * time.Minute).Truncate(time.Millisecond)
 	err = s.deps.Accounts.WithActive(ctx, p.UserID, p.AuthVersion, func() error {
+		if !s.now().Before(deadline) {
+			return ErrChallengeExpired
+		}
 		return s.deps.Pending.Create(ctx, handle, Pending{Issue: p, ExpiresAt: deadline, Contact: binding})
 	})
 	if err != nil {
@@ -297,7 +309,7 @@ func (s *Service) CompleteMFA(ctx context.Context, handle, jkt, code string) (Re
 		return Result{}, err
 	}
 	id, err := uuid.Parse(pending.Issue.UserID)
-	if err != nil {
+	if err != nil || !pending.valid(jkt) || !s.now().Before(pending.ExpiresAt) {
 		return Result{}, ErrChallengeExpired
 	}
 	if err := s.deps.Accounts.Validate(ctx, pending.Issue.UserID, pending.Issue.AuthVersion); err != nil {
@@ -312,7 +324,14 @@ func (s *Service) CompleteMFA(ctx context.Context, handle, jkt, code string) (Re
 			return Result{}, ErrOutcomeUnknown
 		}
 	}
-	if err := stepup.VerifyLoginTOTP(ctx, s.deps.TOTP, s.deps.Replay, id, code, s.now()); err != nil {
+	var verifiedAt time.Time
+	var step int64
+	verify := func(ctx context.Context, id uuid.UUID, code string) error {
+		var err error
+		verifiedAt, step, err = s.deps.TOTP.VerifyEnabledEvidence(ctx, id, code)
+		return err
+	}
+	if err := stepup.VerifyTOTPWithReplay(ctx, verify, s.deps.Replay, id, code, s.now()); err != nil {
 		if errors.Is(err, stepup.ErrInvalidCredentials) || errors.Is(err, stepup.ErrCodeReplayed) || errors.Is(err, stepup.ErrMethodUnavailable) {
 			if releaseErr := s.deps.Pending.Release(ctx, handle, claim); releaseErr != nil {
 				return Result{}, releaseErr
@@ -326,6 +345,14 @@ func (s *Service) CompleteMFA(ctx context.Context, handle, jkt, code string) (Re
 		return Result{}, err
 	}
 	pending.Issue.Evidence.TOTP, pending.Issue.Evidence.TOTPSet = true, true
+	pending.Issue.PreauthDeadline = pending.ExpiresAt
+	if pending.Contact == nil {
+		facts := &pending.Issue.Evidence.Earned
+		facts.Profile = session.ProfileNormal
+		facts.TOTPVerifiedAt = verifiedAt
+		facts.TOTPStep = step
+		facts.CompletedAt = s.now().UTC()
+	}
 	if err := session.ValidateAuthority(ctx, s.deps.Accounts, pending.Issue.UserID, pending.Issue.AuthVersion, session.KindAuthenticated, pending.Issue.Evidence); err != nil {
 		return Result{}, ErrInvalidCredentials
 	}

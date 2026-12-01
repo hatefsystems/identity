@@ -105,6 +105,12 @@ Known valid evidence of one factor is never upgraded to evidence of another.
 
 ## Authentication and Recovery States
 
+The [T16 evidence contract](data-architecture.md#earned-authentication-evidence-t16)
+distinguishes actual UV, TOTP and consumed backup evidence. At the typed
+admission boundary, a password or actual-UV login assertion can earn primary
+evidence. An incomplete primary with required MFA can earn only preauthentication.
+Restricted repair carries a separate profile and no login factor evidence.
+
 All following state transitions are planned SQL-authoritative behavior. A browser
 proof binds continuity and request intent, not factor ownership. Normal sessions
 carry separate primary method/credential, primary verification time, actual UV,

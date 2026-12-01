@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -468,10 +469,16 @@ func (s *Server) handleWebAuthnLoginVerify() http.HandlerFunc {
 		if login.UserVerified {
 			uv = session.UVVerified
 		}
+		if len(login.CredentialID) == 0 {
+			writeJSON(w, http.StatusUnauthorized, webauthnErrorResponse{Error: "invalid_credentials"})
+			return
+		}
+		reference := sha256.Sum256(login.CredentialID)
+		evidence := session.PrimaryEvidence(session.MethodPasskey, uv, base64.RawURLEncoding.EncodeToString(reference[:]), login.AuthenticatedAt)
 		params := session.IssueParams{
 			AuthVersion:    login.AuthVersion,
 			AuthVersionSet: true,
-			Evidence:       session.Evidence{PrimaryMethod: session.MethodPasskey, UV: uv, TOTPSet: true, AuthenticatedAt: login.AuthenticatedAt},
+			Evidence:       evidence,
 			UserID:         userID.String(),
 			DPoPJKT:        login.DPoPJKT,
 			IP:             clientip.FromRequest(r),
@@ -486,6 +493,8 @@ func (s *Server) handleWebAuthnLoginVerify() http.HandlerFunc {
 			s.finishLogin(w, r, result)
 			return
 		}
+		params.Evidence.Earned.Profile = session.ProfileNormal
+		params.Evidence.Earned.CompletedAt = login.AuthenticatedAt
 		if _, err := s.deps.SessionManager.IssueContext(r.Context(), w, params); err != nil {
 			if errors.Is(err, session.ErrAccountIneligible) {
 				writeJSON(w, http.StatusUnauthorized, webauthnErrorResponse{Error: "invalid_credentials"})

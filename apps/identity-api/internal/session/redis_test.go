@@ -72,7 +72,13 @@ func TestRedisStorePreservesEveryFieldAndExactVersions(t *testing.T) {
 					s := liveSession(f.now, "owner", name)
 					s.Kind, s.AuthVersion, s.AuthVersionSet = kind, version, captured
 					s.IP, s.UserAgent, s.DPoPJKT = "203.0.113.15", "browser \"quoted\"\nagent", "jkt-fingerprint"
-					s.Evidence = Evidence{PrimaryMethod: MethodPasskey, UV: UVVerified, TOTPSet: true, AuthenticatedAt: f.now.Add(-time.Minute)}
+					if kind == KindAuthenticated && captured {
+						s.Evidence = PrimaryEvidence(MethodPasskey, UVVerified, "fixture-credential", f.now.Add(-time.Minute))
+						s.Evidence.Earned.Profile = ProfileNormal
+						s.Evidence.Earned.CompletedAt = f.now.Add(-time.Second)
+					} else if kind == KindRecoveryEnrollment {
+						s.Evidence = Evidence{Earned: Earned{Profile: ProfileRepair, PolicyVersion: EvidencePolicyVersion}}
+					}
 					hash := HashToken(name)
 					if err := f.first.Create(t.Context(), hash, s); err != nil {
 						t.Fatal(err)
@@ -130,6 +136,23 @@ func TestRedisStoreLegacyEvidenceRemainsUnknownAfterTouch(t *testing.T) {
 	}
 	if _, err := f.second.Get(t.Context(), "hash"); !errors.Is(err, ErrStoreUnavailable) {
 		t.Fatalf("partial evidence was admitted: %v", err)
+	}
+}
+
+func TestRedisStoreMissingTypedEvidenceDoesNotDowngrade(t *testing.T) {
+	f := newRedisFixture(t)
+	s := liveSession(f.now, "owner", "typed")
+	s.AuthVersionSet, s.DPoPJKT = true, "browser-key"
+	s.Evidence = PrimaryEvidence(MethodPasskey, UVVerified, "credential", s.CreatedAt)
+	s.Evidence.Earned.Profile, s.Evidence.Earned.CompletedAt = ProfileNormal, s.CreatedAt
+	if err := f.first.Create(t.Context(), "hash", s); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.first.client.HDel(t.Context(), redisTokenKey("hash"), "earned").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.second.GetByID(t.Context(), s.UserID, s.ID); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("typed record was accepted without earned evidence: %v", err)
 	}
 }
 

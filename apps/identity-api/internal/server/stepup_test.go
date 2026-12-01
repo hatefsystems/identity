@@ -105,6 +105,11 @@ type stepUpFakeTOTP struct {
 	calls int
 }
 
+func (f *stepUpFakeTOTP) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
+	at := time.Now().UTC()
+	return at, at.Unix() / 30, f.VerifyEnabledCode(ctx, id, code)
+}
+
 func (f *stepUpFakeTOTP) VerifyEnabledCode(_ context.Context, _ uuid.UUID, code string) error {
 	f.calls++
 	if code != f.valid {
