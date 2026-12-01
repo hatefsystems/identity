@@ -255,6 +255,9 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 			IP:             clientip.FromRequest(r),
 			UserAgent:      r.UserAgent(),
 			Kind:           session.KindRecoveryEnrollment,
+			Evidence: session.Evidence{Earned: session.Earned{
+				Profile: session.ProfileRepair, PolicyVersion: session.EvidencePolicyVersion,
+			}},
 		}); err != nil {
 			// The code has already been physically deleted. Fail closed rather
 			// than attempting to resurrect a credential after session failure.

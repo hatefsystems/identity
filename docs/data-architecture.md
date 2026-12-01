@@ -12,6 +12,49 @@ authority. ClickHouse is a later target, not a deployed analytical ledger.
 
 ---
 
+## Earned Authentication Evidence (T16)
+
+| Profile | Facts and permitted use |
+| --- | --- |
+| Normal | Password slot or digest of the verified passkey credential ID, actual assertion UV, original primary verification time (`auth_time`), independent factor facts and policy completion time. Normal browser access also requires the original JKT, captured account auth version and live session deadlines. |
+| Preauthentication | The eligible primary facts, captured account auth version, policy revision and original JKT. A separate opaque MFA handle carries a fixed deadline and finite attempts. It cannot be issued as either kind of cookie. |
+| Restricted repair | The restricted cookie and existing recovery deadline authorize only replacement-passkey enrollment. The profile carries no primary, TOTP, backup or policy completion evidence. |
+
+For typed records, policy revision 1 treats actual TOTP as a matched counter
+and verification instant tied to the captured account auth version. A consumed
+MFA backup instead carries an independent opaque reference, generation and
+consumption instant, with TOTP explicitly false. Backup admission requires a
+policy decision. Current writers issue no backup evidence. The password slot
+is account-scoped and fenced by the captured auth version. Passkey references
+come from the verified credential, and enrollment UV and factor inventory
+cannot supply a primary. Readers reject unknown profile/policy revisions,
+unknown fields, missing typed evidence and contradictory factor timestamps.
+
+### CP02 Evidence Schema Review
+
+The existing session kind and evidence profile agree at issuance and read.
+Preauthentication cannot cross the cookie boundary. Current MFA is rechecked
+under the existing account lock, and issuance rechecks the original preauth
+deadline inside that lock. Redis session activity updates only idle state.
+Evidence, absolute expiry, account version and JKT remain fixed. Later SQL
+authority must bind these facts to the deciding transaction and independently
+enforce the primary/factor generation, policy, revocation and replay rules.
+
+| Actual stored record or reader | T16 treatment |
+| --- | --- |
+| 13-field Redis session hash | Historical reader retains unknown evidence. Creation time is never projected as authentication time. |
+| 18-field Redis session hash | Historical reader preserves stored method, UV, TOTP and time. It cannot synthesize a typed profile, credential reference or factor step. The existing opt-in contact login uses this shape pending T20. |
+| Tagged 19-field Redis session hash | The kind includes an earned shape marker and requires the exact evidence payload. A missing payload fails closed. Session list, logout, recovery claim and idle renewal share the existing Redis store and indexes. Mixed-version readers require a coordinated rollout. |
+| Redis preauthentication | Password and passkey writers use the typed preauth profile. Old in-flight handles need a fresh sign-in when the stored shape is incomplete. Current contact preauth remains purpose-bound under the existing opt-in flow pending T20. |
+| Browser middleware, portal bootstrap, recovery routes | Read the existing kind, account version, JKT and deadlines. Bootstrap exposes only its existing session projection. |
+| OIDC token issue, refresh and access validation | Require the existing live normal parent session and applicable policy. ID-token `auth_time` reads the original stored primary time. It is omitted where unknown. |
+| Admin admission, step-up, account mutations | Admin eligibility reads current session evidence and role authorization. Step-up and action grants retain their own purpose and freshness rules. Existing grant/SQL records acquire no new factor claims. |
+
+This review records the shape and reader boundaries. [T16A](../.github/tasks/registration-single-contract-tasks.md#t16a)
+owns primary SQL issuance and persistent authority. [T20](../.github/tasks/registration-single-contract-tasks.md#t20)
+owns removing the current opt-in contact-login authority. No PostgreSQL schema,
+existing signed token or persisted account is rewritten by T16.
+
 ## 1. PostgreSQL Relational Schema (DDL)
 
 PostgreSQL serves as the primary system of record for accounts, authentication credentials, and access configurations. In Go, database interaction is implemented strictly using **`sqlc`** for compile-time type safety, working alongside the high-performance **`pgx`** (v5) driver. Object-Relational Mappers (ORMs) are prohibited.

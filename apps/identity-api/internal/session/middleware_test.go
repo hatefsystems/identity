@@ -49,7 +49,12 @@ func TestSessionKindsAreMutuallyExclusive(t *testing.T) {
 	issue := func(kind Kind) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		if _, err := m.Issue(rec, IssueParams{UserID: "user-1", Kind: kind, DPoPJKT: "expected-jkt"}); err != nil {
+		evidence := Evidence{Earned: Earned{Profile: ProfileRepair, PolicyVersion: EvidencePolicyVersion}}
+		if kind == KindAuthenticated {
+			evidence = PrimaryEvidence(MethodPasskey, UVVerified, "credential", now)
+			evidence.Earned.Profile, evidence.Earned.CompletedAt = ProfileNormal, now.UTC()
+		}
+		if _, err := m.Issue(rec, IssueParams{UserID: "user-1", Kind: kind, AuthVersionSet: true, DPoPJKT: "expected-jkt", Evidence: evidence}); err != nil {
 			t.Fatalf("Issue(%q): %v", kind, err)
 		}
 		return rec

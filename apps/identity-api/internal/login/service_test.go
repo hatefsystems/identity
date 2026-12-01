@@ -112,6 +112,11 @@ type loginTOTP struct {
 	verify func() error
 }
 
+func (v *loginTOTP) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
+	at := time.Now().UTC()
+	return at, at.Unix() / 30, v.VerifyEnabledCode(ctx, id, code)
+}
+
 func (v *loginTOTP) VerifyEnabledCode(_ context.Context, _ uuid.UUID, code string) error {
 	v.calls.Add(1)
 	if v.verify != nil {
@@ -183,7 +188,7 @@ func (f *loginFixture) prepare(t *testing.T, method string) Result {
 	if method == session.MethodPasskey {
 		uv = session.UVVerified
 	}
-	result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.Evidence{PrimaryMethod: method, UV: uv, TOTPSet: true, AuthenticatedAt: f.svc.now().UTC()}})
+	result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.PrimaryEvidence(method, uv, "fixture-credential", f.svc.now().UTC())})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,6 +275,15 @@ func TestPrepareRequiresCapturedAuthorityAndPreservesPrimaryMethod(t *testing.T)
 			if e := result.Issue.Evidence; e.PrimaryMethod != method || !e.TOTP || !e.TOTPSet || !e.AuthenticatedAt.Equal(authenticatedAt) || method == session.MethodContactCode && e.AdminEligible() {
 				t.Fatal("MFA rewrote first factor or fabricated administrative evidence")
 			}
+			if method != session.MethodContactCode {
+				e := result.Issue.Evidence
+				if !e.Admits(session.ProfileNormal, true, false) || e.Earned.TOTPVerifiedAt.Before(authenticatedAt) ||
+					e.Earned.TOTPStep != e.Earned.TOTPVerifiedAt.Unix()/30 ||
+					!e.Earned.CompletedAt.Equal(authenticatedAt.Add(30*time.Second)) ||
+					!result.Issue.PreauthDeadline.Equal(first.ExpiresAt) {
+					t.Fatal("typed completion did not preserve primary, actual TOTP, completion and deadline")
+				}
+			}
 			result, err = f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
 			if !errors.Is(err, ErrChallengeExpired) {
 				t.Fatalf("consumed MFA challenge accepted: %v", err)
@@ -280,7 +294,7 @@ func TestPrepareRequiresCapturedAuthorityAndPreservesPrimaryMethod(t *testing.T)
 	for _, change := range []string{"version", "status"} {
 		t.Run(change, func(t *testing.T) {
 			f := newLoginFixture(t)
-			p := session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, AuthenticatedAt: time.Now()}}
+			p := session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.PrimaryEvidence(session.MethodPassword, session.UVNotApplicable, "fixture-credential", time.Now())}
 			if change == "version" {
 				f.users.user.AuthVersion++
 			} else {
@@ -664,7 +678,7 @@ func TestContactCodePendingWithoutOriginalBindingCannotCompleteMFA(t *testing.T)
 	}
 	f.redis.HSet(key, "payload", string(encoded))
 	result, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
-	if !errors.Is(err, ErrInvalidCredentials) || f.factor.calls.Load() != 0 {
+	if !errors.Is(err, ErrChallengeExpired) || f.factor.calls.Load() != 0 {
 		t.Fatalf("missing original binding reached TOTP or session authority: %v", err)
 	}
 	requireNoAuthority(t, result)

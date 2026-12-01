@@ -312,6 +312,9 @@ func run(args []string) error {
 			"primary_method": currentSession.Evidence.PrimaryMethod, "uv": currentSession.Evidence.UV,
 			"totp": currentSession.Evidence.TOTP, "totp_set": currentSession.Evidence.TOTPSet,
 			"authenticated_at": currentSession.Evidence.AuthenticatedAt, "auth_version": strconv.FormatInt(currentSession.AuthVersion, 10),
+			"profile": currentSession.Evidence.Earned.Profile, "policy_version": currentSession.Evidence.Earned.PolicyVersion,
+			"totp_verified_at": currentSession.Evidence.Earned.TOTPVerifiedAt, "completed_at": currentSession.Evidence.Earned.CompletedAt,
+			"backup_consumed": currentSession.Evidence.Earned.Backup != (session.BackupConsumption{}),
 		})
 	}
 	// Exercise native expiry, not a public revocation bypass. This test-only

@@ -208,6 +208,17 @@ download and `node .github/scripts/acceptance-report.mjs restore-inputs "$RUNNER
 in both jobs before starting the harness. The restore verifies run, attempt,
 source and generated digests. [CI setup failure](https://github.com/hatefsystems/identity/actions/runs/46430639139)
 
+## T16 Earned Authentication Evidence
+
+| Criteria | Source-bound verification |
+| --- | --- |
+| T16-F01, T16-U01 | Session evidence-policy matrix, matching TOTP step test, stored-factor assertions in real login integration and original-time assertions in the admin browser suite. |
+| T16-S01 | Typed admission matrix for enrollment, presence-only, factor inventory, contact and backup without an eligible primary. The pre-T20 opt-in contact path remains separately tracked. |
+| T16-I01 | HTTP session and restricted middleware mutual exclusion, no cookie from preauth, and real database account-policy decisions with typed evidence. |
+| T16-X01 | Pending claim and account-version tests, locked deadline check and Redis round-trip, corrupt-record and renewal tests. |
+| T16-B01, T16-D01 | Browser changes are outside this evidence contract. Existing browser regression tests inspect immutable evidence using an isolated fixture. The data, policy, API and client contracts describe the evidence and reader boundaries. |
+| T16-C01 | [CP02 evidence schema review](data-architecture.md#cp02-evidence-schema-review) and GATE01 on the final source. |
+
 ## Standards Evidence
 
 Official retrieval date 2026-11-24. [Policy standards applicability](authentication-and-recovery-policy.md#standards-applicability)

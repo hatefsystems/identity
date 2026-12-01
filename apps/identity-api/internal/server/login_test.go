@@ -124,7 +124,7 @@ func requireLoginNoCookie(t *testing.T, response *httptest.ResponseRecorder) {
 
 func (f *loginHTTPFixture) pending(t *testing.T) login.Result {
 	t.Helper()
-	result, err := f.service.Prepare(t.Context(), session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: time.Now().UTC()}})
+	result, err := f.service.Prepare(t.Context(), session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(session.MethodPassword, session.UVNotApplicable, "fixture-credential", time.Now().UTC())})
 	if err != nil || result.Issue != nil || result.Preauthentication == "" {
 		t.Fatalf("create MFA preauth: %v", err)
 	}

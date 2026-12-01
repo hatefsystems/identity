@@ -120,19 +120,26 @@ func CanonicalizeCode(passcode string) (string, error) {
 // time t within ±windowSteps time steps (e.g. windowSteps = 1 checks t-30s,
 // t, t+30s). Verification uses constant-time string comparison.
 func ValidateCode(secret, passcode string, t time.Time, windowSteps int) bool {
+	_, valid := MatchCode(secret, passcode, t, windowSteps)
+	return valid
+}
+
+// MatchCode reports the counter of the first matching step in the allowed
+// window. It scans the entire window, as ValidateCode does.
+func MatchCode(secret, passcode string, t time.Time, windowSteps int) (int64, bool) {
 	canonicalPasscode, err := CanonicalizeCode(passcode)
 	if err != nil {
-		return false
+		return 0, false
 	}
 
 	secretBytes, err := parseSecret(secret)
 	if err != nil {
-		return false
+		return 0, false
 	}
 
 	unixSeconds := t.Unix()
 	if unixSeconds < 0 {
-		return false
+		return 0, false
 	}
 	currentCounter := uint64(unixSeconds / periodSeconds) //nolint:gosec // G115: non-negative value checked above.
 
@@ -140,6 +147,7 @@ func ValidateCode(secret, passcode string, t time.Time, windowSteps int) bool {
 		windowSteps = 0
 	}
 
+	var step int64
 	valid := false
 	for i := -windowSteps; i <= windowSteps; i++ {
 		var counter uint64
@@ -158,12 +166,13 @@ func ValidateCode(secret, passcode string, t time.Time, windowSteps int) bool {
 			continue
 		}
 
-		if subtle.ConstantTimeCompare([]byte(expected), []byte(canonicalPasscode)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(canonicalPasscode)) == 1 && !valid {
+			step = int64(counter) //nolint:gosec // G115: counter is derived from int64 Unix seconds divided by the period and a bounded window.
 			valid = true
 		}
 	}
 
-	return valid
+	return step, valid
 }
 
 // parseSecret normalises and Base32-decodes a secret string (supporting both

@@ -477,6 +477,7 @@ type LoginResult struct {
 	DPoPJKT         string
 	UserVerified    bool
 	AuthenticatedAt time.Time
+	CredentialID    []byte
 }
 
 // FinishLoginVersioned returns the account version validated by the ceremony.
@@ -683,7 +684,7 @@ func (s *Service) completeLogin(
 	if err := s.commitSignCountWithEmail(ctx, cred, &user, emailBinding); err != nil {
 		return LoginResult{}, err
 	}
-	return LoginResult{ID: user.ID, AuthVersion: user.AuthVersion, UserVerified: cred.Flags.UserVerified, AuthenticatedAt: s.now().UTC()}, nil
+	return LoginResult{ID: user.ID, AuthVersion: user.AuthVersion, UserVerified: cred.Flags.UserVerified, AuthenticatedAt: s.now().UTC(), CredentialID: cred.ID}, nil
 }
 
 // commitSignCount re-reads the credential with SELECT ... FOR UPDATE and

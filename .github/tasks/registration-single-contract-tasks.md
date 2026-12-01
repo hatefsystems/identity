@@ -953,7 +953,7 @@ PostgreSQL-dependent skips are recorded in
 
 | Section                         | Requirement                                                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16 - Specify Truthful Earned Authentication Evidence. Status: Planned.                                                                                                   |
+| ID/title                        | T16 - Specify Truthful Earned Authentication Evidence. Evidence contract implemented. GATE01 verification pending.                                                       |
 | Objective                       | Separate primary, actual UV, actual TOTP, consumed backup and original authentication time.                                                                               |
 | Scope                           | Extend existing evidence/session contracts with primary credential/method/time, independent completion, versions/JKT/deadlines and distinct normal/preauth/repair states. |
 | Explicit out of scope           | Inventory-as-authentication, reused TOTP booleans for backup, new session service or SQL implementation T16A.                                                             |
@@ -968,6 +968,12 @@ PostgreSQL-dependent skips are recorded in
 | Browser/accessibility tests     | T16-B01: N/A for evidence contract; T38A/T38B separately test normal versus restricted bootstrap.                                                                         |
 | Documentation updates           | T16-D01: update policy/data/API/client evidence definitions and compatibility inventory for actual stored records.                                                        |
 | Completion criteria             | T16-C01: GATE01 and CP02 evidence schema review; contract alone does not complete SQL authority T16A.                                                                     |
+
+The [CP02 evidence schema review](../../docs/data-architecture.md#cp02-evidence-schema-review)
+records the current storage shapes, reader inventory and typed profile boundaries.
+[T16 verification](../../docs/security-testing-and-readiness.md#t16-earned-authentication-evidence)
+maps the regression checks. T16A owns SQL authority and T20 owns retirement
+of the existing opt-in contact-login path.
 
 ### T16A
 

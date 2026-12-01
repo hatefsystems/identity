@@ -50,7 +50,7 @@ func TestPendingFixedExpiryAttemptsPurposeAndClaimOwnership(t *testing.T) {
 	f := newLoginFixture(t)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	f.redis.SetTime(now)
-	p := Pending{Issue: session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, AuthenticatedAt: now}}, ExpiresAt: now.Add(5 * time.Minute)}
+	p := Pending{Issue: session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.PrimaryEvidence(session.MethodPassword, session.UVNotApplicable, "fixture-credential", now)}, ExpiresAt: now.Add(5 * time.Minute)}
 	handle := testCapability('h')
 	if err := f.pending.Create(t.Context(), handle, p); err != nil {
 		t.Fatal(err)

@@ -131,6 +131,13 @@ Public clients are incapable of maintaining secrets securely. Therefore:
 
 ### 1.3 First-Party Portal Sessions (Task 7.3)
 
+Keep MFA pending state separate from an authenticated portal session. Retain
+the server's original challenge deadline and use the same browser proof key
+for completion. A successful full login can bootstrap the portal. A recovery
+enrollment cookie is restricted to its dedicated flow. Locale, calendar and
+time-zone changes are display preferences and leave primary, TOTP and policy
+completion time intact. See the [T16 evidence contract](data-architecture.md#earned-authentication-evidence-t16).
+
 Use the application-local adapters in `apps/web/app/_lib/portal` for the portal,
 not the OAuth token sample above. The browser sees one canonical HTTPS origin:
 pages/static resources route to Next.js and `/api` routes directly to Go.

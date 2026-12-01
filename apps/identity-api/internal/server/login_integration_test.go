@@ -449,7 +449,7 @@ func (f *realLoginFixture) preauth(t *testing.T, a realLoginAccount, method stri
 	}
 	// Prepare consumes previously earned first-factor evidence; it does not verify
 	// an assertion. Real WebAuthn ceremony/browser proof has its own suites.
-	result, err := f.service.Prepare(f.ctx, session.IssueParams{UserID: a.user.ID.String(), AuthVersion: a.user.AuthVersion, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.Evidence{PrimaryMethod: method, UV: uv, TOTPSet: true, AuthenticatedAt: time.Now().UTC()}})
+	result, err := f.service.Prepare(f.ctx, session.IssueParams{UserID: a.user.ID.String(), AuthVersion: a.user.AuthVersion, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(method, uv, "fixture-credential", time.Now().UTC())})
 	if err != nil || result.Issue != nil || result.Preauthentication == "" {
 		t.Fatalf("real preauthentication: %v", err)
 	}
@@ -622,6 +622,12 @@ func TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration(t *testing
 			if !current.Evidence.TOTP || current.Evidence.PrimaryMethod != method || method == session.MethodContactCode && current.Evidence.AdminEligible() {
 				t.Fatal("MFA changed primary authentication evidence")
 			}
+			if method != session.MethodContactCode &&
+				(!current.Evidence.Admits(session.ProfileNormal, true, false) ||
+					current.Evidence.Earned.TOTPVerifiedAt.Before(current.Evidence.AuthenticatedAt) ||
+					current.Evidence.Earned.TOTPVerifiedAt.After(current.Evidence.Earned.CompletedAt)) {
+				t.Fatal("stored normal profile lost the primary, matched TOTP or policy completion time")
+			}
 			_, keyStore := newTestStepUpService(t, db.New(f.pool), nil, f.factor)
 			grants, err := stepup.New(stepup.Config{Issuer: testStepUpIssuer, AccountState: f.accounts}, keyStore, db.New(f.pool), nil, f.factor, f.replay)
 			if err != nil {
@@ -749,20 +755,21 @@ func TestLoginRealServicesPendingExpiryAttemptsAndOneWinnerIntegration(t *testin
 }
 
 type loginTOTPBarrier struct {
-	factor           stepup.TOTPVerifier
+	factor           *mfa.Service
 	entered, release chan struct{}
 }
 
-func (b *loginTOTPBarrier) VerifyEnabledCode(ctx context.Context, id uuid.UUID, code string) error {
-	if err := b.factor.VerifyEnabledCode(ctx, id, code); err != nil {
-		return err
+func (b *loginTOTPBarrier) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
+	at, step, err := b.factor.VerifyEnabledEvidence(ctx, id, code)
+	if err != nil {
+		return time.Time{}, 0, err
 	}
 	close(b.entered)
 	select {
 	case <-b.release:
-		return nil
+		return at, step, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return time.Time{}, 0, ctx.Err()
 	}
 }
 
@@ -888,7 +895,6 @@ func TestLoginRealServicesUnknownDeliveryAndCommitNeverIssueCookieIntegration(t 
 
 // Compile-time contracts keep the fixtures on the production service surfaces.
 var _ contactcode.Store = (*loginCodeCaptureStore)(nil)
-var _ stepup.TOTPVerifier = (*loginTOTPBarrier)(nil)
 
 type loginDBIssuanceBarrier struct {
 	session.EvidenceAccountState

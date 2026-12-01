@@ -199,6 +199,12 @@ func (s *Service) verifyTOTP(ctx context.Context, p VerifyParams) error {
 // VerifyLoginTOTP shares the exact replay identity with authenticated step-up.
 // The guard is claimed before validation, never in a login-specific namespace.
 func VerifyLoginTOTP(ctx context.Context, verifier TOTPVerifier, guard ReplayGuard, userID uuid.UUID, code string, now time.Time) error {
+	return VerifyTOTPWithReplay(ctx, verifier.VerifyEnabledCode, guard, userID, code, now)
+}
+
+// VerifyTOTPWithReplay also supports callers that retain the matched TOTP facts
+// returned by their verifier.
+func VerifyTOTPWithReplay(ctx context.Context, verify func(context.Context, uuid.UUID, string) error, guard ReplayGuard, userID uuid.UUID, code string, now time.Time) error {
 	canonicalCode, err := totp.CanonicalizeCode(code)
 	if err != nil {
 		return ErrInvalidCredentials
@@ -212,7 +218,7 @@ func VerifyLoginTOTP(ctx context.Context, verifier TOTPVerifier, guard ReplayGua
 		return ErrCodeReplayed
 	}
 
-	switch err := verifier.VerifyEnabledCode(ctx, userID, canonicalCode); {
+	switch err := verify(ctx, userID, canonicalCode); {
 	case err == nil:
 		return nil
 	case errors.Is(err, mfa.ErrInvalidCode):

@@ -13,6 +13,13 @@ planned shapes are not client-compatible promises or already mounted interfaces.
 
 ## 1. External APIs (REST & OIDC)
 
+The [T16 evidence contract](data-architecture.md#earned-authentication-evidence-t16)
+is server-owned. Password and passkey MFA challenges carry a bound handle and
+original deadline. Only a full normal cookie can bootstrap the self-service
+profile with the matching browser proof. The recovery cookie is scoped to the
+existing replacement-passkey routes. ID-token `auth_time` derives from original
+primary verification, including after MFA completion or session renewal.
+
 These endpoints use the canonical ingress (host Nginx for MVP; Traefik is a later target) and are consumed by the Next.js frontend and authorized OIDC clients.
 
 ### 1.1 Standard OIDC/OAuth2 Endpoints

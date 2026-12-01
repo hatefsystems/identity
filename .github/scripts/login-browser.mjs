@@ -156,9 +156,23 @@ export async function validateIntegratedLogin(browser, harness, { artifactDirect
         assert.equal(state.totp, journey.mfa);
         assert.equal(state.totp_set, true);
         assert(Number.isFinite(Date.parse(state.authenticated_at)), 'Session has no earned authentication time');
+        if (journey.method !== 'email') {
+          assert.equal(state.profile, 'normal');
+          assert.equal(state.policy_version, 1);
+          assert.equal(state.backup_consumed, false);
+          assert(Date.parse(state.completed_at) >= Date.parse(state.authenticated_at));
+          if (journey.mfa) {
+            assert(Date.parse(state.totp_verified_at) >= Date.parse(state.authenticated_at));
+            assert(Date.parse(state.completed_at) >= Date.parse(state.totp_verified_at));
+          } else {
+            assert.equal(state.totp_verified_at, '0001-01-01T00:00:00Z');
+          }
+        }
         const refreshed = await api(page, '/api/v1/users/me');
         const again = harness.fixture('login-session-state', { user_id: fixture.user_id, session_id: refreshed.body.session.id });
         assert.equal(again.authenticated_at, state.authenticated_at, 'Session use advanced authentication time');
+        assert.equal(again.totp_verified_at, state.totp_verified_at, 'Session use advanced TOTP verification time');
+        assert.equal(again.completed_at, state.completed_at, 'Session use advanced policy completion time');
         const allowed = journey.role === 'support' && journey.method !== 'email';
         assert.equal((await api(page, '/api/v1/admin/capabilities')).status, allowed ? 200 : 403,
           'Contact-code plus TOTP must never earn administrative eligibility');

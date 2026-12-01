@@ -66,11 +66,15 @@ type Evidence struct {
 	TOTP            bool
 	TOTPSet         bool
 	AuthenticatedAt time.Time
+	Earned          Earned
 }
 
 // AdminEligible is authentication eligibility, never permission authorization.
 func (e Evidence) AdminEligible() bool {
 	if !e.valid() || e.AuthenticatedAt.IsZero() {
+		return false
+	}
+	if e.Earned != (Earned{}) && !e.Admits(ProfileNormal, false, false) {
 		return false
 	}
 	return (e.PrimaryMethod == MethodPasskey && e.UV == UVVerified) ||
@@ -180,7 +184,9 @@ func validSession(s Session) bool {
 		(s.EnrollmentClaimed && s.Kind != KindRecoveryEnrollment) {
 		return false
 	}
-	if !s.Evidence.valid() || (!s.Evidence.AuthenticatedAt.IsZero() && s.Evidence.AuthenticatedAt.After(s.CreatedAt)) {
+	if !s.Evidence.fitsSession(s.Kind) || s.Evidence.Earned.Profile == ProfileNormal && (!s.AuthVersionSet || s.DPoPJKT == "") ||
+		s.Evidence.AuthenticatedAt.After(s.CreatedAt) ||
+		s.Evidence.Earned.CompletedAt.After(s.CreatedAt) {
 		return false
 	}
 	for _, at := range []time.Time{s.CreatedAt, s.LastSeenAt, s.AbsoluteExpiry, s.IdleExpiry} {
@@ -193,6 +199,9 @@ func validSession(s Session) bool {
 }
 
 func (e Evidence) valid() bool {
+	if e.Earned != (Earned{}) {
+		return e.validEarned()
+	}
 	if e.TOTP && !e.TOTPSet {
 		return false
 	}

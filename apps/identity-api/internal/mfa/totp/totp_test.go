@@ -7,6 +7,23 @@ import (
 	"time"
 )
 
+func TestMatchCodeReportsTheAcceptedWindowStep(t *testing.T) {
+	secret, err := GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	previous := now.Add(-30 * time.Second)
+	code, err := GenerateCode(secret, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, ok := MatchCode(secret, code, now, 1)
+	if !ok || step != previous.Unix()/30 {
+		t.Fatalf("matched step = %d, valid = %t", step, ok)
+	}
+}
+
 func TestGenerateSecret(t *testing.T) {
 	s1, err := GenerateSecret()
 	if err != nil {
