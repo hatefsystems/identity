@@ -953,7 +953,7 @@ PostgreSQL-dependent skips are recorded in
 
 | Section                         | Requirement                                                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16 - Specify Truthful Earned Authentication Evidence. Evidence contract implemented. GATE01 verification pending.                                                        |
+| ID/title                        | T16 - Specify Truthful Earned Authentication Evidence. T16-C01 verified for the evidence contract only.                                                                   |
 | Objective                       | Separate primary, actual UV, actual TOTP, consumed backup and original authentication time.                                                                               |
 | Scope                           | Extend existing evidence/session contracts with primary credential/method/time, independent completion, versions/JKT/deadlines and distinct normal/preauth/repair states. |
 | Explicit out of scope           | Inventory-as-authentication, reused TOTP booleans for backup, new session service or SQL implementation T16A.                                                             |
@@ -971,15 +971,17 @@ PostgreSQL-dependent skips are recorded in
 
 The [CP02 evidence schema review](../../docs/data-architecture.md#cp02-evidence-schema-review)
 records the current storage shapes, reader inventory and typed profile boundaries.
-[T16 verification](../../docs/security-testing-and-readiness.md#t16-earned-authentication-evidence)
-maps the regression checks. T16A owns SQL authority and T20 owns retirement
-of the existing opt-in contact-login path.
+The [GATE01 record](../../docs/security-testing-and-readiness.md#t16-earned-authentication-evidence)
+consolidates criterion-level results and retained reports from the [exact T16 dispatch](https://github.com/hatefsystems/identity/actions/runs/46590468213)
+on `9905bacf00adb893e810388084167b7022863290`, including the separate failed PR
+run and passing same-tree merge. This closes the evidence contract only. T16A owns
+SQL authority and T20 owns retirement of the existing opt-in contact-login path.
 
 ### T16A
 
 | Section                         | Requirement                                                                                                                                                    |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: Planned.                                                                                                  |
+| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: Blocked on explicit T16A CP02 approval; no authority changes.                                             |
 | Objective                       | Make primary PostgreSQL the deciding authority for evidence, normal/preauth/session issuance, expiry and revocation.                                           |
 | Scope                           | Existing session/login services, durable evidence/session IDs/versions/deadlines, primary-only reads, full-policy issuance and fresh-login barrier-reset hook. |
 | Explicit out of scope           | Redis authority, replica-earned evidence, SQL+Redis atomicity, token prerequisite T42A or automatic reauthentication after unknown commit.                     |
@@ -994,6 +996,15 @@ of the existing opt-in contact-login path.
 | Browser/accessibility tests     | T16A-B01: GATE03 bootstrap rejects restricted/preauth/stale cookie and same-key wrong-subject responses; no preference-triggered session renewal.              |
 | Documentation updates           | T16A-D01: document primary SQL tables/roles/lock order, non-authoritative cache and source-bound failover assumptions.                                         |
 | Completion criteria             | T16A-C01: GATE01/GATE02/GATE03, CP02 approval and forged-cache/one-winner evidence; failover safety still requires T42D.                                       |
+
+The [T16A CP02 review draft](../../docs/t16a-cp02-session-authority-review.md)
+traces current ownership and proposes the deciding transactions, grants, bindings,
+replay, deadlines, rollout and rollback. No explicit approval of this design was
+found. The implementation base `d763c23f2839299e39f3d0f19818fefd097f7cbd`
+contains [T40B-C01](#t40b) for in-repository readers only, with no writer activation.
+T16A-D01 has a review draft, not final runtime contracts. T16A-F01, S01, U01, I01,
+X01 and B01 are unverified; T16A-C01 remains open. T16's evidence or T40B's reader
+evidence is not T16A implementation evidence.
 
 ### T17
 

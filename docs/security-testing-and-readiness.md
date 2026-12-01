@@ -215,30 +215,57 @@ source and generated digests. [CI setup failure](https://github.com/hatefsystems
 
 ## T16 Earned Authentication Evidence
 
-| Criteria         | Source-bound verification                                                                                                                                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T16-F01, T16-U01 | Session evidence-policy matrix, matching TOTP step test, stored-factor assertions in real login integration and original-time assertions in the admin browser suite.                                                                |
-| T16-S01          | Typed admission matrix for enrollment, presence-only, factor inventory, contact and backup without an eligible primary. The pre-T20 opt-in contact path remains separately tracked.                                                 |
-| T16-I01          | HTTP session and restricted middleware mutual exclusion, no cookie from preauth, and real database account-policy decisions with typed evidence.                                                                                    |
-| T16-X01          | Pending claim and account-version tests, locked deadline check and Redis round-trip, corrupt-record and renewal tests.                                                                                                              |
-| T16-B01, T16-D01 | Browser changes are outside this evidence contract. Existing browser regression tests inspect immutable evidence using an isolated fixture. The data, policy, API and client contracts describe the evidence and reader boundaries. |
-| T16-C01          | [CP02 evidence schema review](data-architecture.md#cp02-evidence-schema-review) and GATE01 on the final source.                                                                                                                     |
+**T16-C01, 2026-12-01.** Verification is for the evidence contract, not the
+authority of its Redis store. The [topic dispatch](https://github.com/hatefsystems/identity/actions/runs/46590468213)
+passed all 31 applicable jobs on `9905bacf00adb893e810388084167b7022863290`,
+attempt 1; publishing was skipped by design. The [PR run](https://github.com/hatefsystems/identity/actions/runs/46594826955)
+on that head SHA failed frontend browser CSP and admin browser independent legal
+requests; a non-gating dependency advisory was also reported. Compose did not run
+in that attempt. The
+[merge run](https://github.com/hatefsystems/identity/actions/runs/46594855423)
+passed on `ba16ded1527f7733ab5564ce6b1b739cd5bd96f8`; `git show --format='%H %T'`
+confirmed both commits have tree `7b90bb052394f9b777c16a17861dc6286a1f6499`.
+The failed PR attempt is not counted as a pass.
+
+| Criteria | Observed on the dispatched source |
+| --- | --- |
+| T16-F01 | The real login suite's `TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration` checked persisted primary and matched TOTP with separately recorded original/verification/completion times; the admin browser fixture observed stable authentication time in all 12 login journeys per locale. |
+| T16-S01 | `TestEarnedEvidenceAdmission` denied enrollment, presence-only, factor inventory, contact, and backup without an eligible primary at typed admission. The untyped opt-in contact lane is separately tracked by T20, not claimed retired. |
+| T16-U01 | The evidence-policy matrix observed passkey UV with and without required MFA, actual TOTP versus admitted backup with TOTP false, and denial of contradictory evidence; `TestEarnedSerializationRejectsUnknownFieldsAndPolicyVersions` checked unknown fields/revisions. The Go TOTP package passed with the accepted-step assertion. |
+| T16-I01 | The owned portal suite includes real login policy/MFA, version cutoff, typed normal/restricted middleware exclusion and the actual recovery routes. Pending password and passkey factors emit no cookie; browser `noSession` checks denial at `/api/v1/users/me`. The [T16 reader inventory](data-architecture.md#cp02-evidence-schema-review) identifies stored records and consumers. |
+| T16-X01 | Owned suites observed pending one-winner, role/status changes, and unknown outcome without cookie; `TestIssueRejectsWrongProfileAndExpiredPreauthUnderLock` uses a deterministic lock-wait clock. Redis round-trip, legacy/unknown shape, malformed state and renewal tests passed without inferring or restamping evidence. These are tests of the existing hybrid boundary, not SQL-issued authority. |
+| T16-B01 | N/A for evidence-contract UI work. The reused admin regression ran both locales and inspected immutable evidence through a disposable fixture; distinct future bootstrap acceptance is not inferred. |
+| T16-D01 | Reviewed the [policy](authentication-and-recovery-policy.md#authentication-and-recovery-states), [data](data-architecture.md#earned-authentication-evidence-t16), [API](api-design.md#12-authentication-flow-frontend-api) and [client](client-integration.md#13-first-party-portal-sessions-task-73) contract and actual-reader references. The T16 commit passed `git diff --check 9905bac^ 9905bac`; live references were checked in this documentation consolidation. |
+| T16-C01 | The [evidence schema review](data-architecture.md#cp02-evidence-schema-review) and the criterion-level GATE01 evidence above close T16's contract only. They are not approval of [T16A CP02](t16a-cp02-session-authority-review.md). |
+
+The hosted toolchain was Linux amd64, Node 24.22.3, workspace npm 11.21.0, Go
+1.26.11, golangci-lint 2.12.2 and GCC 13.3.0 with CGO enabled for owned-service race.
+
+| Hosted gate | Executed commands and retained result |
+| --- | --- |
+| [Backend quality](https://github.com/hatefsystems/identity/actions/runs/46590468213/job/142446784865) | `npm exec -- nx run identity-api:test --skipNxCache` and `identity-api:test-race` with the same flags ran fresh Go tests (`-count=1`) in 69 test-bearing packages each (3 others had no tests). SQL/protobuf checks, generation, default and integration-tagged `identity-api:vet` and `identity-api:lint` with `--skipNxCache`, builds and image smoke checks passed. Tagged vet used `GOFLAGS=-tags=integration`; tagged lint used `--args='--build-tags=integration'`. |
+| [Integration inventory](https://github.com/hatefsystems/identity/actions/runs/46590468213/job/142457223663) | `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/portal-harness.mjs" --integration-target=<suite>` ran eight allowlisted suites with 13,522 test/subtest results, no failures or skips, and verified teardown. Portal (21 packages, 4,665 results) included the named login/session tests; retention (3 packages, 355 results) also passed. |
+| [Owned-service race inventory](https://github.com/hatefsystems/identity/actions/runs/46590468213/job/142454832214) | `node .github/scripts/portal-harness.mjs --integration-race-package=<package>` ran 13 packages, 1,519 results, no failures or skips, and verified teardown. |
+| [Frontend](https://github.com/hatefsystems/identity/actions/runs/46590468213/job/142446784904) | `npm exec -- nx exec -p schemas -- node --test "$GITHUB_WORKSPACE"/.github/scripts/*.test.mjs` passed 527 checks, zero failures or skips. Web and UI unit suites passed 1,331 and 27 tests, respectively; lint, type checks, builds and browser CSP passed. |
+| [Admin browser](https://github.com/hatefsystems/identity/actions/runs/46590468213/job/142446784924) | `npm exec -- nx run web:test-admin-browser --skipNxCache`: `en` and `fa-IR` each passed 29 checks and 70 layouts, cited the clean dispatched SHA with unchanged worktree at finish, and confirmed teardown. No native/manual acceptance inferred. |
+| Other hosted jobs | Portal/geography browser and Compose passed. [Exact-image registration](https://github.com/hatefsystems/identity/actions/runs/46590468213/job/142450027287) passed 36 checks, zero failures or skips, and verified teardown. |
+
+The acceptance manifest and both owned-service aggregates agree on source
+SHA-256 `d59a6033cd47ef57efb9285716f0391efb87d5f104255b513d524c26cbd1e9f9`.
+The verified generated digests are SQLC (32 files) `73747244ef7ea17bfa5c4811901188ed894251c60584089937678298c13b56bd`,
+Go protobuf (4 files) `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`,
+and TypeScript protobuf (3 files) `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`.
+Registration used API image `sha256:c640d9b92682effbd74699421d838a0752206df4856733a071501a4b7bbec045`.
 
 ## T40B Security-event Reader Foundation
 
 T13 [technical reader evidence](optional-email-readers.md#verification) and its
 [merge run](https://github.com/hatefsystems/identity/actions/runs/46251102958)
 support optional email and the existing reader boundary. The pre-launch
-accessibility and T41C release gates are still open. T16's evidence contract and
-CP02 shape review are implemented. The [topic dispatch](https://github.com/hatefsystems/identity/actions/runs/46590468213)
-passed on `9905bacf00adb893e810388084167b7022863290`; the separate
-[pull-request run](https://github.com/hatefsystems/identity/actions/runs/46594826955)
-on that SHA failed frontend/admin acceptance, and the
-[merge run](https://github.com/hatefsystems/identity/actions/runs/46594855423)
-passed on `ba16ded1527f7733ab5564ce6b1b739cd5bd96f8` (same Git tree).
-T16-C01 remains open in its own record: the criterion-level observed GATE01
-results and source-bound local documentation/teardown evidence have not been
-consolidated there. T40B does not rely on new T16A authority or close T16.
+accessibility and T41C release gates are still open. At T40B delivery T16's
+evidence contract and CP02 shape review were present, but its GATE01 inventory
+was not yet consolidated. See the separate [T16 record](#t16-earned-authentication-evidence).
+T40B does not rely on new T16A authority and activates no new writers.
 
 Focused local verification used Go 1.26.10 (Linux amd64, CGO enabled for race),
 Node 24.18.0 and npm 11.21.0. The four Go packages `audit`, `audit/signer`,
