@@ -118,7 +118,9 @@ The integration matrix is `test-security-db`, `test-admin-integration`,
 `test-retention-integration`, `test-legal-workflow-integration`,
 `test-grpc-integration`, `test-lifecycle-integration`,
 `test-geography-integration`, and `test-portal-integration`, with
-`max-parallel: 1` and `fail-fast: false`. The race matrix is
+`max-parallel: 8` and `fail-fast: false`. Each cell has its own runner. A local
+harness on one Docker daemon still runs one cell at a time. The race matrix
+uses the same cap and is
 `./internal/recovery`, `./internal/mfa`, `./internal/oidc/clientauth`,
 `./internal/adminaction`, `./internal/smsotp`, `./internal/registration`,
 `./internal/audit/signer`, `./internal/geography`, `./internal/contactcode`,
