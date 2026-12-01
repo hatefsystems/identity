@@ -33,6 +33,8 @@ const MaxEnvelopeBytes = 1024 * 1024
 
 // Envelope admission errors are fixed reason codes, safe for quarantine evidence.
 var (
+	errEnvelopeSize      = errors.New("envelope_too_large")
+	errEnvelopeJSON      = errors.New("invalid_json")
 	ErrEnvelopeSchema    = errors.New("unsupported_schema")
 	ErrEnvelopeEventID   = errors.New("invalid_event_id")
 	ErrEnvelopeActor     = errors.New("invalid_actor_id")
@@ -41,6 +43,37 @@ var (
 	ErrEnvelopeTime      = errors.New("invalid_timestamp")
 	ErrEnvelopeIndex     = errors.New("invalid_blind_index")
 )
+
+// DecodeEnvelope is the audit intake boundary. Established audit types retain
+// their v2 extension handling; reserved security-change types have exact keys.
+func DecodeEnvelope(raw []byte) (Envelope, error) {
+	if len(raw) > MaxEnvelopeBytes {
+		return Envelope{}, errEnvelopeSize
+	}
+	var env Envelope
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &env) != nil {
+		return Envelope{}, errEnvelopeJSON
+	}
+	if err := env.Validate(); err != nil {
+		return Envelope{}, err
+	}
+	if strings.HasPrefix(env.EventType, securityChangePrefix) {
+		fields := uniqueAuditObject(raw)
+		keys := [...]string{"event_id", "schema_version", "occurred_at", "event_type", "action_status", "actor_id", "actor_spiffe_id", "subject_id", "client_ip", "user_agent", "payload"}
+		if len(fields) != len(keys) {
+			return Envelope{}, errSecurityChange
+		}
+		for _, key := range keys {
+			if fields[key] == nil {
+				return Envelope{}, errSecurityChange
+			}
+		}
+		if !canonicalEnvelopeUUID(auditString(fields["event_id"])) {
+			return Envelope{}, errSecurityChange
+		}
+	}
+	return env, nil
+}
 
 // Envelope is the JSON message published to the audit subject.
 //
@@ -140,6 +173,9 @@ func (e Envelope) Validate() error {
 	if e.EventType == "" {
 		return ErrEnvelopeText
 	}
+	if strings.HasPrefix(e.EventType, securityChangePrefix) && !e.validSecurityChange() {
+		return errSecurityChange
+	}
 	if security := e.Security; security != nil {
 		if !canonicalEnvelopeUUID(security.AccountRef) {
 			return ErrEnvelopeReference
@@ -196,6 +232,9 @@ func NewEnvelope(e Event, eventID uuid.UUID, occurredAt time.Time) (Envelope, er
 	if len(e.Payload) > 0 {
 		encoded, err := json.Marshal(e.Payload)
 		if err != nil {
+			if strings.HasPrefix(e.EventType, securityChangePrefix) {
+				return Envelope{}, errSecurityChange
+			}
 			return Envelope{}, fmt.Errorf("audit: marshal payload for %q: %w", e.EventType, err)
 		}
 		payload = string(encoded)
@@ -229,6 +268,9 @@ func NewEnvelope(e Event, eventID uuid.UUID, occurredAt time.Time) (Envelope, er
 			index := *e.Security.IdentityBlindIndex
 			env.Security.IdentityBlindIndex = &index
 		}
+	}
+	if strings.HasPrefix(env.EventType, securityChangePrefix) && (e.Security != nil || env.Validate() != nil) {
+		return Envelope{}, errSecurityChange
 	}
 	return env, nil
 }

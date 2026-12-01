@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -676,25 +675,19 @@ type pendingRecord struct {
 func (s *Signer) decode(msgs []jetstream.Msg) []messageOutcome {
 	outcomes := make([]messageOutcome, 0, len(msgs))
 	for _, msg := range msgs {
-		var env audit.Envelope
+		env, err := audit.DecodeEnvelope(msg.Data())
 		reason := ""
 		switch {
-		case len(msg.Data()) > audit.MaxEnvelopeBytes:
-			reason = "envelope_too_large"
-		case !utf8.Valid(msg.Data()) || json.Unmarshal(msg.Data(), &env) != nil:
-			reason = "invalid_json"
-		default:
-			if err := env.Validate(); err != nil {
-				reason = err.Error()
-			} else if audit.IsLedgerEventType(env.EventType) && env.OccurredAt.Add(s.cfg.LedgerRetention).UTC().Year() > 9999 {
-				reason = "invalid_retention_timestamp"
-			} else if audit.IsLedgerEventType(env.EventType) && env.ClientIP != "" {
-				// The subnet is a derived VARCHAR(50), not an envelope field. Even
-				// the rate limiter's invalid-source bucket must be representable.
-				subnet := ratelimit.Subnet(env.ClientIP)
-				if !utf8.ValidString(subnet) || utf8.RuneCountInString(subnet) > 50 {
-					reason = "invalid_subnet"
-				}
+		case err != nil:
+			reason = err.Error()
+		case audit.IsLedgerEventType(env.EventType) && env.OccurredAt.Add(s.cfg.LedgerRetention).UTC().Year() > 9999:
+			reason = "invalid_retention_timestamp"
+		case audit.IsLedgerEventType(env.EventType) && env.ClientIP != "":
+			// The subnet is a derived VARCHAR(50), not an envelope field. Even
+			// the rate limiter's invalid-source bucket must be representable.
+			subnet := ratelimit.Subnet(env.ClientIP)
+			if !utf8.ValidString(subnet) || utf8.RuneCountInString(subnet) > 50 {
+				reason = "invalid_subnet"
 			}
 		}
 		if reason != "" {

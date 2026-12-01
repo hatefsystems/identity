@@ -119,28 +119,60 @@ func TestConsumerContractMixedVersionsAndLegacyNameErasure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			events := []*identityv1.UserLifecycleEvent{contractEvent(t, user, 1, lifecycle.SubjectCreated), named,
-				contractEvent(t, user, 3, lifecycle.SubjectSuspended), contractEvent(t, user, 4, lifecycle.SubjectUpdated)}
+			events := []*identityv1.UserLifecycleEvent{contractEvent(t, user, 1, lifecycle.SubjectCreated), named}
+			for i, raw := range []string{wireEmailV1, wirePrivateV2} {
+				event, err := lifecycle.UnmarshalEvent([]byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				event.EventId, event.UserId, event.Revision = uuid.NewString(), user.String(), new(uint64(i+3))
+				events = append(events, event)
+			}
+			events = append(events, contractEvent(t, user, 5, lifecycle.SubjectSuspended), contractEvent(t, user, 6, lifecycle.SubjectUpdated))
 			for i, event := range events {
+				sequence, payload := uint64(i+1), contractPayload(t, event)
+				if i == 2 || i == 3 {
+					prior := s.Users[user.String()]
+					if err := s.consume(s.StreamIdentity, sequence+1, payload, func() (*identityv1.GetInternalUserInfoResponse, error) {
+						t.Fatal("gapped history attempted a snapshot refresh")
+						return nil, nil
+					}); !errors.Is(err, errContractReconcile) || s.Checkpoint != sequence-1 || s.Seen[event.EventId] || s.Users[user.String()] != prior {
+						t.Fatal("gapped history committed profile metadata or a checkpoint")
+					}
+				}
 				name := "Private shared name"
 				if event.EventType == lifecycle.SubjectSuspended {
 					name = ""
 				}
-				if err := s.consume(s.StreamIdentity, uint64(i+1), contractPayload(t, event), func() (*identityv1.GetInternalUserInfoResponse, error) {
+				if err := s.consume(s.StreamIdentity, sequence, payload, func() (*identityv1.GetInternalUserInfoResponse, error) {
 					return &identityv1.GetInternalUserInfoResponse{UserId: user.String(), LifecycleRevision: event.GetRevision(), DisplayName: name}, nil
 				}); err != nil || s.Users[user.String()].DisplayName != name {
 					t.Fatalf("mixed-version refresh failed: %v", err)
 				}
 				s = reloadContract(t, s)
 			}
-			if err := s.consume(s.StreamIdentity, 5, contractPayload(t, named), nil); err != nil || s.Users[user.String()].Revision != 4 || s.Users[user.String()].Refreshes != 4 {
-				t.Fatal("old v2 replay repeated or regressed profile refresh")
+			// Model replay after the broker deduplication window, including old
+			// revisions delivered at new sequences and under a different event ID.
+			replays := []*identityv1.UserLifecycleEvent{named}
+			for _, event := range []*identityv1.UserLifecycleEvent{events[3], events[2]} {
+				stale := proto.Clone(event).(*identityv1.UserLifecycleEvent)
+				stale.EventId = uuid.NewString()
+				replays = append(replays, event, stale)
 			}
-			deleted := contractEvent(t, user, 5, lifecycle.SubjectDeleted)
+			for _, event := range replays {
+				sequence := s.Checkpoint + 1
+				if err := s.consume(s.StreamIdentity, sequence, contractPayload(t, event), func() (*identityv1.GetInternalUserInfoResponse, error) {
+					t.Fatal("old revision attempted a snapshot refresh")
+					return nil, nil
+				}); err != nil || s.Checkpoint != sequence || s.Users[user.String()].Revision != 6 || s.Users[user.String()].Refreshes != 6 {
+					t.Fatal("old mixed-version replay repeated or regressed profile refresh")
+				}
+			}
+			deleted := contractEvent(t, user, 7, lifecycle.SubjectDeleted)
 			if legacy {
 				deleted.Revision = nil
 			}
-			if err := s.consume(s.StreamIdentity, 6, contractPayload(t, deleted), nil); err != nil {
+			if err := s.consume(s.StreamIdentity, s.Checkpoint+1, contractPayload(t, deleted), nil); err != nil {
 				t.Fatal(err)
 			}
 			s = reloadContract(t, s)
@@ -148,13 +180,13 @@ func TestConsumerContractMixedVersionsAndLegacyNameErasure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i, event := range []*identityv1.UserLifecycleEvent{named, future, deleted} {
-				if err := s.consume(s.StreamIdentity, uint64(7+i), contractPayload(t, event), nil); err != nil {
+			for _, event := range []*identityv1.UserLifecycleEvent{named, events[3], events[2], future, deleted} {
+				if err := s.consume(s.StreamIdentity, s.Checkpoint+1, contractPayload(t, event), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 			projection := s.Users[user.String()]
-			if !projection.Terminal || projection.Visible || projection.DisplayName != "" || projection.Scrubs != 1 || projection.ClassB != "retained evidence" || projection.Refreshes != 4 {
+			if !projection.Terminal || projection.Visible || projection.DisplayName != "" || projection.Scrubs != 1 || projection.ClassB != "retained evidence" || projection.Refreshes != 6 {
 				t.Fatal("mixed-version replay resurrected name or erased retained evidence")
 			}
 		})

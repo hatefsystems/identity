@@ -215,14 +215,73 @@ source and generated digests. [CI setup failure](https://github.com/hatefsystems
 
 ## T16 Earned Authentication Evidence
 
-| Criteria | Source-bound verification |
-| --- | --- |
-| T16-F01, T16-U01 | Session evidence-policy matrix, matching TOTP step test, stored-factor assertions in real login integration and original-time assertions in the admin browser suite. |
-| T16-S01 | Typed admission matrix for enrollment, presence-only, factor inventory, contact and backup without an eligible primary. The pre-T20 opt-in contact path remains separately tracked. |
-| T16-I01 | HTTP session and restricted middleware mutual exclusion, no cookie from preauth, and real database account-policy decisions with typed evidence. |
-| T16-X01 | Pending claim and account-version tests, locked deadline check and Redis round-trip, corrupt-record and renewal tests. |
+| Criteria         | Source-bound verification                                                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T16-F01, T16-U01 | Session evidence-policy matrix, matching TOTP step test, stored-factor assertions in real login integration and original-time assertions in the admin browser suite.                                                                |
+| T16-S01          | Typed admission matrix for enrollment, presence-only, factor inventory, contact and backup without an eligible primary. The pre-T20 opt-in contact path remains separately tracked.                                                 |
+| T16-I01          | HTTP session and restricted middleware mutual exclusion, no cookie from preauth, and real database account-policy decisions with typed evidence.                                                                                    |
+| T16-X01          | Pending claim and account-version tests, locked deadline check and Redis round-trip, corrupt-record and renewal tests.                                                                                                              |
 | T16-B01, T16-D01 | Browser changes are outside this evidence contract. Existing browser regression tests inspect immutable evidence using an isolated fixture. The data, policy, API and client contracts describe the evidence and reader boundaries. |
-| T16-C01 | [CP02 evidence schema review](data-architecture.md#cp02-evidence-schema-review) and GATE01 on the final source. |
+| T16-C01          | [CP02 evidence schema review](data-architecture.md#cp02-evidence-schema-review) and GATE01 on the final source.                                                                                                                     |
+
+## T40B Security-event Reader Foundation
+
+T13 [technical reader evidence](optional-email-readers.md#verification) and its
+[merge run](https://github.com/hatefsystems/identity/actions/runs/46251102958)
+support optional email and the existing reader boundary. The pre-launch
+accessibility and T41C release gates are still open. T16's evidence contract and
+CP02 shape review are implemented. The [topic dispatch](https://github.com/hatefsystems/identity/actions/runs/46590468213)
+passed on `9905bacf00adb893e810388084167b7022863290`; the separate
+[pull-request run](https://github.com/hatefsystems/identity/actions/runs/46594826955)
+on that SHA failed frontend/admin acceptance, and the
+[merge run](https://github.com/hatefsystems/identity/actions/runs/46594855423)
+passed on `ba16ded1527f7733ab5564ce6b1b739cd5bd96f8` (same Git tree).
+T16-C01 remains open in its own record: the criterion-level observed GATE01
+results and source-bound local documentation/teardown evidence have not been
+consolidated there. T40B does not rely on new T16A authority or close T16.
+
+Focused local verification used Go 1.26.10 (Linux amd64, CGO enabled for race),
+Node 24.18.0 and npm 11.21.0. The four Go packages `audit`, `audit/signer`,
+`lifecycle` and `server` passed 1,916 test/subtest results under `-race -count=1`
+and integration-tagged vet passed. The CI script policy suite passed 531 checks;
+both runs had zero skips. The live documentation references passed; diagram
+rendering was not run (no diagram changes). The local lifecycle harness could
+not start its owned restartable broker because an existing `admin-test-nats`
+container already occupied the name. No lifecycle integration results came
+from that attempt; the hosted run provided the owned-service evidence instead.
+Default and integration-tagged Go lint both passed after correcting the fixture's
+revision type; no lint rule or test assertion was suppressed.
+
+The [Identity API dispatch](https://github.com/hatefsystems/identity/actions/runs/46630931762)
+passed on implementation SHA `cce319ee8643ddc7f1472c649711e82f885255b6`, attempt 1.
+All 33 applicable jobs passed; release image publishing was skipped on the task
+branch by design. CI used Linux amd64, Node 24.22.3, npm 11.19.1, Go 1.26.11,
+golangci-lint 2.12.2 and GCC 13.3.0 for the owned-service race suites.
+
+| Hosted gate                                                                                                                   | Observed result                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Generated code, tests and static checks](https://github.com/hatefsystems/identity/actions/runs/46630931762/job/142584965911) | Passed generated-code reproducibility, fresh Go tests and race detection, both lint and vet modes, API/worker builds and image smoke checks.                             |
+| [Required integration inventory](https://github.com/hatefsystems/identity/actions/runs/46630931762/job/142590034254)          | Eight suites, 13,576 test/subtest results, zero skips, verified teardown. Includes lifecycle (398), portal with account producers and HTTP (4,691), and retention (355). |
+| [Owned-service race inventory](https://github.com/hatefsystems/identity/actions/runs/46630931762/job/142587806020)            | 13 packages, 1,519 test/subtest results, zero skips, verified teardown. Includes the audit signer (59).                                                                  |
+| [Admin browser locale inventory](https://github.com/hatefsystems/identity/actions/runs/46630931762/job/142590383964)          | `en` and `fa-IR` each met the 29-check, 70-layout inventory; both locale logs confirmed teardown.                                                                        |
+| Other workflow jobs                                                                                                           | Frontend, portal and geography browser, registration and Compose passed. The exact-image registration job recorded 36 checks, zero skips, and verified teardown.         |
+
+The hosted source SHA-256 was `056db2e208f29f09b01d6d298ed7f0c5d6cc8977eb06af008b78360cefb2cb19`.
+The verified generated SHA-256 values were SQLC (32 files) `73747244ef7ea17bfa5c4811901188ed894251c60584089937678298c13b56bd`,
+Go protobuf (4 files) `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`,
+and TypeScript protobuf (3 files) `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`.
+Registration ran against API image `sha256:4c3df280bcbf6e2044d126995e386a67076c5809434c1035e5e402f6d66572ad`.
+
+| Criterion | Verification path                                                                                                                                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| T40B-F01  | [Wire inventory](api-design.md#security-event-obligations-t40b) and [transaction rules](data-architecture.md#security-event-intent-t40b); `TestSecurityChangeObligations` exercises the new operations; deletion uses the existing lifecycle v1 path.                                                                          |
+| T40B-S01  | `TestSecurityChangeRejectsDataAndSubstitutions`, audit chain golden tests, real signer integration and `TestSecurityChangeReceiptIsNotRecoveryAuthority`. No HTTP, cookie, gRPC, role or proof authority is added.                                                                                                             |
+| T40B-U01  | Frozen lifecycle email-v1/private-profile-v2 vectors and strict reserved audit-v2 allowlists; malformed, unknown, duplicate, null and version rejection and redacted diagnostics.                                                                                                                                              |
+| T40B-I01  | Existing lifecycle transactional enqueue/publish/cleanup and real NATS pull into the wire reader; portal integration for originating writers and real audit signer integration for reserved metadata.                                                                                                                          |
+| T40B-X01  | Existing owned PostgreSQL and JetStream lifecycle suites plus consumer contract fixture: rollback, broker restart, PubAck/DB uncertainty, replay, out-of-order input and gaps. Audit signer integration distinguishes PubAck from chain inclusion.                                                                             |
+| T40B-B01  | N/A for the event foundation; shared browser regressions still run in CI.                                                                                                                                                                                                                                                      |
+| T40B-D01  | API/data/client inventory, reader-first rollout and rollback; T40A and T41 remain separate.                                                                                                                                                                                                                                    |
+| T40B-C01  | GATE01 and GATE02 passed for the in-repository reader foundation. Both current formats were observed through PostgreSQL outbox and JetStream to the wire reader. Authority remains checked separately, including when an event adopts a grant or issuance description. External deployed readers still gate writer activation. |
 
 ## Standards Evidence
 

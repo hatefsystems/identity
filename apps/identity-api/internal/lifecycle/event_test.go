@@ -20,11 +20,13 @@ import (
 )
 
 const (
-	wireEventID = "ecf132b8-8b12-4baa-9c0e-f976e56d9b9b"
-	wireUserID  = "039e55cf-04e1-4453-a3a9-6967d6f16e8a"
-	wireUpdated = `{"schema_version":1,"event_id":"` + wireEventID + `","event_type":"identity.user.updated","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"7","status":"USER_STATUS_ACTIVE","changed_fields":["status"]}`
-	wireDeleted = `{"schema_version":1,"event_id":"` + wireEventID + `","event_type":"identity.user.deleted","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"7"}`
-	wireNamed   = `{"schema_version":2,"event_id":"` + wireEventID + `","event_type":"identity.user.updated","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"7","status":"USER_STATUS_ACTIVE","changed_fields":["display_name"]}`
+	wireEventID   = "ecf132b8-8b12-4baa-9c0e-f976e56d9b9b"
+	wireUserID    = "039e55cf-04e1-4453-a3a9-6967d6f16e8a"
+	wireUpdated   = `{"schema_version":1,"event_id":"` + wireEventID + `","event_type":"identity.user.updated","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"7","status":"USER_STATUS_ACTIVE","changed_fields":["status"]}`
+	wireDeleted   = `{"schema_version":1,"event_id":"` + wireEventID + `","event_type":"identity.user.deleted","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"7"}`
+	wireNamed     = `{"schema_version":2,"event_id":"` + wireEventID + `","event_type":"identity.user.updated","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"7","status":"USER_STATUS_ACTIVE","changed_fields":["display_name"]}`
+	wireEmailV1   = `{"schema_version":1,"event_id":"` + wireEventID + `","event_type":"identity.user.updated","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"9007199254740993","status":"USER_STATUS_ACTIVE","changed_fields":["email"]}`
+	wirePrivateV2 = `{"schema_version":2,"event_id":"` + wireEventID + `","event_type":"identity.user.updated","user_id":"` + wireUserID + `","occurred_at":"2026-10-15T12:00:00.123456789Z","revision":"9007199254740994","status":"USER_STATUS_ACTIVE","changed_fields":["private_profile"]}`
 )
 
 func wireTime() time.Time {
@@ -149,7 +151,7 @@ func TestNewEventRoundTripsEverySupportedTransition(t *testing.T) {
 }
 
 func TestEventGoldenProtoJSON(t *testing.T) {
-	for _, raw := range []string{wireUpdated, wireDeleted, wireNamed, strings.Replace(wireDeleted, `,"revision":"7"`, "", 1)} {
+	for _, raw := range []string{wireUpdated, wireDeleted, wireNamed, wireEmailV1, wirePrivateV2, strings.Replace(wireDeleted, `,"revision":"7"`, "", 1)} {
 		event, err := lifecycle.UnmarshalEvent([]byte(raw))
 		if err != nil {
 			t.Fatal(err)
@@ -162,6 +164,60 @@ func TestEventGoldenProtoJSON(t *testing.T) {
 			bytes.Contains(encoded, []byte(`"status"`)) || bytes.Contains(encoded, []byte(`"changed_fields"`))) {
 			t.Fatal("deletion exposed profile metadata")
 		}
+	}
+}
+
+func TestUnmarshalEventEmailV1AndPrivateProfileV2(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		version   uint32
+		revision  uint64
+		status    identityv1.UserStatus
+		fields    []string
+	}{
+		{"primary email change", wireEmailV1, 1, 9007199254740993, identityv1.UserStatus_USER_STATUS_ACTIVE, []string{"email"}},
+		{"redacted email", strings.Replace(wireEmailV1, "USER_STATUS_ACTIVE", "USER_STATUS_SUSPENDED", 1), 1, 9007199254740993, identityv1.UserStatus_USER_STATUS_SUSPENDED, []string{"email"}},
+		{"historical status and email", strings.Replace(wireEmailV1, `["email"]`, `["status","email"]`, 1), 1, 9007199254740993, identityv1.UserStatus_USER_STATUS_ACTIVE, []string{"status", "email"}},
+		{"private profile change", wirePrivateV2, 2, 9007199254740994, identityv1.UserStatus_USER_STATUS_ACTIVE, []string{"private_profile"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := &identityv1.UserLifecycleEvent{SchemaVersion: tc.version, EventId: wireEventID, EventType: lifecycle.SubjectUpdated,
+				UserId: wireUserID, OccurredAt: timestamppb.New(wireTime()), Revision: &tc.revision, Status: tc.status.Enum(), ChangedFields: tc.fields}
+			event, err := lifecycle.UnmarshalEvent([]byte(tc.raw))
+			if err != nil || !proto.Equal(event, want) {
+				t.Fatalf("frozen lifecycle metadata decoded incorrectly: %v", err)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, base, old, replacement string }{
+		{"email address as marker", wireEmailV1, `["email"]`, `["private@example.invalid"]`},
+		{"email address as property", wireEmailV1, `["email"]`, `["email"],"email":"private@example.invalid"`},
+		{"duplicate email marker", wireEmailV1, `["email"]`, `["email","email"]`},
+		{"email numeric revision", wireEmailV1, `"9007199254740993"`, `9007199254740993`},
+		{"private marker in v1", wirePrivateV2, `"schema_version":2`, `"schema_version":1`},
+		{"unknown schema", wirePrivateV2, `"schema_version":2`, `"schema_version":3`},
+		{"private marker on creation", wirePrivateV2, `"identity.user.updated"`, `"identity.user.created"`},
+		{"private marker on deletion", wirePrivateV2, `"identity.user.updated"`, `"identity.user.deleted"`},
+		{"private marker on inactive update", wirePrivateV2, `"USER_STATUS_ACTIVE"`, `"USER_STATUS_PENDING_DELETION"`},
+		{"mixed private marker", wirePrivateV2, `["private_profile"]`, `["private_profile","email"]`},
+		{"duplicate private marker", wirePrivateV2, `["private_profile"]`, `["private_profile","private_profile"]`},
+		{"individual private field as marker", wirePrivateV2, `["private_profile"]`, `["birthday"]`},
+		{"private details as property", wirePrivateV2, `["private_profile"]`, `["private_profile"],"private_profile":{"birthday":"2000-03-20"}`},
+		{"private null revision", wirePrivateV2, `"9007199254740994"`, `null`},
+		{"private alias", wirePrivateV2, `"changed_fields"`, `"changedFields"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event, err := lifecycle.UnmarshalEvent([]byte(strings.Replace(tc.base, tc.old, tc.replacement, 1)))
+			if event != nil || !errors.Is(err, lifecycle.ErrInvalidEvent) {
+				t.Fatal("invalid wire accepted or returned metadata")
+			}
+			for _, sensitive := range []string{"private@example.invalid", "2000-03-20", wireEventID, wireUserID} {
+				if strings.Contains(err.Error(), sensitive) {
+					t.Fatal("decoder diagnostics disclosed untrusted content")
+				}
+			}
+		})
 	}
 }
 
@@ -486,7 +542,7 @@ func TestUnmarshalEventMessageSizeBoundaryAndWhitespace(t *testing.T) {
 }
 
 func FuzzUnmarshalEvent(f *testing.F) {
-	for _, seed := range []string{wireUpdated, wireDeleted, wireNamed, strings.Replace(wireDeleted, `,"revision":"7"`, "", 1), "{}", "null",
+	for _, seed := range []string{wireUpdated, wireDeleted, wireNamed, wireEmailV1, wirePrivateV2, strings.Replace(wireDeleted, `,"revision":"7"`, "", 1), "{}", "null",
 		`{"user_id":"` + wireUserID + `"}`, strings.Repeat("[", 32), strings.Repeat(" ", lifecycle.MaxMessageBytes+1)} {
 		f.Add([]byte(seed))
 	}

@@ -909,10 +909,10 @@ RPC-stage authentication failures return `Unauthenticated`, unavailable trust ma
 
 Implemented by `internal/identitygrpc` using the [canonical protobuf contract](../libs/schemas/proto/hatef/identity/v1/identity_service.proto). Workload admission does not replace token, account, scope, or permission checks.
 
-| RPC                   | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ValidateToken`       | Required raw `access_token`, explicit `expected_audience`, and observed `authorization_scheme` (`Bearer` or `DPoP`). DPoP also requires `dpop_proof`, original `http_method`, and independently observed absolute `http_uri`. Any supplied HTTP context is validated against the caller's exact permitted origins.                                                                                                                                             |
-| `CheckPermission`     | Nonzero `user_id` UUID and exact `permission` identifier, at most 100 characters. Uses the existing primary-DB predicate for active, nondeleted accounts. Role names, OAuth scopes, wildcard expansion, and administrator bypasses are not supported. Unknown users/permissions return `allowed=false`.                                                                                                                                                        |
+| RPC                   | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ValidateToken`       | Required raw `access_token`, explicit `expected_audience`, and observed `authorization_scheme` (`Bearer` or `DPoP`). DPoP also requires `dpop_proof`, original `http_method`, and independently observed absolute `http_uri`. Any supplied HTTP context is validated against the caller's exact permitted origins.                                                                                                                                                                                                                                                 |
+| `CheckPermission`     | Nonzero `user_id` UUID and exact `permission` identifier, at most 100 characters. Uses the existing primary-DB predicate for active, nondeleted accounts. Role names, OAuth scopes, wildcard expansion, and administrator bypasses are not supported. Unknown users/permissions return `allowed=false`.                                                                                                                                                                                                                                                            |
 | `GetInternalUserInfo` | Nonzero `user_id` UUID. Active/pending-verification users return ID, status and `lifecycle_revision`, with the stored bytes of any primary email in optional protobuf field 2 and the shared display name. A NULL email omits field 2. Suspended/banned users omit both email and display name. Missing, deleted and pending-deletion users return `NotFound`. Name and revision come from the same snapshot. The revision orders shared-profile changes, not credentials or authorization. No encrypted contacts, factors, hashes or legal metadata are returned. |
 
 `ValidateToken` verifies the local rotating key, `typ=at+jwt`, algorithm, issuer, audience, expiry and required claims. User tokens require the matching live normal browser session, OAuth grant, and captured primary-DB `auth_version`; client-credentials tokens use an explicit `CLIENT` principal and never acquire a user identity, even when the client ID is UUID-shaped. Recovery-enrollment sessions, ID tokens, step-up grants, assertions and legacy unlinked access JWTs are rejected.
@@ -950,6 +950,52 @@ Deploy dual-version publishing/readers and downstream consumers before enabling 
 
 The [optional-email reader inventory](optional-email-readers.md) covers storage, API
 presence, authentication, audit attribution and queued recipients.
+
+### Security-event obligations (T40B)
+
+Use the lifecycle v1 status/deletion contract for deletion and the existing
+email-v1 and private-profile-v2 fields for profile invalidation. Do not put
+factor, role or authority facts into `IDENTITY_USERS`. For security changes not
+represented there, the audit signer recognizes the reserved `security.change.*`
+types in the existing audit envelope v2. This installs a reader, not a writer,
+route, notification or new audit-chain format. Existing audit, administrative and
+legal event types, chain verification and Class B membership are unchanged.
+
+Every reserved envelope has a canonical nonzero `event_id`, `subject_id` (the
+affected account, not a credential) and `actor_id` (the authenticated actor),
+an occurrence time, literal `action_status: "success"`, and the existing
+identity API workload label in `actor_spiffe_id`. The security/network fields
+are not metadata: omit `security` and keep `client_ip` and `user_agent` empty.
+`payload` is a JSON object encoded as the existing audit payload string (at
+most 512 bytes). Only the keys below are admitted; all listed keys are required,
+all values are strings. `revision` and `family_generation` are canonical decimal
+PostgreSQL bigint strings, nonnegative unless noted. A reported revision is a
+fact about the committing transaction, not an authorization fence or a promise
+of a gap-free sequence. See the [transaction and idempotency rules](data-architecture.md#security-event-intent-t40b).
+
+| Event type (prefix `security.change.`)  | Purpose and allowed payload (in addition to `revision`)                                                                                                                                                                         | Revision                                                                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_family`                           | Record a committed family transition: `family: mfa_backup \| arc`, `operation: issued \| regenerated \| revoked`. `operation: used` is allowed only for `mfa_backup`; it records one successful, primary-bound MFA consumption. | Positive family generation issued, replaced by regeneration (new generation), revoked, or used.                                           |
+| `arc`                                   | `operation: granted` records ARC use and the single restricted grant in one fact, not MFA or normal authority.                                                                                                                  | Positive generation of the ARC consumed.                                                                                                  |
+| `arc`                                   | `operation: repaired`, `factor: password \| passkey \| totp`, positive `family_generation` of the consumed grant. Records exactly one committed repair, not a login or notification receipt.                                    | Resulting account `auth_version`.                                                                                                         |
+| `password`                              | `operation: added \| changed \| removed`; record a committed password mutation, never a successful password check alone.                                                                                                        | Resulting account `auth_version`.                                                                                                         |
+| `passkey`                               | `operation: added \| removed`; no credential handle, label, attestation or inferred UV.                                                                                                                                         | Resulting account `auth_version`.                                                                                                         |
+| `totp`                                  | `operation: enabled \| replaced \| disabled`; no OTP, seed, enrollment challenge or replay value.                                                                                                                               | Resulting account `auth_version`.                                                                                                         |
+| `contact`                               | `channel: email \| mobile`, `operation: added \| replaced \| removed \| verified \| cooldown_started \| cooldown_cleared`; record only the committed association/evidence/eligibility transition.                               | Account `auth_version` at the deciding commit; equal versions for separate facts are possible.                                            |
+| `role`                                  | `operation: granted \| revoked`; record the change in privilege, without role names, grants or token scopes. Existing administrative role audit and retention are independent.                                                  | Resulting affected account `auth_version`.                                                                                                |
+| `authority`                             | `operation: issued \| revoked`; record explicit normal-authority issuance or revocation, not preauth, restricted repair, refresh chatter, or passive expiry.                                                                    | Committed checked account `auth_version` for issuance, resulting `auth_version` for revocation.                                           |
+| Existing lifecycle v1 (no audit prefix) | Deletion request: updated + `pending_deletion`; cancellation: updated + `active`; both `changed_fields: ["status"]`. Physical purge: deleted tombstone, no status or changed fields. Subject is the lifecycle `user_id`.        | Positive `lifecycle_revision`; purge uses last locked revision plus one. Historical revision-less tombstones are read-only compatibility. |
+
+Lifecycle v1/v2 rejects unknown fields, aliases, duplicate keys/markers, explicit
+nulls and unsupported versions. On the audit subject, the signer rejects
+unsupported envelope versions, and reserved types also reject unknown, duplicate
+or null envelope/payload keys and unsupported operations. Existing audit v2
+types retain their previous extension handling; audit v1 is quarantined, not
+converted to v2. Rejected reserved inputs use fixed reason codes, never parser
+text or payload values. Only the existing quarantine transport digest/sequence
+is retained for malformed audit input. Typed metadata excludes private profile
+values, contact details, recipients, codes, passwords, secrets and secret hashes.
+See the [reader-first rollout and rollback](client-integration.md#security-event-readers-t40b).
 
 ## Notification presentation
 

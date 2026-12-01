@@ -671,14 +671,37 @@ rollback, keep v2-capable publishing/consumption while v2 outbox or retained bro
 history exists; never run an old strict-v1 worker over those rows. Consumer code and
 deployment outside this repository remain explicit operator release gates.
 
-Planned T40/T41 security events stay metadata-only and preserve exact revision,
-optional email and existing audit/envelope formats/readers (SEC14). Never insert
-private attributes, code values, recipient/token payloads or new audit bytes into
-these lifecycle events to make recovery observable. Reader compatibility and
-notification foundation precede writers; schema documentation is not downstream
-consumer deployment or baseline reconciliation. During failover/restore quarantine,
-consumers reject stale authority and reconcile checkpoints without resurrecting
-erased accounts, revoked credentials or spent codes (SEC16).
+### Security Event Readers (T40B)
+
+The [event inventory](api-design.md#security-event-obligations-t40b) separates
+three readers and purposes. Email-v1 and private-profile-v2 use the lifecycle
+publisher/cleanup row decoder and the `UserLifecycleEvent` wire decoder; an actual
+subscriber needs its own broker grant and checkpoint. The audit signer reads
+the separate audit envelope v2; subscribers must not use it as a lifecycle feed.
+The gRPC profile RPC is a workload-authenticated snapshot endpoint, not a broker
+reader. Optional email absence is not an empty value; T40A owns additional
+private snapshot grants. Browser UI must consume safe descriptors, not raw
+event payloads or authority assertions.
+
+1. Inventory the named readers, versions and broker permissions. Deploy and prove
+   dual-version lifecycle readers and the compatible signer before any future
+   writer; verify exact queued/replayed payloads, rejection, restart, duplicates
+   and gaps against real reader entry points. No external subscriber is shipped
+   here; an executable consumer contract is not external deployment evidence.
+2. Require that writer's transaction, authorization, durable routing and
+   producer/consumer ACL evidence, plus the affected deployed consumer approvals,
+   before emitting. A valid receipt, event revision or signed record does not
+   earn a session, grant, code consumption, proof, disclosure or delivery claim.
+   Consult live authority, not last-seen event state. T41 notification evidence
+   is independent of this reader gate.
+3. On rollback, stop new writers first. Keep both lifecycle versions and legacy
+   tombstone handling while pending or replayable work exists; never replace with
+   a strict v1-only reader while v2 remains. Retain the strict reserved audit
+   reader while typed events can replay; an older generic v2 signer can parse the
+   envelope but cannot enforce these allowlists. Do not rewrite queued bytes,
+   signed rows or deadlines. On lost/recreated history or unfillable gaps, reconcile
+   from authorized current state and a new checkpoint before using projections.
+   Never resurrect erasure, revoked authority or spent codes (SEC16).
 
 ## 5. Geography Selector (T08/T09)
 
