@@ -1779,7 +1779,7 @@ of the existing opt-in contact-login path.
 
 | Section                         | Requirement                                                                                                                                                                          |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ID/title                        | T40B - Define Security-Event Contracts and Compatible Readers First. Implemented; completion evidence tracked below.                                                                 |
+| ID/title                        | T40B - Define Security-Event Contracts and Compatible Readers First. T40B-C01 completed for the in-repository readers.                                                               |
 | Objective                       | Provide an early metadata-only event foundation before enabling new security-changing writers, avoiding notification/recovery cycles.                                                |
 | Scope                           | Code family issue/revoke/use, ARC grant/repair, password/passkey/TOTP/contact/role/authority/deletion event obligations, stable IDs/revisions and immutable current formats/readers. |
 | Explicit out of scope           | Private DOB/gender/location/codes/passwords/contact/secret payloads, new format solely for feature branding, writer implementation or delivery claim.                                |
@@ -1797,8 +1797,11 @@ of the existing opt-in contact-login path.
 
 The [event inventory](../../docs/api-design.md#security-event-obligations-t40b)
 and [verification record](../../docs/security-testing-and-readiness.md#t40b-security-event-reader-foundation)
-identify the existing reader entry points, prerequisite evidence and separate
-deployment gates. No security-change or notification writer is activated.
+identify the reader entry points, prerequisite evidence and separate deployment
+gates. The [exact implementation run](https://github.com/hatefsystems/identity/actions/runs/46630931762)
+passed on `cce319ee8643ddc7f1472c649711e82f885255b6`. No security-change or
+notification writer is activated; named deployed consumers still gate their
+future writers.
 
 ### T41A
 
