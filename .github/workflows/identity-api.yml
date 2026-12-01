@@ -684,9 +684,13 @@ jobs:
           overwrite: true
 
   admin-browser:
-    name: Real API admin browser acceptance
+    name: Real API admin browser acceptance (${{ matrix.locale }})
     runs-on: ubuntu-24.04
     timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        locale: [en, fa-IR]
 
     steps:
       - name: Check out repository
@@ -728,8 +732,10 @@ jobs:
 
       # The uncached target builds production Next/API/signer/publisher binaries,
       # then owns fresh services and an explicit test-only governance fixture.
+      # Each cell runs one locale. The inventory job requires both.
       - name: Run real API admin browser suite
         env:
+          ADMIN_BROWSER_LOCALE: ${{ matrix.locale }}
           ADMIN_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/admin-browser-evidence
         run: npm exec -- nx run web:test-admin-browser --skipNxCache
 
@@ -737,11 +743,42 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: admin-browser-evidence
+          name: admin-browser-evidence-${{ matrix.locale }}
           path: ${{ runner.temp }}/admin-browser-evidence/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
           overwrite: true
+
+  admin-browser-inventory:
+    name: Exact admin browser locale inventory
+    needs: [admin-browser]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: admin-browser-evidence-*
+          path: ${{ runner.temp }}/admin-browser-evidence
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Require both admin locales
+        run: |
+          test '${{ needs.admin-browser.result }}' = success
+          node .github/scripts/acceptance-report.mjs verify-admin-browser "$RUNNER_TEMP/admin-browser-evidence" "$RUNNER_TEMP/admin-browser-aggregate.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: admin-browser-aggregate
+          path: ${{ runner.temp }}/admin-browser-aggregate.json
+          if-no-files-found: error
+          retention-days: 7
 
   geography-browser:
     name: Disposable real API geography selector acceptance
@@ -885,7 +922,7 @@ jobs:
 
   publish:
     name: Publish release images
-    needs: [quality, security-db, security-race, frontend, portal-browser, admin-browser, geography-browser, registration-browser, compose-smoke]
+    needs: [quality, security-db, security-race, frontend, portal-browser, admin-browser-inventory, geography-browser, registration-browser, compose-smoke]
     if: >-
       github.repository == 'hatefsystems/identity' &&
       github.event_name == 'push' &&

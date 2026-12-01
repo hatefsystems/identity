@@ -251,6 +251,22 @@ export async function adminWorktreeIdentity() {
   };
 }
 
+export function adminBrowserLocales(value = process.env.ADMIN_BROWSER_LOCALE) {
+  if (value === undefined) return [...browserLocales];
+  assert(browserLocales.includes(value), 'Unsupported admin browser locale');
+  return [value];
+}
+
+export function adminEvidenceEnvironment(root, locale = process.env.ADMIN_BROWSER_LOCALE) {
+  if (!root) return {};
+  const environment = { ADMIN_BROWSER_ARTIFACT_DIR: root };
+  if (locale !== undefined) {
+    assert.equal(adminBrowserLocales(locale)[0], locale);
+    environment.ADMIN_BROWSER_LOCALE = locale;
+  }
+  return environment;
+}
+
 export function adminInvocation({ argv = process.argv, execArgv = process.execArgv, declared = process.env.ADMIN_BROWSER_INVOCATION } = {}) {
   assert(argv.length === 2 && resolve(argv[1]) === script && execArgv.length === 0,
     'Admin browser evidence requires the exact script invocation without extra arguments');
@@ -274,6 +290,7 @@ export async function runAdminBrowser({
   invocation = adminInvocation, guard = guardBrowserFailures,
 } = {}) {
   checkpoint = 'startup';
+  if (process.env.ADMIN_BROWSER_LOCALE !== undefined) adminBrowserLocales();
   const run = { schemaVersion: 1, runID: randomBytes(16).toString('hex'), startedAt: new Date().toISOString() };
   const root = directory ? resolve(directory) : null;
   const artifactDirectory = root ? resolve(root, run.runID) : undefined;
@@ -315,7 +332,7 @@ export async function runAdminBrowser({
   try {
     try {
       await publish({ ...run, status: 'running', exitStatus: null, assertions, teardown });
-      run.invocation = { ...invocation(), environment: root ? { ADMIN_BROWSER_ARTIFACT_DIR: root } : {} };
+      run.invocation = { ...invocation(), environment: adminEvidenceEnvironment(root) };
       run.worktree = await identity();
       if (root) run.artifactDirectory = artifactDirectory;
       harness = await start({ admin: true, login: true });
@@ -328,6 +345,9 @@ export async function runAdminBrowser({
           finishedAt: new Date().toISOString(), failure: 'Browser callback failed; sensitive details suppressed.' });
       });
       evidence = await validate(harness, { artifactDirectory });
+      if (process.env.ADMIN_BROWSER_LOCALE !== undefined) {
+        assert.equal(evidence?.locale, process.env.ADMIN_BROWSER_LOCALE, 'Admin browser locale did not match the selected locale');
+      }
       assertions = 'passed';
     } catch (error) { failure = error; }
     try { await close(); } catch (error) { failure ||= error; }
@@ -1944,7 +1964,7 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    for (const locale of browserLocales) {
+    for (const locale of adminBrowserLocales()) {
       setBrowserLocale(locale);
       const root = process.env.ADMIN_BROWSER_ARTIFACT_DIR;
       const evidence = await runAdminBrowser({ directory: root ? resolve(root, locale) : undefined });

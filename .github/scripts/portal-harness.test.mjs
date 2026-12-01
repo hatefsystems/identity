@@ -43,9 +43,9 @@ import {
   secretEnvironmentValues,
   startPortalServices,
 } from './portal-harness.mjs';
-import { identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
+import { adminLocales, identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
 import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, startMailSink } from './portal-mail-sink.mjs';
-import { adminAppearance, adminInvocation, adminWorktreeIdentity, observeAdminMarkers, observeLegalPrivacy, observeLegalWrites, observeStatusPatches, reviewAppearance, runAdminBrowser, visibleKeyboardStops } from './web-admin.browser.mjs';
+import { adminAppearance, adminBrowserLocales, adminEvidenceEnvironment, adminInvocation, adminWorktreeIdentity, observeAdminMarkers, observeLegalPrivacy, observeLegalWrites, observeStatusPatches, reviewAppearance, runAdminBrowser, visibleKeyboardStops } from './web-admin.browser.mjs';
 import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
 
 function testDirectory(prefix) {
@@ -1802,6 +1802,45 @@ test('admin invocation evidence records exact executable arguments and rejects a
   ]) assert.throws(() => adminInvocation({ execArgv: [], ...options }));
 });
 
+test('admin browser locale selection runs both locales unless one supported locale is selected', () => {
+  assert.deepEqual(adminBrowserLocales(undefined), ['en', 'fa-IR']);
+  assert.deepEqual(adminBrowserLocales('en'), ['en']);
+  assert.deepEqual(adminBrowserLocales('fa-IR'), ['fa-IR']);
+  assert.deepEqual(adminBrowserLocales(undefined), [...adminLocales]);
+  for (const value of ['', 'fa', 'en,fa-IR', 'EN']) assert.throws(() => adminBrowserLocales(value));
+  assert.deepEqual(adminEvidenceEnvironment('/tmp/admin-browser-evidence'), { ADMIN_BROWSER_ARTIFACT_DIR: '/tmp/admin-browser-evidence' });
+  assert.deepEqual(adminEvidenceEnvironment('/tmp/admin-browser-evidence', 'fa-IR'), {
+    ADMIN_BROWSER_ARTIFACT_DIR: '/tmp/admin-browser-evidence', ADMIN_BROWSER_LOCALE: 'fa-IR',
+  });
+  assert.deepEqual(adminEvidenceEnvironment(undefined, 'en'), {});
+  assert.throws(() => adminEvidenceEnvironment('/tmp/admin-browser-evidence', 'fa'));
+});
+
+test('a selected admin locale is stored on the evidence and must match the run', async () => {
+  const previous = process.env.ADMIN_BROWSER_LOCALE;
+  const directory = testDirectory('admin-locale-');
+  try {
+    process.env.ADMIN_BROWSER_LOCALE = 'fa-IR';
+    const options = adminEvidenceOptions(directory);
+    options.validate = async () => ({ locale: 'fa-IR', checks: ['controlled assertion'], layouts: 1 });
+    const report = await runAdminBrowser(options);
+    assert.equal(report.locale, 'fa-IR');
+    assert.equal(report.invocation.environment.ADMIN_BROWSER_LOCALE, 'fa-IR');
+    assert.equal(report.invocation.environment.ADMIN_BROWSER_ARTIFACT_DIR, directory);
+    options.validate = async () => ({ locale: 'en', checks: ['controlled assertion'], layouts: 1 });
+    await assert.rejects(() => runAdminBrowser(options), /selected locale/);
+    process.env.ADMIN_BROWSER_LOCALE = 'nope';
+    let started = false;
+    options.start = async () => { started = true; throw new Error('started'); };
+    await assert.rejects(() => runAdminBrowser(options), /Unsupported admin browser locale/);
+    assert.equal(started, false);
+  } finally {
+    if (previous === undefined) delete process.env.ADMIN_BROWSER_LOCALE;
+    else process.env.ADMIN_BROWSER_LOCALE = previous;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('admin worktree identity exposes only its root, revision and opaque source digests', async () => {
   const identity = await adminWorktreeIdentity();
   assert.deepEqual(Object.keys(identity).sort(), ['dirty', 'head', 'root', 'stagedDiffSHA256', 'statusSHA256', 'unstagedDiffSHA256', 'untrackedSHA256']);
@@ -2206,7 +2245,10 @@ test('CI preserves image/CSP coverage and gates release on the real portal suite
   assert.match(workflow, /--integration-target=\$\{\{ matrix\.target \}\}/);
   assert(workflow.includes('test-portal-integration'));
   assert.match(workflow, /nx run web:test-admin-browser --skipNxCache/);
-  assert.match(workflow, /needs: \[quality, security-db, security-race, frontend, portal-browser, admin-browser, geography-browser, registration-browser, compose-smoke\]/);
+  assert.match(workflow, /needs: \[quality, security-db, security-race, frontend, portal-browser, admin-browser-inventory, geography-browser, registration-browser, compose-smoke\]/);
+  assert.match(workflow, /ADMIN_BROWSER_LOCALE: \$\{\{ matrix\.locale \}\}/);
+  assert.match(workflow, /locale: \[en, fa-IR\]/);
+  assert.match(workflow, /verify-admin-browser /);
 });
 
 test('admin browser is uncached, builds its production dependencies and uses armed fixtures', () => {
