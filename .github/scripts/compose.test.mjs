@@ -228,7 +228,7 @@ test('workflow publishes only after all existing gates and full-stack acceptance
     'security-race',
     'frontend',
     'portal-browser',
-    'admin-browser',
+    'admin-browser-inventory',
     'geography-browser',
     'registration-browser',
     'compose-smoke',
@@ -297,7 +297,25 @@ test('only frontend reuses an exact installed npm tree, without skipping securit
     assert.equal(node.with['package-manager-cache'], false);
     assert.equal(step.with['node-version'], '${{ steps.' + (name === 'frontend' ? 'frontend-node' : 'node') + '.outputs.node-version }}');
   }
-  for (const name of ['race-cell', 'security-db', 'security-race', 'publish']) {
+  const admin = jobs['admin-browser'];
+  assert.equal(admin.needs, undefined);
+  assert.equal(admin.strategy['fail-fast'], false);
+  assert.deepEqual(admin.strategy.matrix.locale, ['en', 'fa-IR']);
+  const adminRun = admin.steps.find((step) => step.name === 'Run real API admin browser suite');
+  assert.equal(adminRun.env.ADMIN_BROWSER_LOCALE, '${{ matrix.locale }}');
+  assert.equal(adminRun.run, 'npm exec -- nx run web:test-admin-browser --skipNxCache');
+  const adminUpload = admin.steps.find((step) => step.name === 'Upload sanitized admin evidence');
+  assert.equal(adminUpload.with.name, 'admin-browser-evidence-${{ matrix.locale }}');
+  assert.equal(adminUpload.with['if-no-files-found'], 'error');
+  const inventory = jobs['admin-browser-inventory'];
+  assert.deepEqual(inventory.needs, ['admin-browser']);
+  assert.equal(inventory.if, 'always()');
+  assert.equal(inventory.permissions, undefined);
+  const inventoryRun = inventory.steps.find((step) => step.name === 'Require both admin locales');
+  assert.match(inventoryRun.run, /needs\.admin-browser\.result.*= success/);
+  assert.match(inventoryRun.run, /verify-admin-browser /);
+  assert.equal(inventoryRun.if, undefined);
+  for (const name of ['race-cell', 'security-db', 'security-race', 'admin-browser-inventory', 'publish']) {
     assert(!jobs[name].steps.some((step) => step.uses === './.github/actions/workspace-deps'));
     assert(!jobs[name].steps.some((step) => step.uses?.startsWith('actions/cache/save@')));
   }
@@ -321,7 +339,7 @@ test('only frontend reuses an exact installed npm tree, without skipping securit
   assert.equal(goBuild.runs.steps[0].with.path, '~/.cache/go-build');
   const goUsers = ['acceptance-inputs', 'quality', 'integration-cell', 'race-cell', 'portal-browser', 'admin-browser', 'geography-browser'];
   for (const name of goUsers) assert(jobs[name].steps.some((step) => step.uses === './.github/actions/go-build-cache'));
-  for (const name of ['frontend', 'registration-browser', 'compose-smoke', 'security-db', 'security-race', 'publish']) {
+  for (const name of ['frontend', 'registration-browser', 'compose-smoke', 'security-db', 'security-race', 'admin-browser-inventory', 'publish']) {
     assert(!jobs[name].steps.some((step) => step.uses === './.github/actions/go-build-cache'));
   }
   const goSave = jobs.quality.steps.find((step) => step.name === 'Save Go build cache on main');

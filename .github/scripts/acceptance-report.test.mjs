@@ -4,8 +4,9 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { acceptanceIdentity, aggregateReports, assertExecutedEvidence, assertGoModule, assertIdentity, assertRaceToolchain, assertRegistrationReport, exportAcceptanceImage, exportAcceptanceInputs, fingerprintFiles, identityGoModule, integrationPackages, integrationTargets, loadAcceptanceImage, racePackages, raceToolchainProfile, readReport, verifyAcceptanceInputs } from './acceptance-report.mjs';
+import { acceptanceIdentity, adminLocales, aggregateReports, assertAdminBrowserInventory, assertExecutedEvidence, assertGoModule, assertIdentity, assertRaceToolchain, assertRegistrationReport, exportAcceptanceImage, exportAcceptanceInputs, fingerprintFiles, identityGoModule, integrationPackages, integrationTargets, loadAcceptanceImage, racePackages, raceToolchainProfile, readReport, verifyAcceptanceInputs } from './acceptance-report.mjs';
 import { registrationChecks, registrationJourneys, registrationLocaleChecks, registrationLocales } from './acceptance-report.mjs';
 
 const identity = { revision: 'a'.repeat(40), source: 'b'.repeat(64), generated: Object.fromEntries(['apps/identity-api/internal/db', 'libs/schemas/gen/go', 'libs/schemas/gen/ts'].map((path) => [path, { files: 1, sha256: 'c'.repeat(64) }])), runId: '123', runAttempt: '1' };
@@ -350,6 +351,74 @@ function registrationReport(imageId = `sha256:${'d'.repeat(64)}`) {
       providers: { mail: 8, sms: 5, auth: locale === 'en' ? 1 : 0, violations: 0 }, sessions: 4 })),
     providers: { mail: 16, sms: 10, auth: 1, violations: 0 } };
 }
+
+function adminLocaleReport(locale, worktree = adminWorktree()) {
+  return {
+    directory: locale,
+    report: {
+      schemaVersion: 1, locale, status: 'passed', exitStatus: 0, assertions: 'passed', teardown: 'completed', worktreeMatchesAtFinish: true,
+      checks: ['controlled assertion'], layouts: 70, worktree,
+      invocation: { environment: { ADMIN_BROWSER_LOCALE: locale, ADMIN_BROWSER_ARTIFACT_DIR: `/tmp/admin-browser-evidence/${locale}` } },
+    },
+  };
+}
+
+function adminWorktree() {
+  return {
+    root: '/workspace', head: 'a'.repeat(40), dirty: false,
+    statusSHA256: '1'.repeat(64), stagedDiffSHA256: '2'.repeat(64),
+    unstagedDiffSHA256: '3'.repeat(64), untrackedSHA256: '4'.repeat(64),
+  };
+}
+
+test('admin browser inventory accepts only both locales with the same checks, layouts and worktree', () => {
+  assert.deepEqual(adminLocales, ['en', 'fa-IR']);
+  const found = adminLocales.map((locale) => adminLocaleReport(locale));
+  const aggregate = assertAdminBrowserInventory(found);
+  assert.deepEqual(aggregate.locales, ['en', 'fa-IR']);
+  assert.equal(aggregate.checks, 1);
+  assert.equal(aggregate.layouts, 70);
+  assert.equal(aggregate.worktree.head, 'a'.repeat(40));
+  assert.equal(aggregate.worktree.root, undefined);
+  for (const mutate of [
+    (value) => { value.pop(); },
+    (value) => { value.push(adminLocaleReport('en')); },
+    (value) => { value[1].directory = 'en'; },
+    (value) => { value[1].report.locale = 'fa'; },
+    (value) => { value[1].report.status = 'failed'; },
+    (value) => { value[1].report.teardown = 'failed'; },
+    (value) => { value[1].report.exitStatus = 1; },
+    (value) => { value[1].report.checks.push('extra'); },
+    (value) => { value[1].report.layouts = 69; },
+    (value) => { value[1].report.worktree = { ...value[1].report.worktree, head: 'b'.repeat(40) }; },
+    (value) => { value[1].report.invocation.environment.ADMIN_BROWSER_LOCALE = 'en'; },
+    (value) => { value[0].report.checks = []; },
+    (value) => { value[0].report.worktree.head = 'zz'; },
+  ]) {
+    const copy = structuredClone(found);
+    mutate(copy);
+    assert.throws(() => assertAdminBrowserInventory(copy));
+  }
+});
+
+test('verify-admin-browser reads one evidence file from each locale directory', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'admin-inventory-'));
+  const output = resolve(directory, 'aggregate.json');
+  const script = fileURLToPath(new URL('./acceptance-report.mjs', import.meta.url));
+  try {
+    for (const locale of adminLocales) {
+      await mkdir(resolve(directory, locale, 'captures'), { recursive: true });
+      await writeFile(resolve(directory, locale, 'admin-evidence.json'), JSON.stringify(adminLocaleReport(locale).report));
+      await writeFile(resolve(directory, locale, 'captures', 'masked.png'), 'png');
+    }
+    execFileSync(process.execPath, [script, 'verify-admin-browser', directory, output], { stdio: 'pipe' });
+    assert.deepEqual(JSON.parse(await readFile(output, 'utf8')).locales, ['en', 'fa-IR']);
+    await writeFile(resolve(directory, 'en', 'admin-evidence.json'), JSON.stringify({ ...adminLocaleReport('en').report, status: 'failed' }));
+    assert.throws(() => execFileSync(process.execPath, [script, 'verify-admin-browser', directory, output], { stdio: 'pipe' }));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('bilingual registration evidence requires every isolated locale journey and measured provider deltas', () => {
   const report = registrationReport();

@@ -89,7 +89,7 @@ The PR remains a draft while manual release acceptance is open.
 Browser artifacts are limited to structurally masked screenshots and sanitized
 summaries. Public/auth, portal and admin artifacts use the existing CI upload
 mechanism (`auth-browser-evidence`, `portal-browser-evidence`, and
-`admin-browser-evidence`). Representative local English/Persian auth, privacy
+`admin-browser-evidence-<locale>`). Representative local English/Persian auth, privacy
 and legal screenshots were visually inspected. The local successful runs contain
 128 auth, 60 portal and 140 admin masked screenshots. Runtime services, mail,
 tokens, storage snapshots, HARs and traces are not source or artifact inputs.

@@ -38,6 +38,7 @@ const generatedTrees = {
 const generatedRoots = Object.keys(generatedTrees);
 const inputsManifest = 'manifest.json';
 export const registrationLocales = Object.freeze(['en', 'fa-IR']);
+export const adminLocales = Object.freeze(['en', 'fa-IR']);
 export const registrationJourneys = Object.freeze(['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark']);
 export const registrationLocaleChecks = Object.freeze([
   'unicode-canonical-mailbox', 'explicit-smtputf8-email-proof', 'email-resend-proof-invalidation',
@@ -350,6 +351,56 @@ export async function loadAcceptanceImage(directory, { identify = acceptanceIden
   return manifest;
 }
 
+export function assertAdminBrowserInventory(found) {
+  assert(Array.isArray(found) && found.length === adminLocales.length, 'Admin browser inventory requires both locales');
+  const reports = new Map();
+  for (const entry of found) {
+    const report = entry?.report;
+    assert(report?.schemaVersion === 1 && report.status === 'passed' && report.exitStatus === 0 && report.assertions === 'passed' &&
+      report.teardown === 'completed' && report.worktreeMatchesAtFinish === true, 'Admin browser locale did not pass with confirmed teardown');
+    assert(adminLocales.includes(report.locale) && entry.directory === report.locale, 'Admin browser evidence locale mismatch');
+    assert.equal(report.invocation?.environment?.ADMIN_BROWSER_LOCALE, report.locale, 'Admin browser evidence omitted its selected locale');
+    assert(typeof report.invocation.environment.ADMIN_BROWSER_ARTIFACT_DIR === 'string' && report.invocation.environment.ADMIN_BROWSER_ARTIFACT_DIR.length > 0,
+      'Admin browser evidence omitted its artifact directory');
+    assert(Array.isArray(report.checks) && report.checks.length > 0 && report.checks.every((check) => typeof check === 'string' && check.length > 0 && check.length <= 1000),
+      'Admin browser locale lacks checks');
+    assert(Number.isSafeInteger(report.layouts) && report.layouts > 0, 'Admin browser locale lacks layouts');
+    assert(report.worktree && typeof report.worktree === 'object' && !Array.isArray(report.worktree), 'Admin browser locale lacks worktree identity');
+    assert(!reports.has(report.locale), 'Duplicate admin browser locale');
+    reports.set(report.locale, report);
+  }
+  assert.deepEqual([...reports.keys()].sort(), [...adminLocales].sort(), 'Missing admin browser locale');
+  const [first, second] = adminLocales.map((locale) => reports.get(locale));
+  assert.deepEqual(first.checks, second.checks, 'Admin browser locales executed different checks');
+  assert.equal(first.layouts, second.layouts, 'Admin browser locales captured different layout counts');
+  assert.deepEqual(first.worktree, second.worktree, 'Admin browser locales tested different worktrees');
+  const worktree = first.worktree;
+  assert(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(worktree.head), 'Admin browser worktree revision is invalid');
+  for (const field of ['statusSHA256', 'stagedDiffSHA256', 'unstagedDiffSHA256', 'untrackedSHA256']) assert(digest.test(worktree[field]), 'Admin browser worktree digest is invalid');
+  return {
+    schema: 1, kind: 'admin-browser', scope: 'full', status: 'passed', locales: [...adminLocales],
+    checks: first.checks.length, layouts: first.layouts,
+    worktree: {
+      head: worktree.head, dirty: worktree.dirty, statusSHA256: worktree.statusSHA256,
+      stagedDiffSHA256: worktree.stagedDiffSHA256, unstagedDiffSHA256: worktree.unstagedDiffSHA256,
+      untrackedSHA256: worktree.untrackedSHA256,
+    },
+  };
+}
+
+async function readAdminBrowserReports(directory) {
+  const found = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const evidence = resolve(directory, entry.name, 'admin-evidence.json');
+    let stat;
+    try { stat = await lstat(evidence); } catch { continue; }
+    if (!stat.isFile()) continue;
+    found.push({ directory: entry.name, report: await readReport(evidence) });
+  }
+  return found;
+}
+
 export async function readReport(path) {
   const stat = await lstat(path);
   assert(stat.isFile() && stat.size > 0 && stat.size <= 16 * 1024 * 1024, 'Invalid bounded acceptance report');
@@ -370,6 +421,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const files = (await readdir(directory)).filter((name) => name.endsWith('.json'));
       const report = aggregateReports(await Promise.all(files.map((name) => readReport(resolve(directory, name)))), kind, await acceptanceIdentity());
       await writeFile(output, JSON.stringify(report) + '\n');
+    } else if (command === 'verify-admin-browser' && args.length === 2) {
+      const report = assertAdminBrowserInventory(await readAdminBrowserReports(args[0]));
+      await writeFile(args[1], JSON.stringify(report) + '\n');
     } else if (command === 'verify-registration' && args.length === 2) assertRegistrationReport(await readReport(args[0]), await readReport(args[1]));
     else if (command === 'verify-geography' && args.length === 1) assertGeographyReport(await readReport(args[0]), await acceptanceIdentity());
     else if (command === 'verify-geography' && args.length === 2) assertGeographyReport(await readReport(args[0]), (await readReport(args[1])).identity);
