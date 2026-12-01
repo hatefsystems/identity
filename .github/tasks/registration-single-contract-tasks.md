@@ -139,6 +139,14 @@ implementation DAG, not numerical ordering; each row waits on earlier rows only.
 | 20   | T37                               |
 | 21   | T42                               |
 
+For all implementation edges out of T16A, a verified SQL foundation on an
+identified revision is sufficient to begin dependent implementation. The final
+T16A evidence pass runs on the combined foundation and real T21A MFA adapter.
+Neither task waits for the other's C01 to start integration. All C01 criteria,
+other input contracts, release and activation gates remain independently binding.
+The [CP02 capability and dependency map](../../docs/t16a-cp02-session-authority-review.md#capability-and-dependency-map)
+defines the foundation handoff and the integrated acceptance milestone.
+
 T04A supports development against disposable PostgreSQL. T18/T18A and T31/T32/T35
 depend on T04A. T04B is a mandatory pre-launch dependency of T42 and carries
 the actual-target preflight and separately authorized activation evidence.
@@ -997,14 +1005,17 @@ SQL authority and T20 owns retirement of the existing opt-in contact-login path.
 | Documentation updates           | T16A-D01: document primary SQL tables/roles/lock order, non-authoritative cache and source-bound failover assumptions.                                         |
 | Completion criteria             | T16A-C01: GATE01/GATE02/GATE03, CP02 approval and forged-cache/one-winner evidence; failover safety still requires T42D.                                       |
 
-The [T16A CP02 review draft](../../docs/t16a-cp02-session-authority-review.md)
-traces current ownership and proposes the deciding transactions, grants, bindings,
-replay, deadlines, rollout and rollback. No explicit approval of this design was
-found. The implementation base `d763c23f2839299e39f3d0f19818fefd097f7cbd`
-contains [T40B-C01](#t40b) for in-repository readers only, with no writer activation.
-T16A-D01 has a review draft, not final runtime contracts. T16A-F01, S01, U01, I01,
-X01 and B01 are unverified; T16A-C01 remains open. T16's evidence or T40B's reader
-evidence is not T16A implementation evidence.
+The [authoritative CP02 design, revision 1](../../docs/t16a-cp02-session-authority-review.md)
+incorporates the owner's recommended selections for D1–D5 and D7–D10 and the D6
+cold-tab alternative. The [historical review](../../docs/t16a-cp02-final-architecture-review.md)
+records the input to that decision. Final artifact approval and runtime authorization
+are pending. T16 and T40B establish prior evidence/reader contracts only.
+
+T16A owns the verified foundation and then the integrated session acceptance pass.
+The foundation verifies storage, locking, durable admission, normal/preauth
+isolation, parent lookup and the finalizer on disposable SQL. T21A supplies the
+real MFA adapter for integrated acceptance. Dormant delivery or a closed route
+does not pass positive criteria. The full T16A gate inventory is open.
 
 ### T17
 
@@ -1045,6 +1056,8 @@ evidence is not T16A implementation evidence.
 | Browser/accessibility tests     | T17A-B01: GATE03 denial is truthful; independent physical security-key/Windows Hello evidence is recorded separately from virtual tests.                 |
 | Documentation updates           | T17A-D01: record hardware policy/provenance and backup independence, explicit total-loss blocker and no AAL3/FAL claim.                                  |
 | Completion criteria             | T17A-C01: GATE01/GATE02/GATE03, CP03 approval and actual admitted hardware/backup evidence; no unreviewed privileged recovery lane.                      |
+
+Implementation consumes the verified T16A foundation. Privileged release and activation require current hardware provenance, independent backup and the existing CP03 and device evidence. Incomplete policy denies privileged issuance and use.
 
 ### T18
 
@@ -1186,6 +1199,8 @@ evidence is not T16A implementation evidence.
 | Documentation updates           | T21A-D01: record primary-only replay/locking/domain design and actual TOTP versus backup truth in data/API/readiness.                                 |
 | Completion criteria             | T21A-C01: GATE01/GATE02/GATE03 with durable replay/one-winner/failure evidence, not cache existence.                                                  |
 
+Implement the shared factor consumer against the verified T16A reservation and finalizer contract. Run ordinary full-policy integration jointly on the combined revision before T16A-C01 or T21A-C01 claims that path. T17A policy denial is usable for ordinary-path development. Privileged release and every other listed acceptance dependency remain separately gated.
+
 ### T22
 
 | Section                         | Requirement                                                                                                                                             |
@@ -1265,6 +1280,8 @@ evidence is not T16A implementation evidence.
 | Browser/accessibility tests     | T23A-B01: GATE03 restricted result requires explicit fresh normal login; settings cannot offer a barrier-clearing downgrade or retry chain.                                         |
 | Documentation updates           | T23A-D01: publish endpoint inventory, transition/reset matrix, durable evidence and deliberate multi-loss lockout in policy/API/readiness.                                          |
 | Completion criteria             | T23A-C01: GATE01/GATE02/GATE03 and CP04 cross-endpoint/restart/reset evidence; each T29 writer must atomically set the barrier.                                                     |
+
+The T16A hook is a transaction interface only. This task exclusively owns durable barrier set, reset and all management guards. Verification of an inert hook cannot satisfy barrier acceptance.
 
 ### T24
 
@@ -1893,6 +1910,8 @@ future writers.
 | Browser/accessibility tests     | T42A-B01: N/A for token exchange service; T42B owns interactive browser flow and real consumers validate their token profile independently.                                                        |
 | Documentation updates           | T42A-D01: scoped OAuth BCP/RFC9449/current draft distinctions, durable token facts and confidential exchange requirements with no finalized OAuth 2.1 claim.                                       |
 | Completion criteria             | T42A-C01: GATE01/GATE02, CP06b token-exchange authority reviewed, and actual durable token/confidential negative evidence; missing interactive/consumer/restore work is not folded into this task. |
+
+Develop against the verified T16A non-renewing parent interface. This task owns durable token, grant and confidential-client authority. T16A acceptance never certifies OAuth exchanges; activation requires the applicable client, replay and downstream gates.
 
 ### T42B
 
