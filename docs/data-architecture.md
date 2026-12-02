@@ -32,6 +32,15 @@ unknown fields, missing typed evidence and contradictory factor timestamps.
 
 ### CP02 Evidence Schema Review
 
+On 2026-12-01 the project owner gave final CP02 design approval and separately
+authorized runtime implementation of T16A on branch `t16a`. The approved
+[Design Revision 1](t16a-cp02-session-authority-review.md) is Git blob
+`19f2126e24bb6ab1b96fc45f9ec4f31e6069a432` at PR #11 merge commit
+`3c265cea626744259b7c16d6c6f5896326cd87b5`. It includes D1–D10 with the D6
+current-account cold-tab decision. The owner reserved approval of any merge
+into main and production activation. The [T16A backlog](../.github/tasks/registration-single-contract-tasks.md#t16a)
+tracks implementation and the separate T21A integration evidence.
+
 The existing session kind and evidence profile agree at issuance and read.
 Preauthentication cannot cross the cookie boundary. Current MFA is rechecked
 under the existing account lock, and issuance rechecks the original preauth

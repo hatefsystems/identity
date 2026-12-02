@@ -989,7 +989,7 @@ SQL authority and T20 owns retirement of the existing opt-in contact-login path.
 
 | Section                         | Requirement                                                                                                                                                    |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: Blocked on explicit T16A CP02 approval; no authority changes.                                             |
+| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: CP02 approved. Runtime implementation authorized and in progress.                                         |
 | Objective                       | Make primary PostgreSQL the deciding authority for evidence, normal/preauth/session issuance, expiry and revocation.                                           |
 | Scope                           | Existing session/login services, durable evidence/session IDs/versions/deadlines, primary-only reads, full-policy issuance and fresh-login barrier-reset hook. |
 | Explicit out of scope           | Redis authority, replica-earned evidence, SQL+Redis atomicity, token prerequisite T42A or automatic reauthentication after unknown commit.                     |
@@ -1008,8 +1008,11 @@ SQL authority and T20 owns retirement of the existing opt-in contact-login path.
 The [authoritative CP02 design, revision 1](../../docs/t16a-cp02-session-authority-review.md)
 incorporates the owner's recommended selections for D1–D5 and D7–D10 and the D6
 cold-tab alternative. The [historical review](../../docs/t16a-cp02-final-architecture-review.md)
-records the input to that decision. Final artifact approval and runtime authorization
-are pending. T16 and T40B establish prior evidence/reader contracts only.
+records the input to that decision. On 2026-12-01 the project owner explicitly approved the final
+specification and authorized T16A runtime implementation on `t16a`. The
+approved main commit is `3c265cea626744259b7c16d6c6f5896326cd87b5` (PR #11)
+and the approved specification blob is `19f2126e24bb6ab1b96fc45f9ec4f31e6069a432`.
+Merge into main and production activation require separate approval. T16 and T40B establish prior evidence/reader contracts only.
 
 T16A owns the verified foundation and then the integrated session acceptance pass.
 The foundation verifies storage, locking, durable admission, normal/preauth
