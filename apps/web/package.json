@@ -14,6 +14,27 @@
         "dependsOn": ["^build"],
         "cache": false
       },
+      "build-sql-session-acceptance": {
+        "executor": "nx:run-commands",
+        "options": {
+          "cwd": "apps/web",
+          "command": "next build",
+          "env": { "NEXT_PUBLIC_LOGIN_ENABLED": "true", "NEXT_PUBLIC_SESSION_AUTHORITY_MODE": "sql" }
+        },
+        "dependsOn": ["^build"],
+        "cache": false
+      },
+      "test-sql-session-browser": {
+        "command": "node .github/scripts/sql-session-browser.mjs",
+        "dependsOn": [
+          "build-sql-session-acceptance",
+          { "projects": ["identity-api"], "target": "build" },
+          { "projects": ["identity-api"], "target": "build-portal-fixture" },
+          { "projects": ["identity-api"], "target": "build-deletion-notifier" }
+        ],
+        "cache": false,
+        "parallelism": false
+      },
       "page-gallery": {
         "command": "node tools/page-gallery/generate-page-gallery.mjs",
         "dependsOn": [],

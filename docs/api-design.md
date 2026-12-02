@@ -1004,3 +1004,23 @@ Missing, duplicate, oversized or unsupported values use English without changing
 authorization, routing, response codes or deadlines. The queued v2 intent freezes
 locale/template and v1 remains English. SMS.ir VERIFY uses the operator-configured
 provider template. See [localization](localization.md#notification-language-and-compatibility).
+
+### CP02 SQL session mode
+
+The staged T16A server accepts ordinary username/password login when enabled,
+named and discoverable passkey login with assertion UV, profile bootstrap,
+session listing, owner-scoped revocation and logout. Successful direct login
+returns 204, a host-only Strict Secure HttpOnly cookie and single canonical UUID
+headers `X-Portal-Subject` and `X-Portal-Session`. An MFA-required primary
+returns the existing bounded preauthentication response. Public MFA completion
+requires T21A integration. Human OAuth, administration, repair, contact-code
+issuance and unintegrated protected operations are closed in this mode.
+
+A warm browser sends the original key, the public SID in `X-Portal-Session`
+and `X-Portal-Bootstrap: 1` on its first GET of `/api/v1/users/me`. A cold
+document first proves HEAD on that path, receives both binding headers, then
+proves GET with a fresh JTI. Each request independently checks the SQL parent,
+role, version, key and deadlines. HEAD has no body. Neither bootstrap request
+renews idle activity. A mismatch ends the handoff and clears private state.
+Only an explicit pre-handler DPoP nonce challenge permits one retry. A lost
+commit acknowledgement returns uncertainty and withholds all delivery material.

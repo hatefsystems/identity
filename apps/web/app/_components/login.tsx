@@ -209,26 +209,27 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     onRestart?.();
   }
 
+  const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
   const terminal = ['unconfirmed', 'expired', 'closed', 'session'].includes(state.stage);
   return <div className="space-y-5">
     <noscript><p className="text-sm">{t('login.noScript')}</p></noscript>
     <div ref={feedback} tabIndex={-1} className="focus:outline-none" role="status" aria-live="polite" aria-atomic="true">
       {notice ? message(notice) : state.stage === 'expired' ? t('login.expired') :
         state.stage === 'closed' ? t('login.closed') : state.stage === 'session' ? t('login.checkingSession') :
-          state.stage === 'mfa' ? t('login.mfaRequired') : null}
+          state.stage === 'mfa' ? t(sqlSessions ? 'login.mfaUnavailable' : 'login.mfaRequired') : null}
     </div>
     {hydrated && !terminal && <>
       {state.stage === 'credentials' && <>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label={t('login.methods')}>
+        {!sqlSessions && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label={t('login.methods')}>
           <Button type="button" variant="outline" disabled={pending} aria-pressed={method === 'password'}
             onClick={() => setMethod('password')}>{t('login.passwordMethod')}</Button>
           <Button type="button" variant="outline" disabled={pending} aria-pressed={method === 'contact'}
             onClick={() => setMethod('contact')}>{t('login.contactMethod')}</Button>
-        </div>
+        </div>}
         <Credentials key={method} method={method} submit={(username, value) => perform(method === 'password' ? 'password' : 'request', value, username)} />
       </>}
       {state.stage === 'delivered' && <DeliveredCode channel={state.channel} submit={(code) => perform('delivered', code)} />}
-      {state.stage === 'mfa' && <TotpForm clearAfterSubmit submit={({ code }) => perform('mfa', code)} />}
+      {!sqlSessions && state.stage === 'mfa' && <TotpForm clearAfterSubmit submit={({ code }) => perform('mfa', code)} />}
     </>}
     {hydrated && state.stage !== 'credentials' && state.stage !== 'session' && <Button type="button" variant="outline"
       disabled={pending} onClick={restart} className="min-h-11 w-full">{t('login.restart')}</Button>}

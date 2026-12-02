@@ -54,8 +54,9 @@ These are current schema capabilities, not migrations implementing SEC01-SEC16.
 | 11      | `00011_contact_management.sql`                         |
 | 12      | `00012_private_profile_revision.sql`                    |
 | 13      | `00013_reject_whitespace_only_email.sql`                |
+| 14      | `00014_session_authority.sql`                          |
 
-Current `migrate up` applies known packaged versions through 13 in
+Current `migrate up` applies known packaged versions through 14 in
 `public.identity_schema_version`. ALL legacy `public.goose_db_version` targets
 are refused regardless of their version or apparent equivalence; untracked nonempty
 application schemas and contradictory histories also fail closed. There is no
@@ -83,7 +84,7 @@ the revision-aware API when reopening private-profile traffic.
    Wire formats and existing consumer-first v1/v2 compatibility rules are unchanged.
 3. Set the scoped migration `DATABASE_URL` and run `identity-api:migrate-status` then
    `identity-api:migrate-up` through workspace-local Nx. Status/version are read-only;
-   fresh `up` records versions 1 through 13. Repeated `up` verifies a no-op. Do not stamp, rename
+   fresh `up` records versions 1 through 14. Repeated `up` verifies a no-op. Do not stamp, rename
    or clear metadata after refusal. Verify packaged embedded inventory and final
    schema before starting compatible binaries.
 4. Provision separate non-owner roles, exact grants/RLS, approved governance, both
@@ -1779,3 +1780,48 @@ silently added to this plan and no lint negatives or test failures were waived.
 Production release still requires its separate dependency/security review and
 all manual/operator gates. No commit, push, deployed governance or production
 enablement occurred.
+
+### T16A staged SQL session runtime
+
+Migration 14 creates the `session_auth` schema. The original signed decisions,
+retention windows and changeover procedure remain in the
+[CP02 specification](t16a-cp02-session-authority-review.md). The process running
+with `SESSION_AUTHORITY_MODE=sql` uses one primary pool for deciding reads and
+writes. Functionality is limited to the routes in the
+[SQL session API contract](api-design.md#cp02-sql-session-mode).
+
+Provision distinct non-owner LOGIN NOINHERIT API and cleanup roles. The
+deployment migrator applies [the psql grant file](../apps/identity-api/db/roles/session.sql)
+with the existing logins as `api_role` and `cleanup_role`. The process checks
+effective ACLs, ownership, memberships, trigger identities and grant options on
+each physical connection. The API can read factor generation. T21A owns its
+writer. The cleanup login can only call the bounded definer routine. Run the
+server binary separately with `SESSION_AUTHORITY_MODE=sql-cleanup` and that
+login's `DATABASE_URL` to process at most 200 rows per transaction every minute.
+
+Each staged API process requires `DATABASE_URL`, `SESSION_AUTHORITY_CLUSTER`
+(PostgreSQL cluster_name), `SESSION_AUTHORITY_DATABASE`,
+`SESSION_AUTHORITY_ROLE`, `SESSION_AUTHORITY_FENCE_FILE` and
+`SESSION_AUTHORITY_FENCE_ID`. A separately controlled, read-only regular file
+contains the expected fence ID plus one newline. The controller must withdraw
+the mount on topology uncertainty. The installation supplies a high-entropy
+32-byte raw-base64url `SESSION_AUTHORITY_SCOPE_KEY` and, during rotation,
+`SESSION_AUTHORITY_PREVIOUS_SCOPE_KEY`. Maintain both throughout the longest
+applicable budget window or drain admission before rotating. Use the
+`NEXT_PUBLIC_SESSION_AUTHORITY_MODE=sql` web build for this installation.
+
+With identical RP, origin, password switch, proof and budget configuration,
+`SESSION_AUTHORITY_MODE=sql-fingerprint` prints the expected installation
+digest before opening any authority connection. Stage the reviewed value in the
+database owner's database-wide setting `identity.session_configuration_v1`.
+The worker receives it as `SESSION_AUTHORITY_INSTALLATION`. The checkout probe
+checks the database's stored setting directly, expected schema policy digest
+(API), writable target, local WAL durability, clock offset and external fence.
+An authority-affecting change requires the guarded policy transition and
+invalidation specified in CP02. A writable server or matching fence file alone
+cannot certify promotion, restore or acknowledged-write survival.
+
+No production route switch is included. Before activation, complete the
+old-writer fence, dependency and capacity evidence and the independent T42D
+quarantine and reconciliation gates. T23A owns any actual repair-barrier change.
+T27 remains enforced and T41C remains blocked.

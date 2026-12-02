@@ -52,7 +52,7 @@ func TestEmailWhitespaceMigrationPreservesNullableReaderAndQueuedBytes(t *testin
 	}
 	readAccounts()
 	before := readQueue()
-	if _, err := provider.Up(ctx); err == nil || !strings.Contains(err.Error(), "users_email_not_blank") {
+	if _, err := provider.UpTo(ctx, 13); err == nil || !strings.Contains(err.Error(), "users_email_not_blank") {
 		t.Fatal("migration accepted an existing whitespace-only value", err)
 	}
 	if version, err := provider.GetDBVersion(ctx); err != nil || version != 12 {
@@ -63,7 +63,7 @@ func TestEmailWhitespaceMigrationPreservesNullableReaderAndQueuedBytes(t *testin
 		t.Fatal("migration rewrote the invalid fixture", err)
 	}
 	execFixture(ctx, t, database, `DELETE FROM users WHERE display_name='Blank fixture'`)
-	if _, err := provider.Up(ctx); err != nil {
+	if _, err := provider.UpTo(ctx, 13); err != nil {
 		t.Fatal(err)
 	}
 	for _, value := range []string{"", " ", "\t\n", "\u0085", "\u00a0\u2003\u3000"} {

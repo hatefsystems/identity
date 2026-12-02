@@ -3,7 +3,8 @@ import { Overview } from './_components/overview';
 
 export async function generateMetadata() {
   const t = await getTranslations('portal.metadata');
-  return { title: t('overview') };
+  const auth = await getTranslations('auth');
+  return { title: { absolute: `${t('overview')} | ${auth('brand')}` } };
 }
 export default function DashboardPage() {
   return <Overview />;

@@ -268,10 +268,25 @@ type VerifyParams struct {
 	RequireNonce bool
 }
 
+// AtomicProofStore consumes a valid nonce and proof together on the authority.
+type AtomicProofStore interface {
+	Issue(context.Context, string, string) (string, error)
+	Consume(context.Context, string, *Proof, time.Duration, time.Duration) error
+}
+
+// NewAtomicValidator requires a nonce and consumes its proof in one durable transaction.
+func NewAtomicValidator(store AtomicProofStore) (*Validator, error) {
+	if store == nil {
+		return nil, ErrInvalidParams
+	}
+	return &Validator{atomic: store, maxAge: DefaultProofMaxAge, now: time.Now}, nil
+}
+
 // Validator performs the stateful validation of a parsed proof: the iat
 // acceptance window, single-use jti replay protection, optional ath binding,
 // and the DPoP-Nonce lifecycle.
 type Validator struct {
+	atomic AtomicProofStore
 	replay ReplayGuard
 	nonces NonceStore
 	maxAge time.Duration
@@ -332,7 +347,7 @@ func (v *Validator) Validate(ctx context.Context, compact string, params VerifyP
 		return nil, err
 	}
 	if v == nil || strings.TrimSpace(params.Realm) == "" || strings.TrimSpace(params.Method) == "" ||
-		canonicalURI(params.URL) == "" || (params.RequireNonce && v.nonces == nil) {
+		canonicalURI(params.URL) == "" || (params.RequireNonce && v.nonces == nil && v.atomic == nil) {
 		return nil, ErrInvalidParams
 	}
 	proof, err := ParseProof(compact)
@@ -373,6 +388,18 @@ func (v *Validator) Validate(ctx context.Context, compact string, params VerifyP
 
 	// All stateless checks precede both consuming operations. Only a verified
 	// scope can receive a nonce challenge, and challenges do not burn the jti.
+	if v.atomic != nil {
+		if !params.RequireNonce {
+			return nil, ErrInvalidParams
+		}
+		if proof.Nonce == "" {
+			return nil, &NonceChallenge{Realm: params.Realm, JKT: proof.JKT}
+		}
+		if err := v.atomic.Consume(ctx, params.Realm, proof, v.maxAge, clockSkewLeeway); err != nil {
+			return nil, err
+		}
+		return proof, nil
+	}
 	if params.RequireNonce {
 		if proof.Nonce == "" {
 			return nil, &NonceChallenge{Realm: params.Realm, JKT: proof.JKT}
@@ -404,8 +431,11 @@ func (v *Validator) IssueNonce(ctx context.Context, realm, jkt string) (string, 
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if v == nil || v.nonces == nil || strings.TrimSpace(realm) == "" || strings.TrimSpace(jkt) == "" {
+	if v == nil || (v.nonces == nil && v.atomic == nil) || strings.TrimSpace(realm) == "" || strings.TrimSpace(jkt) == "" {
 		return "", ErrInvalidParams
+	}
+	if v.atomic != nil {
+		return v.atomic.Issue(ctx, realm, jkt)
 	}
 	nonce, err := v.nonces.Issue(ctx, realm, jkt)
 	if err != nil {

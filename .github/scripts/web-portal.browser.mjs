@@ -2332,7 +2332,7 @@ export async function validatePortal(harness) {
   }
 }
 
-export { addAuthenticator, api, clean, freshTOTP, hidePortal, keyStorage, newContext, operationResponse, signIn, visit };
+export { addAuthenticator, api, clean, freshTOTP, hidePortal, keyStorage, newContext, noJavaScript, operationResponse, signIn, visit };
 
 export async function runPortalBrowser({
   directory = process.env.PORTAL_BROWSER_ARTIFACT_DIR,

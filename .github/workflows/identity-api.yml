@@ -673,6 +673,11 @@ jobs:
           PORTAL_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/portal-browser-evidence
         run: npm exec -- nx run web:test-portal-browser --skipNxCache
 
+      - name: Verify the SQL session handoff across two API replicas
+        env:
+          PORTAL_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/portal-browser-evidence
+        run: npm exec -- nx run web:test-sql-session-browser --skipNxCache
+
       - name: Upload sanitized portal evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

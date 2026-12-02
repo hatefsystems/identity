@@ -498,12 +498,22 @@ func (s *Service) FinishLoginVersioned(ctx context.Context, body []byte) (LoginR
 		return LoginResult{}, err
 	}
 
+	if _, sqlMode := s.challenges.(*SQLChallenges); sqlMode {
+		return LoginResult{}, ErrVerification
+	}
+	return s.verifyReservedLogin(ctx, pending, parsed, s.completeLogin)
+}
+
+type loginVerifierResult func(context.Context, db.User, *gowebauthn.Credential, string) (LoginResult, error)
+
+func (s *Service) verifyReservedLogin(ctx context.Context, pending PendingChallenge, parsed *protocol.ParsedCredentialAssertionData, finish loginVerifierResult) (LoginResult, error) {
 	var login LoginResult
+	var err error
 	switch pending.Flow {
 	case FlowLoginNamed:
-		login, err = s.finishNamedLogin(ctx, pending, parsed)
+		login, err = s.finishNamedLogin(ctx, pending, parsed, finish)
 	case FlowLoginDiscoverable:
-		login, err = s.finishDiscoverableLogin(ctx, pending, parsed)
+		login, err = s.finishDiscoverableLogin(ctx, pending, parsed, finish)
 	case FlowLoginMock:
 		// The caller completed a decoy. No signature over a credential that
 		// does not exist can verify, so this is simply "invalid credentials",
@@ -527,6 +537,7 @@ func (s *Service) finishNamedLogin(
 	ctx context.Context,
 	pending PendingChallenge,
 	parsed *protocol.ParsedCredentialAssertionData,
+	finish loginVerifierResult,
 ) (LoginResult, error) {
 	user, err := s.users.GetUserByID(ctx, pending.UserRef)
 	if err != nil {
@@ -559,7 +570,7 @@ func (s *Service) finishNamedLogin(
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %v", ErrVerification, err)
 	}
-	return s.completeLogin(ctx, user, cred, pending.EmailBinding)
+	return finish(ctx, user, cred, pending.EmailBinding)
 }
 
 // finishDiscoverableLogin completes a usernameless assertion.
@@ -576,6 +587,7 @@ func (s *Service) finishDiscoverableLogin(
 	ctx context.Context,
 	pending PendingChallenge,
 	parsed *protocol.ParsedCredentialAssertionData,
+	finish loginVerifierResult,
 ) (LoginResult, error) {
 	var (
 		resolved db.User
@@ -629,7 +641,7 @@ func (s *Service) finishDiscoverableLogin(
 	if resolved.ID == uuid.Nil {
 		return LoginResult{}, ErrVerification
 	}
-	return s.completeLogin(ctx, resolved, cred, "")
+	return finish(ctx, resolved, cred, "")
 }
 
 // resolveDiscoverableUser maps the user handle an authenticator reported back to

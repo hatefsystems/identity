@@ -61,6 +61,9 @@ func main() {
 // signal is received and a graceful shutdown completes. It is separated from
 // main so it can return errors instead of calling os.Exit directly.
 func run(logger *slog.Logger) (runErr error) {
+	if os.Getenv("SESSION_AUTHORITY_MODE") == "sql-cleanup" {
+		return runSessionCleanup(logger)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -77,6 +80,14 @@ func run(logger *slog.Logger) (runErr error) {
 	cfg.PortalOrigin, err = config.LoadPortal(cfg.Environment, oidcCfg.Issuer, webAuthnCfg.RPOrigins)
 	if err != nil {
 		return err
+	}
+
+	switch os.Getenv("SESSION_AUTHORITY_MODE") {
+	case "sql", "sql-fingerprint":
+		return runSQLSessions(cfg, webAuthnCfg, logger)
+	case "": // A fenced changeover is separately authorized per installation.
+	default:
+		return errors.New("main: unknown session authority mode")
 	}
 
 	clientRegistry, err := config.LoadClients(cfg.Environment)
@@ -295,16 +306,11 @@ func run(logger *slog.Logger) (runErr error) {
 	}()
 
 	// Capture attribution before ordinary security events cross the async boundary.
-	if pool != nil && os.Getenv(config.EnvBlindIndexPepper) != "" {
-		indexer, err := buildAuditIndexer()
-		if err != nil {
-			return err
-		}
-		auditRecorder, err = audit.NewIndexingRecorder(auditRecorder, db.New(pool), indexer, logger)
-		if err != nil {
-			return err
-		}
+	auditRecorder, err = withAuditIndex(auditRecorder, pool, logger)
+	if err != nil {
+		return err
 	}
+
 	adminDeps, err := buildAdminServices(cfg.Admin, cfg.Environment, pool, redisClient)
 	if err != nil {
 		return err
@@ -1391,6 +1397,17 @@ func buildPrivacyService(
 		slog.Bool("rate_limited", redisClient != nil),
 	)
 	return svc, pc.DeletionEnabled, nil
+}
+
+func withAuditIndex(recorder audit.Recorder, pool *pgxpool.Pool, logger *slog.Logger) (audit.Recorder, error) {
+	if pool == nil || os.Getenv(config.EnvBlindIndexPepper) == "" {
+		return recorder, nil
+	}
+	indexer, err := buildAuditIndexer()
+	if err != nil {
+		return nil, err
+	}
+	return audit.NewIndexingRecorder(recorder, db.New(pool), indexer, logger)
 }
 
 func buildAuditIndexer() (*blindindex.Indexer, error) {

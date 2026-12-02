@@ -1,0 +1,661 @@
+//go:build integration
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/dbprivilege"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
+)
+
+// Each pair of logins and the database are unique to this test. The actual
+// provisioning file, catalog probes and separately authenticated pools are used.
+func sessionRoleFixture(t *testing.T, f *realLoginFixture) (apiDSN, cleanupDSN string, identity session.PrimaryIdentity) {
+	t.Helper()
+	database := f.pool.Config().ConnConfig.Database
+	makeRole := func() (string, string) {
+		role := "session_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		quoted := pgx.Identifier{role}.Sanitize()
+		secret := uuid.NewString()
+		if _, err := f.pool.Exec(f.ctx, "CREATE ROLE "+quoted+" LOGIN NOINHERIT PASSWORD '"+secret+"'"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := f.pool.Exec(f.ctx, "DROP OWNED BY "+quoted+"; DROP ROLE "+quoted); err != nil {
+				t.Error("could not retire owned session test login", err)
+			}
+		})
+		u, err := url.Parse(os.Getenv("DATABASE_URL"))
+		if err != nil {
+			t.Fatal("invalid fixture URL")
+		}
+		u.Path = "/" + database
+		u.User = url.UserPassword(role, secret)
+		return role, u.String()
+	}
+	api, apiDSN := makeRole()
+	cleanup, cleanupDSN := makeRole()
+	grants, err := os.ReadFile("../../db/roles/session.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := strings.NewReplacer(`:"api_role"`, pgx.Identifier{api}.Sanitize(), `:"cleanup_role"`, pgx.Identifier{cleanup}.Sanitize()).Replace(string(grants))
+	if _, err = f.pool.Exec(f.ctx, sql); err != nil {
+		t.Fatal(err)
+	}
+	digest := session.InstallationDigest(f.browser.origin, "identity.example", "required", "150ms", "true", bytes.Repeat([]byte{9}, 32), bytes.Repeat([]byte{7}, 32))
+	if _, err = f.pool.Exec(f.ctx, "ALTER DATABASE "+pgx.Identifier{database}.Sanitize()+" SET identity.session_configuration_v1='"+hex.EncodeToString(digest[:])+"'"); err != nil {
+		t.Fatal(err)
+	}
+	id := session.PrimaryIdentity{Installation: digest, Cluster: "identity-acceptance", Database: database, Role: api, Fence: func(context.Context) error { return nil }}
+	return apiDSN, cleanupDSN, id
+}
+
+func sqlReplica(t *testing.T, f *realLoginFixture, pool *pgxpool.Pool, hook func(context.Context, pgx.Tx, session.FreshLogin) error) *Server {
+	t.Helper()
+	admission, err := session.NewSQLAdmission(session.PrimaryDB{Pool: pool}, "browser:"+f.browser.origin, bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator, err := dpop.NewAtomicValidator(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := username.NewStore(pool, f.cipher, f.names.Normalizer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := session.NewCookieCodec(session.CookieConfig{Name: session.DefaultCookieName, Secure: true, TTL: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := &session.SQLAuthority{FreshLoginHookTx: hook, VerifyContact: func(ctx context.Context, q *db.Queries, subject uuid.UUID) error {
+		ev, err := contactproof.Read(ctx, q, f.cipher, subject, contactproof.Email)
+		if err != nil {
+			return err
+		}
+		if ev == nil {
+			return session.ErrAccountIneligible
+		}
+		return nil
+	}}
+	q := db.New(pool)
+	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPDisplayName: "Identity", RPOrigins: []string{f.browser.origin}, ChallengeTTL: 5 * time.Minute, UserVerification: "required", MockChallengeKey: bytes.Repeat([]byte{9}, 32), AccountState: session.NewDBAccountState(pool)}, q, q, &webauthn.SQLChallenges{Admission: admission, RPID: "identity.example"}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(f.cipher)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(config.Config{Environment: "production", PortalOrigin: f.browser.origin}, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{WebAuthn: wa, SQLSessions: &SQLSessions{Login: &login.SQLLogin{Admission: admission, Authority: auth, Usernames: names}, Cookie: codec, Cipher: f.cipher, Ready: pool.Ping}, DPoPValidator: validator, PasswordLoginEnabled: true})
+}
+
+func sqlRequest(t *testing.T, s *Server, browser *portalTestClient, method, path string, body []byte, cookie *http.Cookie, sid string, bootstrap bool) *httptest.ResponseRecorder {
+	t.Helper()
+	send := func(nonce string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		browser.prepare(req)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		if sid != "" {
+			req.Header.Set(portalSessionHeader, sid)
+		}
+		if bootstrap {
+			req.Header.Set("X-Portal-Bootstrap", "1")
+		}
+		req.Header.Set(dpop.HeaderProof, browser.proof(t, req, nonce))
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		return w
+	}
+	w := send("")
+	if w.Code == 401 && w.Header().Get("WWW-Authenticate") == `DPoP error="use_dpop_nonce"` {
+		nonce := w.Header().Get("DPoP-Nonce")
+		if nonce == "" {
+			t.Fatal("missing challenge")
+		}
+		return send(nonce)
+	}
+	return w
+}
+
+func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	user := f.account(t, "password", false)
+	mfa := f.account(t, "password", true)
+	api, cleanup, id := sessionRoleFixture(t, f)
+	open := func() *pgxpool.Pool {
+		p, err := session.OpenSessionPrimary(f.ctx, api, id)
+		if err != nil {
+			t.Fatal("SQL API role readiness", err)
+		}
+		t.Cleanup(p.Close)
+		return p
+	}
+	p1, p2 := open(), open()
+	worker, err := pgxpool.New(f.ctx, cleanup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Close)
+	if err = dbprivilege.Check(f.ctx, worker, dbprivilege.Contract{Functions: []string{"session_auth.purge_expired(integer)"}}); err != nil {
+		t.Fatal("cleanup privilege contract", err)
+	}
+	for _, q := range []string{"DELETE FROM session_auth.attempt WHERE false", "UPDATE session_auth.primary_evidence SET verified=verified WHERE false", "INSERT INTO session_auth.factor_generation DEFAULT VALUES", "SELECT session_auth.purge_expired(1)"} {
+		_, e := p1.Exec(f.ctx, q)
+		var pgerr *pgconn.PgError
+		if !errors.As(e, &pgerr) || pgerr.Code != "42501" {
+			t.Fatalf("expected insufficient privilege, got %v", e)
+		}
+	}
+	if _, err = worker.Exec(f.ctx, "SELECT FROM session_auth.browser_session"); err == nil {
+		t.Fatal("cleanup login read private sessions")
+	}
+	var purged int
+	if err = worker.QueryRow(f.ctx, "SELECT session_auth.purge_expired(200)").Scan(&purged); err != nil || purged != 0 {
+		t.Fatal("empty purge", purged, err)
+	}
+	var firstHooks atomic.Int32
+	s1 := sqlReplica(t, f, p1, func(ctx context.Context, tx pgx.Tx, login session.FreshLogin) error {
+		var state string
+		if err := tx.QueryRow(ctx, "SELECT state FROM session_auth.attempt WHERE attempt_id=$1", login.Attempt).Scan(&state); err != nil {
+			return err
+		}
+		if state != "direct" {
+			return errors.New("normal disposition missing inside hook")
+		}
+		firstHooks.Add(1)
+		return nil
+	})
+	s2 := sqlReplica(t, f, p2, nil)
+	signIn := func(s *Server, a realLoginAccount) *httptest.ResponseRecorder {
+		b, err := json.Marshal(map[string]string{"username": a.name, "password": a.secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sqlRequest(t, s, f.browser, "POST", "/api/v1/auth/login", b, nil, "", false)
+	}
+	normal := signIn(s1, user)
+	if normal.Code != 204 || normal.Header().Get("X-Portal-Subject") != user.user.ID.String() || firstHooks.Load() != 1 {
+		t.Fatalf("normal login status %d, hook %d", normal.Code, firstHooks.Load())
+	}
+	sid := normal.Header().Get(portalSessionHeader)
+	cookies := normal.Result().Cookies()
+	if _, err = uuid.Parse(sid); err != nil || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatal("invalid normal delivery")
+	}
+	cookie := cookies[0]
+	lastSeen := func() time.Time {
+		var at time.Time
+		if err := f.pool.QueryRow(f.ctx, "SELECT last_seen FROM session_auth.browser_session WHERE sid=$1", sid).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	initial := lastSeen()
+	for _, method := range []string{"HEAD", "GET"} {
+		intent := ""
+		if method == "GET" {
+			intent = sid
+		}
+		r := sqlRequest(t, s2, f.browser, method, "/api/v1/users/me", nil, cookie, intent, method == "GET")
+		if r.Code != 200 {
+			t.Fatalf("cross-replica %s status %d", method, r.Code)
+		}
+		if method == "HEAD" && (r.Body.Len() != 0 || r.Header().Get(portalSessionHeader) != sid || r.Header().Get("X-Portal-Subject") != user.user.ID.String()) {
+			t.Fatal("HEAD binding or body")
+		}
+	}
+	if !lastSeen().Equal(initial) {
+		t.Fatal("bootstrap renewed idle")
+	}
+	if r := sqlRequest(t, s2, f.browser, "GET", "/api/v1/users/me", nil, cookie, uuid.NewString(), true); r.Code != 409 {
+		t.Fatalf("wrong SID %d", r.Code)
+	}
+	second := signIn(s2, user)
+	if second.Code != 204 || second.Header().Get(portalSessionHeader) == sid {
+		t.Fatalf("independent login %d", second.Code)
+	}
+	if r := sqlRequest(t, s1, f.browser, "DELETE", "/api/v1/users/me/sessions/"+second.Header().Get(portalSessionHeader), nil, cookie, sid, false); r.Code != 204 {
+		t.Fatalf("owner revocation %d", r.Code)
+	}
+	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, second.Result().Cookies()[0], "", false); r.Code != 401 {
+		t.Fatalf("revoked session %d", r.Code)
+	}
+	pending := signIn(s1, mfa)
+	if pending.Code != 200 || len(pending.Result().Cookies()) != 0 || pending.Header().Get(portalSessionHeader) != "" || firstHooks.Load() != 1 {
+		t.Fatalf("preauth disposition %d", pending.Code)
+	}
+	for _, path := range []string{"/api/v1/auth/login/mfa", "/api/v1/auth/login/code/request", "/api/v1/auth/webauthn/register/verify"} {
+		r := sqlRequest(t, s1, f.browser, "POST", path, []byte("{}"), cookie, sid, false)
+		if r.Code != 404 && r.Code != 405 {
+			t.Fatalf("unintegrated route %s status %d", path, r.Code)
+		}
+	}
+	failing := sqlReplica(t, f, p1, func(context.Context, pgx.Tx, session.FreshLogin) error { return errors.New("abort staged login") })
+	r := signIn(failing, user)
+	if r.Code < 400 || r.Header().Get("Set-Cookie") != "" || r.Header().Get(portalSessionHeader) != "" {
+		t.Fatal("rollback released authority")
+	}
+	var n int
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", user.user.ID).Scan(&n); err != nil || n != 2 {
+		t.Fatal("rollback graph", n, err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "INSERT INTO roles(id,description) VALUES('session_test_operator','fixture')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "INSERT INTO user_roles(user_id,role_id) VALUES($1,'session_test_operator')", user.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, cookie, "", false); r.Code != 401 {
+		t.Fatal("promoted subject retained a normal parent")
+	}
+	if r := signIn(s2, user); r.Code != 401 || r.Header().Get("Set-Cookie") != "" {
+		t.Fatal("privileged login used the ordinary branch")
+	}
+
+}
+
+func TestSQLPasskeyAndPreauthConcurrencyIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	subject := f.account(t, "dual", true)
+	passkeys := &realPasswordFixture{realLoginFixture: f}
+	authenticator := passkeys.authenticator(t, subject)
+	api, _, id := sessionRoleFixture(t, f)
+	open := func() *Server {
+		p, err := session.OpenSessionPrimary(f.ctx, api, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+		return sqlReplica(t, f, p, nil)
+	}
+	one, two := open(), open()
+	begin := func(account realLoginAccount, named bool) *protocol.CredentialAssertion {
+		body := []byte("{}")
+		if named {
+			body, _ = json.Marshal(map[string]string{"email": *account.user.Email})
+		}
+		r := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", body, nil, "", false)
+		if r.Code != 200 {
+			t.Fatalf("begin SQL passkey %d", r.Code)
+		}
+		options := new(protocol.CredentialAssertion)
+		if err := json.Unmarshal(r.Body.Bytes(), options); err != nil {
+			t.Fatal(err)
+		}
+		return options
+	}
+	finish := func(s *Server, body []byte) *httptest.ResponseRecorder {
+		return sqlRequest(t, s, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", body, nil, "", false)
+	}
+	ordinary := f.account(t, "dual", false)
+	ordinaryKey := passkeys.authenticator(t, ordinary)
+	for _, named := range []bool{true, false} {
+		r := finish(two, passkeys.assertion(t, ordinaryKey, begin(ordinary, named), true))
+		if r.Code != http.StatusNoContent || len(r.Result().Cookies()) != 1 || r.Header().Get("X-Portal-Subject") != ordinary.user.ID.String() {
+			t.Fatalf("ordinary UV assertion (named=%t) status %d", named, r.Code)
+		}
+	}
+	if r := finish(two, passkeys.assertion(t, authenticator, begin(subject, true), false)); r.Code < 400 || r.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("presence-only status %d", r.Code)
+	}
+	body := passkeys.assertion(t, authenticator, begin(subject, false), true)
+	result := make(chan *httptest.ResponseRecorder, 2)
+	for _, api := range []*Server{one, two} {
+		go func() { result <- finish(api, body) }()
+	}
+	winners := 0
+	var pending struct {
+		Handle string `json:"preauthentication"`
+	}
+	for range 2 {
+		r := <-result
+		if r.Code == 200 {
+			winners++
+			if err := json.Unmarshal(r.Body.Bytes(), &pending); err != nil {
+				t.Fatal(err)
+			}
+		} else if r.Code < 400 {
+			t.Fatalf("unexpected passkey outcome %d", r.Code)
+		}
+		if r.Header().Get("Set-Cookie") != "" {
+			t.Fatal("MFA-required passkey released cookie")
+		}
+	}
+	if winners != 1 || pending.Handle == "" {
+		t.Fatalf("expected one successful primary, got %d", winners)
+	}
+	var count int64
+	if err := f.pool.QueryRow(f.ctx, "SELECT sign_count FROM webauthn_credentials WHERE id=$1", authenticator.id).Scan(&count); err != nil || count != int64(passkeys.count) {
+		t.Fatal("counter and disposition", count, err)
+	}
+	key, err := session.DecodeThumbprint(f.browser.jkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []session.CodeKey{{Version: 2, Key: bytes.Repeat([]byte{2}, 32)}, {Version: 1, Key: bytes.Repeat([]byte{1}, 32)}}
+	a := one.deps.SQLSessions.Login.Authority
+	primary := one.deps.SQLSessions.Login.Admission.Primary
+	alternate := two.deps.SQLSessions.Login.Admission.Primary
+	if _, err = a.ReservePreauth(f.ctx, primary, pending.Handle, bytes.Repeat([]byte{3}, 32), "012345", keys); err == nil {
+		t.Fatal("wrong JKT claimed source")
+	}
+	claim, err := a.ReservePreauth(f.ctx, primary, pending.Handle, key, "012345", keys)
+	if err != nil {
+		t.Fatal("reserve", err)
+	}
+	if err = session.RejectPreauth(f.ctx, alternate, claim); err != nil {
+		t.Fatal("definitive rejection", err)
+	}
+	if _, err = a.ReservePreauth(f.ctx, alternate, pending.Handle, key, "012345", keys[:1]); !errors.Is(err, session.ErrAccountIneligible) {
+		t.Fatal("rotated replay", err)
+	}
+	claim, err = a.ReservePreauth(f.ctx, alternate, pending.Handle, key, "000001", keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	if err = f.pool.QueryRow(f.ctx, "SELECT attempts FROM session_auth.preauth WHERE attempt_id=$1", claim.Source).Scan(&attempts); err != nil || attempts != 3 {
+		t.Fatal("durable charges", attempts, err)
+	}
+
+	// T21A owns the real factor verifier. Its transaction seam is exercised
+	// using an explicit enabled-generation and matcher-result fixture here.
+	if _, err = f.pool.Exec(f.ctx, "INSERT INTO session_auth.factor_generation VALUES($1,1,true)", subject.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	var delivered session.SQLDelivery
+	err = primary.Transaction(f.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, e := session.LockSQLAccountTx(ctx, tx, claim.Subject, false); e != nil {
+			return e
+		}
+		q := db.New(tx)
+		if _, e := q.LockSessionAttempt(ctx, claim.Source); e != nil {
+			return e
+		}
+		if _, e := q.LockSessionPreauth(ctx, claim.Source); e != nil {
+			return e
+		}
+		at, e := q.SessionDecisionTime(ctx)
+		if e != nil {
+			return e
+		}
+		step := at.Time.Unix() / 30
+		if e = q.RecordAcceptedStep(ctx, db.RecordAcceptedStepParams{Account: claim.Subject, Generation: 1, Step: step, Accepted: at, ValidThrough: pgtype.Timestamptz{Time: time.Unix((step+2)*30, 0), Valid: true}, Purpose: "login", SourceID: claim.Source}); e != nil {
+			return e
+		}
+		delivered, e = a.CompleteNormalTx(ctx, tx, claim.Subject, claim.Source, claim.Owner, key, session.Metadata{})
+		if e != nil {
+			return e
+		}
+		return session.CheckDecisionDeadlineTx(ctx, tx, delivered.DecisionUntil)
+	})
+	if err != nil || delivered.Cookie == "" {
+		t.Fatal("fixture finalizer", err)
+	}
+	if _, err = a.ReservePreauth(f.ctx, primary, pending.Handle, key, "000002", keys); err == nil {
+		t.Fatal("spent preauth reusable")
+	}
+	r := sqlRequest(t, two, f.browser, "HEAD", "/api/v1/users/me", nil, &http.Cookie{Name: session.DefaultCookieName, Value: delivered.Cookie, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}, "", false)
+	if r.Code != 200 {
+		t.Fatalf("completed fixture parent %d", r.Code)
+	}
+	if _, err = f.pool.Exec(f.ctx, "UPDATE session_auth.factor_generation SET generation=generation+1 WHERE account=$1", claim.Subject); err != nil {
+		t.Fatal(err)
+	}
+	r = sqlRequest(t, two, f.browser, "HEAD", "/api/v1/users/me", nil, &http.Cookie{Name: session.DefaultCookieName, Value: delivered.Cookie, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}, "", false)
+	if r.Code != 401 {
+		t.Fatalf("replaced generation %d", r.Code)
+	}
+}
+
+// lostCommitConn injects a transport failure on the single COMMIT following a
+// successful normal-login hook. The database independently witnesses whether
+// that commit arrived; neither outcome can release a cookie to the HTTP caller.
+type lostCommitConn struct {
+	net.Conn
+	arm          *atomic.Bool
+	committed    bool
+	discardReply atomic.Bool
+}
+
+func (c *lostCommitConn) Write(data []byte) (int, error) {
+	if len(data) > 5 && data[0] == 'Q' && bytes.EqualFold(data[5:], []byte("commit\x00")) && c.arm.CompareAndSwap(true, false) {
+		if !c.committed {
+			_ = c.Close()
+			return 0, net.ErrClosed
+		}
+		c.discardReply.Store(true)
+	}
+	return c.Conn.Write(data)
+}
+func (c *lostCommitConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.discardReply.Load() && n > 0 {
+		_ = c.Close()
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+func TestSQLSessionUnknownCommitIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	user := f.account(t, "password", false)
+	dsn, _, id := sessionRoleFixture(t, f)
+	seed, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := seed.Config()
+	seed.Close()
+	for _, committed := range []bool{false, true} {
+		cfg := base.Copy()
+		var armed atomic.Bool
+		dial := cfg.ConnConfig.DialFunc
+		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &lostCommitConn{Conn: conn, arm: &armed, committed: committed}, nil
+		}
+		p, err := pgxpool.NewWithConfig(f.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Ping(f.ctx); err != nil {
+			t.Fatal("warm restricted fault-injection connection", err)
+		}
+		api := sqlReplica(t, f, p, func(context.Context, pgx.Tx, session.FreshLogin) error { armed.Store(true); return nil })
+		body, err := json.Marshal(map[string]string{"username": user.name, "password": user.secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := sqlRequest(t, api, f.browser, "POST", "/api/v1/auth/login", body, nil, "", false)
+		p.Close()
+		if armed.Load() || r.Code != 503 || !strings.Contains(r.Body.String(), "unknown") || len(r.Result().Cookies()) != 0 || r.Header().Get(portalSessionHeader) != "" || r.Header().Get("X-Portal-Subject") != "" {
+			t.Fatalf("uncertain commit before/after=%v, still armed=%v, status=%d, unknown=%v, cookie=%v", committed, armed.Load(), r.Code, strings.Contains(r.Body.String(), "unknown"), len(r.Result().Cookies()) > 0)
+		}
+		var n int
+		if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", user.user.ID).Scan(&n); err != nil || n != 0 && !committed || n != 1 && committed {
+			t.Fatal("commit witness", n, err)
+		}
+	}
+}
+
+func TestSQLSessionRetentionAndPrimaryFencesIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	api, cleanup, id := sessionRoleFixture(t, f)
+	wrong := id
+	wrong.Installation[0] ^= 1
+	if p, err := session.OpenSessionPrimary(f.ctx, api, wrong); err == nil {
+		p.Close()
+		t.Fatal("different installation admitted")
+	}
+	writable := atomic.Bool{}
+	writable.Store(true)
+	id.Fence = func(context.Context) error {
+		if !writable.Load() {
+			return session.ErrStoreUnavailable
+		}
+		return nil
+	}
+	p, err := session.OpenSessionPrimary(f.ctx, api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	writable.Store(false)
+	if err = p.Ping(f.ctx); err == nil {
+		t.Fatal("withdrawn external fence allowed checkout")
+	}
+	writable.Store(true)
+	u, err := url.Parse(cleanup)
+	if err != nil {
+		t.Fatal("invalid fixture URL")
+	}
+	id.Role = u.User.Username()
+	worker, err := session.OpenCleanupPrimary(f.ctx, cleanup, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	// Historical records imported as an already-expired fixture, with the
+	// normal primary's triggers enabled for all cleanup and contention checks.
+	subject := f.account(t, "password", false)
+	tx, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(f.ctx) }()
+	if _, err = tx.Exec(f.ctx, "SET LOCAL session_replication_role=replica"); err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.New()
+	_, err = tx.Exec(f.ctx, `INSERT INTO session_auth.attempt(attempt_id,request_hash,flow,account,version,policy_revision,key,binding,opened,deadline,reserved,state)
+    VALUES($1,sha256(uuid_send($1)),'password',$2,0,1,sha256(uuid_send($1)),uuid_send($1),now()-interval '2 days',now()-interval '2 days'+interval '5 min',$3,'rejected')`, attempt, subject.user.ID, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	purge := func() int {
+		var n int
+		if err := worker.QueryRow(f.ctx, "SELECT session_auth.purge_expired(200)").Scan(&n); err != nil {
+			t.Fatal("bounded cleanup", err)
+		}
+		return n
+	}
+	locked, err := p.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = locked.Rollback(f.ctx) }()
+	if _, err = session.LockSQLAccountTx(f.ctx, locked, subject.user.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := purge(); got != 0 {
+		t.Fatal("busy graph purged", got)
+	}
+	if err = locked.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := purge(); got != 1 {
+		t.Fatal("released graph retained", got)
+	}
+	if got := purge(); got != 0 {
+		t.Fatal("duplicate purge", got)
+	}
+	if _, err := f.pool.Exec(f.ctx, "GRANT DELETE ON session_auth.nonce TO "+pgx.Identifier{p.Config().ConnConfig.User}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	id.Role = p.Config().ConnConfig.User
+	if unsafe, err := session.OpenSessionPrimary(f.ctx, api, id); err == nil {
+		unsafe.Close()
+		t.Fatal("excess DELETE grant admitted")
+	}
+}
+
+func TestSQLSessionExpiryAfterWaitIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	dsn, _, id := sessionRoleFixture(t, f)
+	pool, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	primary := session.PrimaryDB{Pool: pool}
+	admission, err := session.NewSQLAdmission(primary, "browser:"+f.browser.origin, bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := session.DecodeThumbprint(f.browser.jkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	digest, err := session.CapabilityDigest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The test owns a shorter-lived nonce. Hold its row beyond the deadline,
+	// within the regular 200ms lock budget, while a second role tries to spend it.
+	if _, err = f.pool.Exec(f.ctx, "INSERT INTO session_auth.nonce(nonce_hash,realm,key,expires) VALUES($1,$2,$3,clock_timestamp()+interval '120 milliseconds')", digest, admission.Realm, key); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(f.ctx) }()
+	if _, err = hold.Exec(f.ctx, "SELECT FROM session_auth.nonce WHERE nonce_hash=$1 FOR UPDATE", digest); err != nil {
+		t.Fatal(err)
+	}
+	proof := &dpop.Proof{JKT: f.browser.jkt, JTI: "waited-proof", Nonce: raw, IssuedAt: time.Now()}
+	done := make(chan error, 1)
+	go func() { done <- admission.Consume(f.ctx, admission.Realm, proof, time.Minute, 5*time.Second) }()
+	if _, err = hold.Exec(f.ctx, "SELECT pg_sleep(0.14)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = hold.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err == nil {
+		t.Fatal("post-wait expiry admitted a proof")
+	}
+	var used bool
+	if err = f.pool.QueryRow(f.ctx, "SELECT EXISTS(SELECT FROM session_auth.proof_use) OR EXISTS(SELECT FROM session_auth.nonce WHERE spent IS NOT NULL)").Scan(&used); err != nil || used {
+		t.Fatal("invalid nonce/proof commit", err)
+	}
+}

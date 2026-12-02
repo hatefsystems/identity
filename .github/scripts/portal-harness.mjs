@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { access, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { createServer as tcpServer } from 'node:net';
@@ -287,7 +287,7 @@ export function failureCategories(output) {
 export function browserFailure(error, stage = 'unknown') {
   const kind = error?.name === 'AssertionError' ? 'assertion' : 'operation';
   const location = typeof error?.stack === 'string'
-    ? error.stack.match(/(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|login-browser)\.mjs:\d+:\d+/)?.[0]
+    ? error.stack.match(/(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|login-browser)\.mjs:\d+:\d+/)?.[0]
     : undefined;
   const checkpoint = /^[a-z-]{1,64}$/.test(stage) ? stage : 'unknown';
   // Browser exception messages can embed full Cookie/DPoP/grant headers or DOM
@@ -490,7 +490,7 @@ async function confirmNoDetachedDescendants(child, lifecycle) {
   throw new Error('Owned descendants outlived the integration runner');
 }
 
-export async function startPortalServices({ integration = false, lifecycle, internal = false } = {}) {
+export async function startPortalServices({ integration = false, lifecycle, internal = false, sqlSessions = false } = {}) {
   assert(!(internal && integration), 'Private browser services cannot use the restartable integration broker');
   const runID = randomBytes(16).toString('hex');
   const name = `portal-browser-${runID}`;
@@ -514,7 +514,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       const id = restartBroker ? 'admin-test-nats' : `${name}-${suffix}`;
       // Docker reassigns automatic host bindings on restart. Explicit bindings
       // must be owned via create before a potentially failing port-binding start.
-      const hostPorts = restartBroker ? await freePorts(ports.length) : ports.map(() => '');
+      const hostPorts = (restartBroker || sqlSessions) ? await freePorts(ports.length) : ports.map(() => '');
       if (restartBroker) assert.equal(new Set(hostPorts).size, ports.length, 'Disposable broker ports overlapped');
       const owned = createOwnedDockerResource('container', ['--name', id, '--network', name,
         '--label', restartBroker ? 'ldp.task=6.3' : 'ldp.task=7.5',
@@ -533,7 +533,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       }));
       return { id, containerID: owned.id, ports: exposed };
     };
-    const postgres = await container('postgres', [5432], 'postgres:16-alpine', [], {
+    const postgres = await container('postgres', [5432], 'postgres:16-alpine', ['postgres', '-c', 'cluster_name=identity-acceptance'], {
       POSTGRES_USER: 'portal', POSTGRES_PASSWORD: password, POSTGRES_DB: database,
     });
     const redis = await container('redis', [6379], 'redis:7-alpine', [
@@ -559,7 +559,34 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     if (internal) return { runID, close, network: name, internalEnvironment, environment: null,
       privateServices: Object.fromEntries([['postgres', postgres, 5432], ['redis', redis, 6379], ['nats', nats, 4222]]
         .map(([kind, value, port]) => [kind, { id: value.containerID, hostname: value.id, port }])) };
-    return { runID, close, network: name, internalEnvironment, environment: {
+    // These controls only exist for this run's freshly created containers.
+    // The test runner never accepts a database DSN or Docker ID from a caller.
+    const sqlControl = sqlSessions ? {
+      query(input) {
+        lifecycle.check();
+        const result = spawnSync('docker', ['exec','-i',postgres.containerID,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','portal','-d',database],
+          {input, encoding:'utf8',timeout:15000,maxBuffer:16384});
+        assert(!result.error && result.status===0,'Disposable session database operation failed');
+        return result.stdout.trim();
+      },
+      setCache(state, token, subject, sid) {
+        if (state==='forged') {
+          assert(/^[A-Za-z0-9_-]{43}$/.test(token) && canonicalUUID(subject) && canonicalUUID(sid));
+          const digest=createHash('sha256').update(token).digest('base64url');
+          operation(['exec',redis.containerID,'redis-cli','HSET','identity:session:v1:token:'+digest,
+            'id',sid,'user_id',subject,'kind','normal']);
+        }
+        else if (state==='flush') operation(['exec',redis.containerID,'redis-cli','FLUSHDB']);
+        else if (state==='down') operation(['stop',redis.containerID]);
+        else if (state==='up') operation(['start',redis.containerID]);
+        else throw new Error('Unknown run-owned cache operation');
+      },
+      setDatabase(up) {
+        assert.equal(typeof up,'boolean');
+        operation([up?'start':'stop',postgres.containerID]);
+      },
+    } : undefined;
+    return { runID, close, sqlControl, network: name, internalEnvironment, environment: {
       DATABASE_URL: `postgres://portal:${password}@127.0.0.1:${postgres.ports[5432]}/${database}?sslmode=disable`,
       REDIS_URL: `redis://127.0.0.1:${redis.ports[6379]}/0`,
       NATS_URL: `nats://127.0.0.1:${nats.ports[4222]}`,
@@ -781,11 +808,12 @@ export async function runPortalIntegrationSuites({ invocation = integrationInvoc
   return report;
 }
 
-export async function startPortalHarness({ admin = false, login = false, firstPasskey = false } = {}) {
+export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false } = {}) {
   assert.equal(typeof admin, 'boolean', 'Admin harness mode must be explicit');
   assert.equal(typeof login, 'boolean', 'Login harness mode must be explicit');
   assert.equal(typeof firstPasskey, 'boolean', 'First-passkey harness mode must be explicit');
   assert(!firstPasskey || login && !admin, 'First-passkey probe requires an isolated password-login harness');
+  assert(!sqlSessions || (login && !admin && !firstPasskey), 'SQL browser requires a dedicated login harness');
   let apiBinary = resolve(backend, 'bin/identity-api');
   let fixtureBinary = resolve(backend, 'bin/portal-fixture');
   let notifierBinary = resolve(backend, 'bin/deletion-notifier');
@@ -902,7 +930,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       publisherBinary = publisherExecutable;
       legalBinary = legalExecutable;
     }
-    const services = await startPortalServices({ lifecycle });
+    const services = await startPortalServices({ lifecycle, sqlSessions });
     cleanup.push(services.close);
     const { runID } = services;
     const storeEnv = {
@@ -1228,6 +1256,33 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         STEPUP_TOKEN_TTL: '20s',
       } : {}),
     };
+    if (sqlSessions) {
+      const fixtureDB = new URL(storeEnv.DATABASE_URL);
+      const database = fixtureDB.pathname.slice(1);
+      assert.equal(database, 'portal_browser_'+runID);
+      const password = randomBytes(32).toString('hex');
+      const fence = randomBytes(32).toString('hex');
+      const mount = resolve(temporary,'session-fence');
+      await writeFile(mount, fence+'\n', {mode:0o400,flag:'wx'});
+      Object.assign(apiEnvironment, {
+        SESSION_AUTHORITY_MODE:'sql', SESSION_AUTHORITY_CLUSTER:'identity-acceptance',
+        SESSION_AUTHORITY_DATABASE: database, SESSION_AUTHORITY_ROLE:'session_fixture_api',
+        SESSION_AUTHORITY_FENCE_ID:fence, SESSION_AUTHORITY_FENCE_FILE:mount,
+        SESSION_AUTHORITY_SCOPE_KEY:randomBytes(32).toString('base64url'),
+        SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',LOGIN_EMAIL_ENABLED:'false',
+      });
+      const digest = spawnSync(apiBinary,[],{cwd:backend, env:{...cleanEnvironment(),...apiEnvironment,SESSION_AUTHORITY_MODE:'sql-fingerprint'},
+        encoding:'utf8',timeout:10000,maxBuffer:8192});
+      assert(digest.status===0 && /^[a-f0-9]{64}\n$/.test(digest.stdout),'Invalid replica configuration fingerprint');
+      const grants = await readFile(resolve(backend,'db/roles/session.sql'),'utf8');
+      services.sqlControl.query(`CREATE ROLE session_fixture_api LOGIN NOINHERIT PASSWORD '${password}';
+        CREATE ROLE session_fixture_cleanup LOGIN NOINHERIT;
+        ALTER DATABASE "${database}" SET identity.session_configuration_v1='${digest.stdout.trim()}';
+        ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}`);
+      fixtureDB.username='session_fixture_api'; fixtureDB.password=password;
+      apiEnvironment.DATABASE_URL=fixtureDB.href;
+      secrets.push(password,fence,fixtureDB.href);
+    }
     secrets.push(...secretEnvironmentValues(apiEnvironment));
     let lookupFixture;
     let signer;
@@ -1290,7 +1345,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       }
     };
     startAPIs();
-    startNotifier();
+    if (!sqlSessions) startNotifier();
     start(
       'Next production',
       process.execPath,
@@ -1341,6 +1396,16 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       assert(code === 0 && signal === null, 'Owned signer did not exit cleanly');
       retired.add(signer);
     };
+    const waitForAPIs = async () => {
+      for (const port of apiPorts) await waitForPortal(async () => {
+        assertHealthy();
+        try {
+          const response = await fetch(`http://127.0.0.1:${port}${sqlSessions ? '/readyz' : '/healthz'}`, { signal: AbortSignal.timeout(1000), redirect: 'error' });
+          await response.arrayBuffer();
+          return response.ok;
+        } catch { return false; }
+      }, 'owned API configuration');
+    };
     const restartAPIs = async () => {
       for (const child of apiChildren) {
         retired.add(child);
@@ -1349,14 +1414,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => { throw new Error('Owned API did not stop'); })]);
       }
       startAPIs();
-      for (const port of apiPorts) await waitForPortal(async () => {
-        assertHealthy();
-        try {
-          const response = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1000), redirect: 'error' });
-          await response.arrayBuffer();
-          return response.ok;
-        } catch { return false; }
-      }, 'owned API configuration');
+      await waitForAPIs();
     };
     const setLegalLookup = async (enabled) => {
       assert(admin && typeof enabled === 'boolean' && canonicalUUID(lookupFixture), 'Invalid owned legal startup scenario');
@@ -1388,7 +1446,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     lifecycle.check();
     starting = false;
-    return { runID, origin, tlsSPKI, fixture, mail, captureJSON, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, setLoginEmail, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
+    return { runID, origin, tlsSPKI, fixture, mail, captureJSON, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, setLoginEmail, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
   } catch (error) {
     try { diagnostics(); } finally { await close(); }
     throw error;

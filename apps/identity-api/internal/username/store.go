@@ -312,6 +312,19 @@ func (s *Store) Lookup(ctx context.Context, input string) (uuid.UUID, error) {
 		return uuid.Nil, ErrUnavailable
 	}
 	defer rollbackUsername(tx)
+	id, err := s.LookupTx(ctx, tx, input)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return uuid.Nil, ErrUnavailable
+	}
+	return id, nil
+}
+
+// LookupTx validates the identifier against the namespace in the caller's
+// transaction and retains its shared policy guard through the decision.
+func (s *Store) LookupTx(ctx context.Context, tx pgx.Tx, input string) (uuid.UUID, error) {
 	authority, err := s.GuardAuthority(ctx, tx)
 	if err != nil {
 		return uuid.Nil, err
@@ -333,9 +346,6 @@ func (s *Store) Lookup(ctx context.Context, input string) (uuid.UUID, error) {
 		return uuid.Nil, err
 	}
 	if stored.SecurityName() != value.SecurityName() {
-		return uuid.Nil, ErrUnavailable
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, ErrUnavailable
 	}
 	return row.ID, nil

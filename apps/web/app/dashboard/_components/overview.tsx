@@ -11,6 +11,8 @@ import { errorMessage, isAborted, throwIfAborted } from '../../_lib/portal/error
 import { controlClass, DateLabel, Feedback, linkClass, PageHeading, Panel } from './controls';
 import { usePortal } from './portal-provider';
 
+const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
+
 export function Overview() {
   const t = useTranslations();
   const format = useFormatter();
@@ -25,6 +27,7 @@ export function Overview() {
   const [error, setError] = useState<Message>('');
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (sqlSessions) return;
     const controller = new AbortController();
     setError('');
     setSummary(null);
@@ -79,7 +82,7 @@ export function Overview() {
                 .join('') || profile.status}
             </dd>
           </div>
-          <div>
+          {!sqlSessions && <div>
             <dt className="text-muted-foreground">{t('portal.overview.username')}</dt>
             <dd className="mt-1 break-words font-medium" data-username-private>
               {username === undefined
@@ -88,13 +91,13 @@ export function Overview() {
                   ? <bdi dir="auto">{username.display}</bdi>
                   : t('portal.overview.usernameAbsent')}
             </dd>
-          </div>
+          </div>}
         </dl>
-        <Link href="/dashboard/profile" className={linkClass}>
-          {t('portal.overview.edit')}
+        <Link href={sqlSessions ? "/dashboard/sessions" : "/dashboard/profile"} className={linkClass}>
+          {t(sqlSessions ? 'portal.overview.manageSessions' : 'portal.overview.edit')}
         </Link>
       </Panel>
-      <Feedback error={error} status={!summary && !error ? t('portal.overview.loading') : ''} />
+      <Feedback error={error} status={!sqlSessions && !summary && !error ? t('portal.overview.loading') : ''} />
       {error && (
         <Button
           type="button"

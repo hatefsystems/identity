@@ -906,3 +906,81 @@ it('snapshots the validated presentation locale before asynchronous proof genera
     'fa-IR'
   );
 });
+
+describe('SQL session bootstrap', () => {
+  const subject = '11111111-2222-4333-8444-555555555555';
+  const sid = '22222222-3333-4444-8555-666666666666';
+  const headers = { 'X-Portal-Subject': subject, 'X-Portal-Session': sid };
+  const expected = () => ({ ...profile(), id: subject, session: { ...profile().session, id: sid } });
+  const sqlClient = (fetcher: jest.Mock, binding = { generation: 0 }) =>
+    new PortalClient({ origin, fetcher, getKey: async () => key, binding });
+
+  it('carries the warm login across client handoff and pins the first GET', async () => {
+    const binding = { generation: 0 };
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { status: 204, headers }))
+      .mockResolvedValueOnce(json(expected()));
+    const prior = sqlClient(fetcher, binding);
+    await prior.loginVerify({}, new AbortController().signal);
+    prior.dispose();
+    const next = sqlClient(fetcher, binding);
+    expect((await next.bootstrap()).id).toBe(subject);
+    expect(fetcher.mock.calls.map(([, r]) => r.method)).toEqual(['POST', 'GET']);
+    const request = fetcher.mock.calls[1][1];
+    expect(request.headers.get('X-Portal-Session')).toBe(sid);
+    expect(request.headers.get('X-Portal-Bootstrap')).toBe('1');
+    next.dispose();
+  });
+
+  it('uses independent HEAD and GET proofs on cold bootstrap, including an empty Chromium stream', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(new Uint8Array(), { headers }))
+      .mockResolvedValueOnce(json(expected()));
+    const client = sqlClient(fetcher);
+    await client.bootstrap();
+    const proofs = fetcher.mock.calls.map(([, req]) =>
+      JSON.parse(Buffer.from(req.headers.get('DPoP').split('.')[1], 'base64url').toString()));
+    expect(proofs.map(p => p.htm)).toEqual(['HEAD','GET']);
+    expect(proofs[0].jti).not.toEqual(proofs[1].jti);
+    expect(fetcher.mock.calls[0][1].headers.get('X-Portal-Session')).toBeNull();
+    expect(fetcher.mock.calls[1][1].headers.get('X-Portal-Session')).toBe(sid);
+    client.dispose();
+  });
+
+  it.each([{}, { ...headers, 'X-Portal-Subject': subject+', '+subject }, { ...headers, 'X-Portal-Session': '00000000-0000-0000-0000-000000000000' }])(
+    'requires a single canonical binding on the cold HEAD', async values => {
+      const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { headers: values as HeadersInit }));
+      const client = sqlClient(fetcher);
+      await expect(client.bootstrap()).rejects.toMatchObject({ code:'invalid_response' });
+      await expect(client.bootstrap()).rejects.toMatchObject({ code:'session_required' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(client.profile).toBeUndefined();
+      client.dispose();
+    }
+  );
+
+  it('clears private data on account switch between HEAD and GET and requires a deliberate login', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { headers }))
+      .mockResolvedValueOnce(json({ ...expected(), id:sid }));
+    const client = sqlClient(fetcher);
+    await expect(client.bootstrap()).rejects.toMatchObject({code:'session_changed'});
+    await expect(client.bootstrap()).rejects.toMatchObject({code:'session_required'});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(client.profile).toBeUndefined();
+    client.dispose();
+  });
+
+  it('discards a late cold response after a new client takes over', async () => {
+    const binding = {generation:0};
+    let deliver!: (r:Response) => void;
+    let sent!: () => void;
+    const started = new Promise<void>(resolve => {sent=resolve});
+    const fetcher = jest.fn(() => new Promise<Response>(resolve => {deliver=resolve;sent()}));
+    const prior = sqlClient(fetcher,binding);
+    const response = prior.bootstrap();
+    await started;
+    const next = sqlClient(jest.fn(),binding);
+    deliver(new Response(null,{headers}));
+    await expect(response).rejects.toMatchObject({code:'session_changed'});
+    expect(binding).toEqual({generation:2});
+    prior.dispose(); next.dispose();
+  });
+});
