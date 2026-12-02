@@ -257,6 +257,28 @@ Go protobuf (4 files) `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd31
 and TypeScript protobuf (3 files) `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`.
 Registration used API image `sha256:c640d9b92682effbd74699421d838a0752206df4856733a071501a4b7bbec045`.
 
+## T16A SQL session foundation verification
+
+The owner approved CP02 revision 1 at main commit
+`3c265cea626744259b7c16d6c6f5896326cd87b5`, specification blob
+`19f2126e24bb6ab1b96fc45f9ec4f31e6069a432`. The branch implementation is
+[commit a0ed3ee](https://github.com/hatefsystems/identity/commit/a0ed3ee327e7a66604692d58d8741dabbe8194a1).
+The evidence below covers disposable systems.
+
+| Gate | Command or run | Observed result |
+| --- | --- | --- |
+| Browser handoff and failure | `npm exec -- nx run web:test-sql-session-browser --skipNxCache` on `a0ed3ee327e7a66604692d58d8741dabbe8194a1` | Production Chromium completed both locales, light and dark, five viewports each and 20 structurally masked screenshots. Warm and cold substitutions returned 409. Preferences and bootstrap preserved idle time. Missing key, no-JavaScript, cache corruption/flush/outage/restart, both API restarts and SQL outage/restart passed. The two API processes each served 12 profile GET requests. Teardown completed. |
+| Source and generated inputs | Browser report `sql-session-evidence.json` | Source SHA-256 `de290b9d8a5e8279da6115e574308632027156a0206da4818a0ab097393dc4f8`. SQLC (33 files) `09cb08a8d405eaa3a1bbbf0499ed14d84ceb62314f58f8e4d559b5d2d88a9e7b`. Go protobuf (4) `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`. TypeScript protobuf (3) `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`. |
+| Database, security, and concurrency | Disposable services, Nx-wrapped `go test -tags=integration -race -p=1 -count=1 -run '^TestSQL(Session\|Passkey)' ./internal/server` on the implementation tree | Two restricted API pools, one winner for a shared assertion, independent ordinary sessions, actual UV, pending MFA, transactional fixture finalization, policy/generation changes, post-wait expiry, restricted cleanup and both commit-acknowledgement outcomes passed. The database witnessed zero or one committed session in the respective acknowledgement cases. Neither response released a cookie or identity binding. Teardown completed. |
+| Hosted repository gates | [Initial dispatch](https://github.com/hatefsystems/identity/actions/runs/46927772389) | 29 jobs passed. The two database cells reported the same privacy FK inventory failure, their aggregate failed, and the Persian concurrent-tab test stopped the existing portal browser job before its SQL step. The separate local SQL browser result above passed. |
+
+The MFA evidence uses a fixture that inserts the matched step inside the caller's
+transaction. Full-policy acceptance requires T21A's actual factor verifier on
+the combined source. T23A owns recovery-barrier mutation. T42D owns independent
+failover and disaster-recovery acceptance. T27 remains enforced and T41C remains
+blocked. Independent accessibility, physical-device, capacity, deployed-ingress
+and production changeover evidence remain open.
+
 ## T40B Security-event Reader Foundation
 
 T13 [technical reader evidence](optional-email-readers.md#verification) and its

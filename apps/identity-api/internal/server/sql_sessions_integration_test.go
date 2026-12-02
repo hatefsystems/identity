@@ -204,6 +204,16 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 		}
 		return sqlRequest(t, s, f.browser, "POST", "/api/v1/auth/login", b, nil, "", false)
 	}
+	// A fully valid session from the former manager, including the current
+	// browser's proof key and the live account version, has no SQL parent.
+	legacy := &realPasswordFixture{realLoginFixture: f}
+	old, oldCookies := legacy.issue(t, user, session.MethodPassword)
+	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, oldCookies[0], "", false); r.Code != 401 || r.Header().Get(portalSessionHeader) != "" {
+		t.Fatalf("Redis-only session reached SQL discovery, status %d", r.Code)
+	}
+	if r := sqlRequest(t, s1, f.browser, "GET", "/api/v1/users/me", nil, oldCookies[0], old.ID, true); r.Code != 401 {
+		t.Fatalf("Redis-only session reached private GET, status %d", r.Code)
+	}
 	normal := signIn(s1, user)
 	if normal.Code != 204 || normal.Header().Get("X-Portal-Subject") != user.user.ID.String() || firstHooks.Load() != 1 {
 		t.Fatalf("normal login status %d, hook %d", normal.Code, firstHooks.Load())
@@ -254,6 +264,17 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	pending := signIn(s1, mfa)
 	if pending.Code != 200 || len(pending.Result().Cookies()) != 0 || pending.Header().Get(portalSessionHeader) != "" || firstHooks.Load() != 1 {
 		t.Fatalf("preauth disposition %d", pending.Code)
+	}
+	var pendingWire struct {
+		Handle string `json:"preauthentication"`
+	}
+	if json.Unmarshal(pending.Body.Bytes(), &pendingWire) != nil || pendingWire.Handle == "" {
+		t.Fatal("missing preauthentication")
+	}
+	pendingCookie := *cookie
+	pendingCookie.Value = pendingWire.Handle
+	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, &pendingCookie, "", false); r.Code != http.StatusUnauthorized || r.Header().Get(portalSessionHeader) != "" {
+		t.Fatal("preauthentication reached normal discovery")
 	}
 	for _, path := range []string{"/api/v1/auth/login/mfa", "/api/v1/auth/login/code/request", "/api/v1/auth/webauthn/register/verify"} {
 		r := sqlRequest(t, s1, f.browser, "POST", path, []byte("{}"), cookie, sid, false)
@@ -522,6 +543,19 @@ func TestSQLSessionRetentionAndPrimaryFencesIntegration(t *testing.T) {
 		p.Close()
 		t.Fatal("different installation admitted")
 	}
+	// A read-only authenticated connection is ineligible even if the external
+	// controller still reports an exclusive writer and the identity matches.
+	readOnly, err := url.Parse(api)
+	if err != nil {
+		t.Fatal("invalid fixture URL")
+	}
+	options := readOnly.Query()
+	options.Set("default_transaction_read_only", "on")
+	readOnly.RawQuery = options.Encode()
+	if p, err := session.OpenSessionPrimary(f.ctx, readOnly.String(), id); err == nil {
+		p.Close()
+		t.Fatal("read-only endpoint admitted")
+	}
 	writable := atomic.Bool{}
 	writable.Store(true)
 	id.Fence = func(context.Context) error {
@@ -657,5 +691,80 @@ func TestSQLSessionExpiryAfterWaitIntegration(t *testing.T) {
 	var used bool
 	if err = f.pool.QueryRow(f.ctx, "SELECT EXISTS(SELECT FROM session_auth.proof_use) OR EXISTS(SELECT FROM session_auth.nonce WHERE spent IS NOT NULL)").Scan(&used); err != nil || used {
 		t.Fatal("invalid nonce/proof commit", err)
+	}
+}
+
+func TestSQLSessionConcurrentActorChangeIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	dsn, _, id := sessionRoleFixture(t, f)
+	open := func() *Server {
+		p, e := session.OpenSessionPrimary(f.ctx, dsn, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(p.Close)
+		return sqlReplica(t, f, p, nil)
+	}
+	writer, reader := open(), open()
+	for _, change := range []string{"revocation", "promotion"} {
+		t.Run(change, func(t *testing.T) {
+			account := f.account(t, "password", false)
+			body, err := json.Marshal(map[string]string{"username": account.name, "password": account.secret})
+			if err != nil {
+				t.Fatal(err)
+			}
+			issued := sqlRequest(t, writer, f.browser, "POST", "/api/v1/auth/login", body, nil, "", false)
+			if issued.Code != 204 || len(issued.Result().Cookies()) != 1 {
+				t.Fatalf("login status %d", issued.Code)
+			}
+			sid, cookie := issued.Header().Get(portalSessionHeader), issued.Result().Cookies()[0]
+			hold, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hold.Rollback(f.ctx) }()
+			if _, err = session.LockSQLAccountTx(f.ctx, hold, account.user.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if change == "promotion" {
+				_, err = hold.Exec(f.ctx, "INSERT INTO roles(id,description) VALUES('concurrent_session_operator','fixture')")
+				if err == nil {
+					_, err = hold.Exec(f.ctx, "INSERT INTO user_roles(user_id,role_id) VALUES($1,'concurrent_session_operator')", account.user.ID)
+				}
+			} else {
+				_, err = hold.Exec(f.ctx, "UPDATE session_auth.browser_session SET revoked=clock_timestamp() WHERE sid=$1", sid)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- sqlRequest(t, reader, f.browser, "GET", "/api/v1/users/me", nil, cookie, sid, false) }()
+			// Release only when PostgreSQL witnesses the request waiting on this
+			// transaction. The provisional parent was live in the other replica.
+			wait, cancel := context.WithTimeout(f.ctx, time.Second)
+			defer cancel()
+			for {
+				var blocked bool
+				err = f.pool.QueryRow(wait, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid)))", hold.Conn().PgConn().PID()).Scan(&blocked)
+				if err != nil {
+					t.Fatal("contended decision did not reach its lock", err)
+				}
+				if blocked {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			if err = hold.Commit(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			result := <-done
+			if result.Code != http.StatusUnauthorized || result.Header().Get(portalSessionHeader) != "" || len(result.Result().Cookies()) != 0 {
+				t.Fatalf("stale actor admitted after %s, status %d", change, result.Code)
+			}
+			var untouched bool
+			if err = f.pool.QueryRow(f.ctx, "SELECT last_seen=issued FROM session_auth.browser_session WHERE sid=$1", sid).Scan(&untouched); err != nil || !untouched {
+				t.Fatal("denied actor renewed idle", err)
+			}
+		})
 	}
 }

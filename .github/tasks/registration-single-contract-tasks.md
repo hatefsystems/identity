@@ -989,7 +989,7 @@ SQL authority and T20 owns retirement of the existing opt-in contact-login path.
 
 | Section                         | Requirement                                                                                                                                                    |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: CP02 approved. Runtime implementation authorized and in progress.                                         |
+| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: CP02 approved. SQL foundation implemented on t16a. Verification in progress.                                         |
 | Objective                       | Make primary PostgreSQL the deciding authority for evidence, normal/preauth/session issuance, expiry and revocation.                                           |
 | Scope                           | Existing session/login services, durable evidence/session IDs/versions/deadlines, primary-only reads, full-policy issuance and fresh-login barrier-reset hook. |
 | Explicit out of scope           | Redis authority, replica-earned evidence, SQL+Redis atomicity, token prerequisite T42A or automatic reauthentication after unknown commit.                     |
@@ -1018,7 +1018,7 @@ T16A owns the verified foundation and then the integrated session acceptance pas
 The foundation verifies storage, locking, durable admission, normal/preauth
 isolation, parent lookup and the finalizer on disposable SQL. T21A supplies the
 real MFA adapter for integrated acceptance. Dormant delivery or a closed route
-does not pass positive criteria. The full T16A gate inventory is open.
+does not pass positive criteria. The [source-bound foundation evidence](../../docs/security-testing-and-readiness.md#t16a-sql-session-foundation-verification) records observed results. Full-policy acceptance awaits T21A.
 
 ### T17
 
