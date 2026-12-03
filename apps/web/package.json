@@ -28,6 +28,7 @@
         "command": "node .github/scripts/sql-session-browser.mjs",
         "dependsOn": [
           "build-sql-session-acceptance",
+          { "projects": ["schemas"], "target": "generate" },
           { "projects": ["identity-api"], "target": "build" },
           { "projects": ["identity-api"], "target": "build-portal-fixture" },
           { "projects": ["identity-api"], "target": "build-deletion-notifier" }
