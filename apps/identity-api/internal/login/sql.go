@@ -51,31 +51,31 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 	id, reservation := uuid.New(), uuid.New()
 	hash := session.RequestDigest(s.Admission.Realm, "POST /api/v1/auth/login", key, proof.JTI)
 	var user db.User
+	var account uuid.NullUUID
 	var usernameBinding []byte
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		subject, err := s.Usernames.LookupTx(ctx, tx, name)
 		if err != nil && !errors.Is(err, username.ErrNotFound) && !errors.Is(err, username.ErrInvalidUsername) {
 			return err
 		}
+		user, err = session.LockSQLSourceScopeTx(ctx, tx, uuid.NullUUID{UUID: subject, Valid: subject != uuid.Nil})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		q := db.New(tx)
 		p := db.BeginSessionAttemptParams{AttemptID: id, RequestHash: hash, Flow: "decoy", PolicyRevision: 1, Key: key, Binding: hash}
-		if subject != uuid.Nil {
-			user, err = q.GetUserByID(ctx, subject)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && user.PasswordHash != nil {
+			p.Flow = "password"
+			account = uuid.NullUUID{UUID: user.ID, Valid: true}
+			p.Account = account
+			p.Version = &user.AuthVersion
+			normalized, err := s.Usernames.NormalizeLookup(name)
+			if err != nil {
 				return err
 			}
-			if user.Status == "active" && !user.DeletedAt.Valid && user.PasswordHash != nil {
-				p.Flow = "password"
-				p.Account = uuid.NullUUID{UUID: user.ID, Valid: true}
-				p.Version = &user.AuthVersion
-				normalized, err := s.Usernames.NormalizeLookup(name)
-				if err != nil {
-					return err
-				}
-				binding := normalized.Key()
-				usernameBinding = binding[:]
-				p.Binding = usernameBinding
-			}
+			binding := normalized.Key()
+			usernameBinding = binding[:]
+			p.Binding = usernameBinding
 		}
 		p.Opened, err = q.SessionDecisionTime(ctx)
 		if err != nil {
@@ -85,14 +85,16 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		if err = q.BeginSessionAttempt(ctx, p); err != nil {
 			return err
 		}
-		_, err = q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: id, Owner: reservation, Jkt: key, Revision: 1})
-		return err
+		if _, err = q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: id, Owner: reservation, Jkt: key, Revision: 1}); err != nil {
+			return err
+		}
+		return session.CheckDecisionDeadlineTx(ctx, tx, p.Deadline.Time)
 	})
 	if err != nil {
 		return session.SQLDelivery{}, sqlLoginError(err)
 	}
 	matched := false
-	if user.PasswordHash != nil && user.Status == "active" {
+	if account.Valid {
 		matched, err = password.VerifyContext(ctx, secret, *user.PasswordHash)
 	} else {
 		err = password.DummyVerifyContext(ctx, secret)
@@ -102,26 +104,16 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		return session.SQLDelivery{}, ErrUnavailable
 	}
 	if !matched {
-		err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			n, e := db.New(tx).RejectSessionAttempt(ctx, db.RejectSessionAttemptParams{AttemptID: id, Reserved: uuid.NullUUID{UUID: reservation, Valid: true}})
-			if e != nil {
-				return e
-			}
-			if n != 1 {
-				return ErrInvalidCredentials
-			}
-			return nil
-		})
-		if err != nil {
-			return session.SQLDelivery{}, sqlLoginError(err)
-		}
-		return session.SQLDelivery{}, ErrInvalidCredentials
+		return session.SQLDelivery{}, sqlLoginError(errors.Join(ErrInvalidCredentials, session.RejectSQLSource(ctx, s.Admission.Primary, account, id, reservation)))
 	}
 	decision := session.PrimaryDecision{Source: id, Reservation: reservation, Subject: user.ID, Key: key, Version: user.AuthVersion,
 		RequiresMFA: user.IsMfaEnabled, Verified: verified, Method: session.MethodPassword, SourceBinding: usernameBinding, PasswordHash: *user.PasswordHash, Metadata: meta}
 	var delivery session.SQLDelivery
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		owner, err := s.Usernames.LookupTx(ctx, tx, name)
+		if errors.Is(err, username.ErrNotFound) || errors.Is(err, username.ErrInvalidUsername) {
+			return ErrInvalidCredentials
+		}
 		if err != nil {
 			return err
 		}
@@ -135,6 +127,9 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		return session.CheckDecisionDeadlineTx(ctx, tx, delivery.DecisionUntil)
 	})
 	if err != nil {
+		if errors.Is(sqlLoginError(err), ErrInvalidCredentials) {
+			err = errors.Join(err, session.RejectSQLSource(ctx, s.Admission.Primary, account, id, reservation))
+		}
 		return session.SQLDelivery{}, sqlLoginError(err)
 	}
 	return delivery, nil

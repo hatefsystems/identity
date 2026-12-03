@@ -75,6 +75,24 @@ it.each(['en', 'fa-IR'] as const)('does no work on mount and bootstraps once bef
   storage.forEach((spy) => expect(spy).not.toHaveBeenCalled());
 });
 
+it('starts a fresh SQL client on a deliberate password retry', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, NEXT_PUBLIC_SESSION_AUTHORITY_MODE: 'sql' });
+  render(<Login />);
+  enter(copy.en.username, 'username');
+  enter(copy.en.password, 'fixture');
+  const form = screen.getByRole('form', { name: copy.en.passwordForm });
+  api.request.mockRejectedValueOnce(new PortalError('invalid_credentials', 401));
+  await act(async () => fireEvent.submit(form));
+  expect(PortalClient).toHaveBeenCalledTimes(1);
+
+  enter(copy.en.password, 'fixture retry');
+  answer(undefined, 204);
+  fireEvent.submit(form);
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard'));
+  expect(PortalClient).toHaveBeenCalledTimes(2);
+  expect(api.request).toHaveBeenCalledTimes(2);
+});
+
 it.each(['email', 'sms'] as const)('preserves %s delivery state, original expiry and control identity across locale switches; completes converted codes in place', async (channel) => {
   const view = (locale: 'en' | 'fa-IR') => <I18nTestProvider locale={locale}><Login /></I18nTestProvider>;
   const result = render(view('en'));

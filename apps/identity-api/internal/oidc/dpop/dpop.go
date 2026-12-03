@@ -41,6 +41,9 @@ const TypDPoP = "dpop+jwt"
 // MaxProofSize bounds the compact proof before decoding or signature work.
 const MaxProofSize = 16 * 1024
 
+// MaxAtomicJTIBytes bounds the durable proof identity before nonce allocation.
+const MaxAtomicJTIBytes = 1024
+
 // DefaultProofMaxAge bounds how old a proof's iat may be. Proofs are meant to
 // be created per-request and are short-lived. Replay retention also includes
 // clockSkewLeeway and the inclusive final acceptance instant.
@@ -391,6 +394,9 @@ func (v *Validator) Validate(ctx context.Context, compact string, params VerifyP
 	if v.atomic != nil {
 		if !params.RequireNonce {
 			return nil, ErrInvalidParams
+		}
+		if len(proof.JTI) > MaxAtomicJTIBytes {
+			return nil, ErrMalformedProof
 		}
 		if proof.Nonce == "" {
 			return nil, &NonceChallenge{Realm: params.Realm, JKT: proof.JKT}

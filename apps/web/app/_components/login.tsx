@@ -91,6 +91,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
   const t = useTranslations('auth');
   const message = useMessage();
   const router = useRouter();
+  const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
   const [hydrated, setHydrated] = useState(false);
   const [method, setMethod] = useState<'password' | 'contact'>('password');
   const [state, setState] = useState<LoginState>(() => initialCoordinator?.state ?? { stage: 'credentials' });
@@ -152,15 +153,22 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     busy.current = true;
     setPending(true);
     setNotice('');
+    const freshPassword = sqlSessions && operation === 'password';
+    if (freshPassword) {
+      active.current?.controller.abort();
+      active.current?.coordinator?.dispose();
+      active.current = null;
+    }
     const lifetime: { controller: AbortController; coordinator?: LoginCoordinator } =
       active.current ?? { controller: new AbortController() };
     active.current = lifetime;
     let issuedSession = false;
     try {
       if (!lifetime.coordinator) {
+        if (freshPassword) lifetime.coordinator = new LoginCoordinator(new PortalClient());
         await browserKey(true, lifetime.controller.signal);
         throwIfAborted(lifetime.controller.signal);
-        lifetime.coordinator = new LoginCoordinator(new PortalClient());
+        lifetime.coordinator ??= new LoginCoordinator(new PortalClient());
       }
       const coordinator = lifetime.coordinator;
       try {
@@ -209,7 +217,6 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     onRestart?.();
   }
 
-  const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
   const terminal = ['unconfirmed', 'expired', 'closed', 'session'].includes(state.stage);
   return <div className="space-y-5">
     <noscript><p className="text-sm">{t('login.noScript')}</p></noscript>

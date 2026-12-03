@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -54,10 +55,21 @@ func (p PrimaryDB) Transaction(ctx context.Context, run func(context.Context, pg
 	if err = run(decision, tx); err != nil {
 		return err
 	}
-	if err = tx.Commit(decision); err != nil {
-		return ErrSQLCommitUnknown
+	return classifySQLCommit(tx.Commit(decision))
+}
+
+func classifySQLCommit(err error) error {
+	if err == nil || errors.Is(err, pgx.ErrTxCommitRollback) {
+		return err
 	}
-	return nil
+	// A server rejection of COMMIT is definitive unless it reports an
+	// unknown statement outcome. Treat transport signals conservatively:
+	// retryability does not acknowledge a rollback.
+	var rejection *pgconn.PgError
+	if errors.As(err, &rejection) && rejection.Severity == "ERROR" && rejection.Code != "40003" {
+		return err
+	}
+	return ErrSQLCommitUnknown
 }
 
 func framedDigest(h hash.Hash, parts ...[]byte) []byte {
@@ -125,8 +137,11 @@ func (s *SQLAdmission) Issue(ctx context.Context, realm, jkt string) (string, er
 
 // Consume spends a live nonce and binds the proof identity in the same commit.
 func (s *SQLAdmission) Consume(ctx context.Context, realm string, proof *dpop.Proof, age, skew time.Duration) error {
-	if realm != s.Realm || proof == nil || len(proof.JTI) == 0 || len(proof.JTI) > 1024 || age != time.Minute || skew != 5*time.Second {
+	if realm != s.Realm || proof == nil || age != time.Minute || skew != 5*time.Second {
 		return dpop.ErrInvalidParams
+	}
+	if proof.JTI == "" || len(proof.JTI) > dpop.MaxAtomicJTIBytes {
+		return dpop.ErrMalformedProof
 	}
 	key, err := DecodeThumbprint(proof.JKT)
 	if err != nil {

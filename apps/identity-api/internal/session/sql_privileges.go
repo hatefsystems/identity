@@ -30,7 +30,7 @@ func SQLRoleContract() dbprivilege.Contract {
 		t("session_auth.attempt", "attempt_id request_hash challenge_hash flow account version begin_epoch policy_revision key binding opened deadline", "account version reserved state"),
 		t("session_auth.primary_evidence", "attempt_id account version policy_revision category key method credential_ref credential_generation uv verified requires_mfa", ""),
 		t("session_auth.preauth", "attempt_id account handle_hash issued expires", "attempts claim state ended"),
-		t("session_auth.completion", "attempt_id account mechanism factor_generation step factor_at completed", ""),
+		t("session_auth.completion", "attempt_id account mechanism factor_generation step factor_at completed claim", ""),
 		t("session_auth.browser_session", "sid cookie_hash attempt_id account issued last_seen idle_until absolute_until ip user_agent", "last_seen idle_until revoked"),
 		t("session_auth.nonce", "nonce_hash realm key expires", "spent"),
 		t("session_auth.proof_use", "realm key jti_hash accepted valid_through", ""),
@@ -53,7 +53,8 @@ func SQLRoleContract() dbprivilege.Contract {
 	for _, name := range []string{"attempt", "primary_evidence", "preauth", "completion", "browser_session"} {
 		guards = append(guards, dbprivilege.Guard{Table: "session_auth." + name, Name: "session_graph", Function: "session_auth.check_graph()", Type: 29})
 	}
-	return dbprivilege.Contract{Tables: tables, Guards: guards, Sequences: []string{"public.account_auth_epoch_seq"}}
+	guards = append(guards, dbprivilege.Guard{Table: "public.users", Name: "session_authority_account_purge", Function: "session_auth.before_account_erasure()", Type: 11})
+	return dbprivilege.Contract{Tables: tables, Guards: guards, Functions: []string{"session_auth.capture_discoverable_epoch()"}}
 }
 
 // PrimaryIdentity is provisioned out of band. Fence must attest the exclusive
@@ -114,8 +115,8 @@ func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, moni
 	return nil
 }
 
-// OpenSessionPrimary performs identity and ACL checks on every new physical
-// connection. Checkout rechecks writer eligibility and the external fence.
+// OpenSessionPrimary checks writer eligibility, guarding schema, effective ACLs
+// and the external fence on every checkout, including a new connection's first.
 func OpenSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
 	return openCheckedPrimary(ctx, dsn, id, true)
 }
@@ -139,18 +140,19 @@ func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api
 		cfg.MaxConns = 1
 	}
 	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "on"
-	cfg.ConnConfig.RuntimeParams["search_path"] = "pg_catalog,public"
-	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
-		if err := id.check(ctx, c, api, &monitor); err != nil {
-			return err
-		}
-		if api {
-			return dbprivilege.Check(ctx, c, SQLRoleContract())
-		}
-		return dbprivilege.Check(ctx, c, dbprivilege.Contract{Functions: []string{"session_auth.purge_expired(integer)"}})
-	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = "pg_catalog,public,pg_temp"
 	cfg.PrepareConn = func(ctx context.Context, c *pgx.Conn) (bool, error) {
 		if err := id.check(ctx, c, api, &monitor); err != nil {
+			return false, err
+		}
+		contract := dbprivilege.Contract{Functions: []string{"session_auth.purge_expired(integer)"}}
+		if api {
+			contract = SQLRoleContract()
+		}
+		if err := dbprivilege.Check(ctx, c, contract); err != nil {
+			return false, err
+		}
+		if err := checkSessionSchema(ctx, c); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -164,6 +166,48 @@ func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api
 		return nil, ErrStoreUnavailable
 	}
 	return pool, nil
+}
+
+// Check the guard properties that the shared per-login ACL probe does not cover.
+func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
+	var safe bool
+	err := c.QueryRow(ctx, `WITH owners AS (
+      SELECT oid,rolname FROM pg_catalog.pg_roles r
+      WHERE rolname IN ('identity_session_owner','identity_session_expirer')
+        AND NOT (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member=r.oid)
+    ), ns AS (
+      SELECT n.* FROM pg_catalog.pg_namespace n JOIN owners o ON o.oid=nspowner
+      WHERE nspname='session_auth' AND o.rolname='identity_session_owner'
+        AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(nspacl) a WHERE a.grantee=0)
+    ), fks AS (
+      SELECT f.* FROM pg_catalog.pg_constraint f
+      WHERE f.contype='f' AND f.connamespace=(SELECT oid FROM ns)
+    ) SELECT (SELECT count(*) FROM owners)=2 AND EXISTS (SELECT FROM ns)
+      AND (SELECT count(*) FROM fks)=11
+      AND NOT EXISTS (SELECT FROM fks f WHERE NOT f.convalidated OR f.condeferrable OR f.confdeltype<>'r'
+        OR (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgconstraint=f.oid
+              AND t.tgisinternal AND t.tgenabled IN ('O','A'))<>4)
+      AND (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+            WHERE c.relnamespace=(SELECT oid FROM ns) AND t.tgname='session_graph' AND t.tgdeferrable AND t.tginitdeferred
+              AND t.tgenabled IN ('O','A') AND t.tgtype=29 AND t.tgfoid='session_auth.check_graph()'::regprocedure)=5
+      AND EXISTS (SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid='public.users'::regclass
+        AND t.tgname='session_authority_account_purge' AND t.tgfoid='session_auth.before_account_erasure()'::regprocedure
+        AND t.tgtype=11 AND t.tgenabled IN ('O','A'))
+      AND NOT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace=(SELECT oid FROM ns)
+        AND (c.relowner<>(SELECT nspowner FROM ns) OR c.relrowsecurity))
+      AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc p LEFT JOIN owners o ON o.oid=p.proowner
+        WHERE p.pronamespace=(SELECT oid FROM ns) AND (
+          o.rolname IS DISTINCT FROM CASE WHEN p.proname IN ('purge_expired','purge_subject','before_account_erasure')
+                                       THEN 'identity_session_expirer' ELSE 'identity_session_owner' END
+          OR NOT coalesce(p.proconfig,'{}') @> ARRAY['search_path=pg_catalog, pg_temp']
+          OR p.prosecdef IS DISTINCT FROM (p.proname IN ('purge_expired','capture_discoverable_epoch','before_account_erasure'))
+          OR EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+                     WHERE a.grantee=0 AND a.privilege_type='EXECUTE')))`).Scan(&safe)
+	if err != nil || !safe {
+		return ErrStoreUnavailable
+	}
+	return nil
 }
 
 // InstallationDigest pins the effective replica configuration to a database-owner

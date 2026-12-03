@@ -1,10 +1,13 @@
 -- +goose Up
--- Cluster-scoped object owner. Deployment provisions actual non-owner logins
--- separately. No application login inherits this role or its DDL privileges.
+-- Deployment preprovisions these cluster-scoped roles for a restricted migrator.
+-- Cluster bootstrap may create them directly for disposable installations.
 -- +goose StatementBegin
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'identity_session_owner') THEN
+        IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+            RAISE EXCEPTION 'bootstrap identity_session_owner before migration 14';
+        END IF;
         BEGIN
             CREATE ROLE identity_session_owner NOLOGIN NOINHERIT;
         EXCEPTION WHEN duplicate_object OR unique_violation THEN
@@ -12,16 +15,23 @@ BEGIN
         END;
     END IF;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'identity_session_owner' AND
-        (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+        (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+        OR EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid))) THEN
         RAISE EXCEPTION 'unsafe session schema owner';
     END IF;
 END $$;
 -- +goose StatementEnd
 CREATE SCHEMA session_auth AUTHORIZATION identity_session_owner;
+GRANT USAGE ON SCHEMA public TO identity_session_owner;
 GRANT REFERENCES (id) ON public.users TO identity_session_owner;
+GRANT USAGE ON SEQUENCE public.account_auth_epoch_seq TO identity_session_owner;
 SET LOCAL ROLE identity_session_owner;
 REVOKE ALL ON SCHEMA session_auth FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
+CREATE FUNCTION session_auth.capture_discoverable_epoch() RETURNS bigint
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS 'SELECT pg_catalog.nextval(''public.account_auth_epoch_seq''::pg_catalog.regclass)';
 
 CREATE TABLE session_auth.policy (
     singleton smallint PRIMARY KEY CHECK (singleton = 1),
@@ -86,10 +96,12 @@ CREATE TABLE session_auth.preauth (
     expires timestamptz CHECK (isfinite(expires)) NOT NULL CHECK (issued < expires),
     attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
     claim uuid CHECK (claim <> '00000000-0000-0000-0000-000000000000'),
+    spent_claim uuid CHECK (spent_claim <> '00000000-0000-0000-0000-000000000000'),
     state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready','claimed','spent','exhausted','revoked')),
     ended timestamptz CHECK (isfinite(ended)) CHECK (ended >= issued),
     FOREIGN KEY (attempt_id,account) REFERENCES session_auth.primary_evidence(attempt_id,account) ON DELETE RESTRICT,
     CHECK ((state = 'claimed') = (claim IS NOT NULL)),
+    CHECK ((state = 'spent') = (spent_claim IS NOT NULL)),
     CHECK ((state IN ('spent','exhausted','revoked')) = (ended IS NOT NULL))
 );
 CREATE INDEX preauth_expiry ON session_auth.preauth(expires,attempt_id);
@@ -110,6 +122,7 @@ CREATE TABLE session_auth.completion (
     attempt_id uuid CHECK (attempt_id <> '00000000-0000-0000-0000-000000000000') PRIMARY KEY,
     account uuid CHECK (account <> '00000000-0000-0000-0000-000000000000') NOT NULL,
     mechanism text NOT NULL CHECK (mechanism IN ('none','totp')),
+    claim uuid CHECK (claim <> '00000000-0000-0000-0000-000000000000'),
     factor_generation bigint,
     step bigint,
     factor_at timestamptz CHECK (isfinite(factor_at)) CHECK (factor_at <= completed),
@@ -118,7 +131,8 @@ CREATE TABLE session_auth.completion (
     completed timestamptz CHECK (isfinite(completed)) NOT NULL,
     FOREIGN KEY (attempt_id,account) REFERENCES session_auth.primary_evidence(attempt_id,account) ON DELETE RESTRICT,
     FOREIGN KEY (account,factor_generation,step) REFERENCES session_auth.accepted_step ON DELETE RESTRICT,
-    CHECK ((mechanism = 'totp') = (factor_generation IS NOT NULL)
+    CHECK ((mechanism = 'totp') = (claim IS NOT NULL)
+       AND (mechanism = 'totp') = (factor_generation IS NOT NULL)
        AND (mechanism = 'totp') = (step IS NOT NULL)
        AND (mechanism = 'totp') = (factor_at IS NOT NULL))
 );
@@ -218,9 +232,14 @@ BEGIN
            AND NEW.issued <= clock_timestamp() AND clock_timestamp() < NEW.expires THEN RETURN NEW; END IF;
     ELSIF clock_timestamp() < OLD.expires AND (NEW.ended IS NULL OR NEW.ended <= clock_timestamp()) THEN
         IF OLD.state = 'ready' AND NEW.state = 'claimed' AND NEW.attempts = OLD.attempts + 1 THEN RETURN NEW; END IF;
-        IF OLD.state = 'claimed' AND NEW.attempts = OLD.attempts AND
-            (NEW.state = 'spent' OR (NEW.state = 'ready' AND NEW.attempts < 3)
-             OR (NEW.state = 'exhausted' AND NEW.attempts = 3)) THEN RETURN NEW; END IF;
+        IF OLD.state = 'claimed' AND NEW.attempts = OLD.attempts THEN
+            IF NEW.state = 'spent' THEN
+                NEW.spent_claim := OLD.claim;
+                RETURN NEW;
+            END IF;
+            IF (NEW.state = 'ready' AND NEW.attempts < 3)
+                OR (NEW.state = 'exhausted' AND NEW.attempts = 3) THEN RETURN NEW; END IF;
+        END IF;
         IF OLD.state IN ('claimed','ready') AND NEW.state = 'revoked' AND NEW.attempts = OLD.attempts THEN RETURN NEW; END IF;
     END IF;
     RAISE EXCEPTION 'invalid preauthentication transition' USING ERRCODE = '23514';
@@ -348,10 +367,12 @@ BEGIN
         END IF;
         IF a.state = 'pending' AND h.state <> 'spent' AND c.attempt_id IS NULL AND s.sid IS NULL THEN RETURN NULL; END IF;
         IF a.state <> 'mfa_done' OR h.state <> 'spent' OR c.mechanism IS DISTINCT FROM 'totp'
+            OR c.claim IS DISTINCT FROM h.spent_claim
             OR c.completed <> h.ended OR c.completed >= h.expires OR c.factor_at < p.verified
             OR NOT EXISTS (SELECT FROM session_auth.accepted_step f
                 WHERE f.account = p.account AND f.generation = c.factor_generation AND f.step = c.step
-                  AND f.purpose = 'login' AND f.source_id = id AND f.accepted = c.factor_at AND c.completed < f.valid_through)
+                  AND f.purpose = 'login' AND f.source_id = id AND f.accepted = c.factor_at AND c.completed < f.valid_through
+                  AND (TG_TABLE_NAME <> 'completion' OR TG_OP <> 'INSERT' OR f.xmin = pg_current_xact_id()::xid))
             THEN RAISE EXCEPTION 'invalid MFA completion' USING ERRCODE = '23514'; END IF;
     ELSIF a.state <> 'direct' OR h.attempt_id IS NOT NULL OR c.mechanism IS DISTINCT FROM 'none'
         OR c.completed >= a.deadline THEN RAISE EXCEPTION 'invalid direct completion' USING ERRCODE = '23514';
@@ -380,6 +401,9 @@ RESET ROLE;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='identity_session_expirer') THEN
+        IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+            RAISE EXCEPTION 'bootstrap identity_session_expirer before migration 14';
+        END IF;
         BEGIN
             CREATE ROLE identity_session_expirer NOLOGIN NOINHERIT;
         EXCEPTION WHEN duplicate_object OR unique_violation THEN
@@ -387,11 +411,13 @@ BEGIN
         END;
     END IF;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='identity_session_expirer' AND
-        (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+        (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+        OR EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid))) THEN
         RAISE EXCEPTION 'unsafe session retention definer';
     END IF;
 END $$;
 -- +goose StatementEnd
+GRANT USAGE ON SCHEMA public TO identity_session_expirer;
 GRANT SELECT(account_ref,is_active) ON public.legal_holds TO identity_session_expirer;
 GRANT SELECT(id,status,deleted_at) ON public.users TO identity_session_expirer;
 GRANT USAGE,CREATE ON SCHEMA session_auth TO identity_session_expirer;
@@ -412,6 +438,7 @@ DECLARE
     removed integer := 0;
     n integer;
     fence bigint;
+    checked_at timestamptz;
 BEGIN
     IF batch_size IS NULL OR batch_size NOT BETWEEN 1 AND 200 THEN RAISE EXCEPTION 'invalid purge batch'; END IF;
     IF subject IS NOT NULL THEN
@@ -419,6 +446,7 @@ BEGIN
         IF NOT pg_try_advisory_xact_lock(fence) THEN RETURN 0; END IF;
         IF EXISTS(SELECT FROM public.legal_holds WHERE account_ref=subject AND is_active) THEN RETURN 0; END IF;
     END IF;
+    checked_at := clock_timestamp();
     SET CONSTRAINTS session_auth.session_graph DEFERRED;
     FOR graph IN
         SELECT a.attempt_id, 1 + (p.attempt_id IS NOT NULL)::int + (h.attempt_id IS NOT NULL)::int
@@ -428,8 +456,9 @@ BEGIN
           LEFT JOIN session_auth.preauth h USING(attempt_id)
           LEFT JOIN session_auth.completion c USING(attempt_id)
           LEFT JOIN session_auth.browser_session s USING(attempt_id)
-         WHERE a.account IS NOT DISTINCT FROM subject AND
-               greatest(a.deadline,h.expires,s.absolute_until) + interval '24 hours' <= clock_timestamp()
+         WHERE (a.account=subject OR (a.account IS NULL AND subject IS NULL))
+           AND a.deadline <= checked_at - interval '24 hours'
+           AND greatest(a.deadline,h.expires,s.absolute_until) <= checked_at - interval '24 hours'
          ORDER BY a.deadline,a.attempt_id LIMIT batch_size
     LOOP
         EXIT WHEN removed + graph.size > batch_size;
@@ -443,12 +472,12 @@ BEGIN
     SET CONSTRAINTS session_auth.session_graph IMMEDIATE;
     IF subject IS NOT NULL THEN
         DELETE FROM session_auth.code_burn b WHERE b.ctid IN
-          (SELECT ctid FROM session_auth.code_burn WHERE account=subject AND protected_until+interval '5 min'<clock_timestamp()
+          (SELECT ctid FROM session_auth.code_burn WHERE account=subject AND protected_until<checked_at-interval '5 min'
            ORDER BY protected_until LIMIT batch_size-removed);
         GET DIAGNOSTICS n=ROW_COUNT;
         removed:=removed+n;
         DELETE FROM session_auth.accepted_step f WHERE f.ctid IN
-          (SELECT x.ctid FROM session_auth.accepted_step x WHERE x.account=subject AND x.valid_through+interval '5 min'<clock_timestamp()
+          (SELECT x.ctid FROM session_auth.accepted_step x WHERE x.account=subject AND x.valid_through<checked_at-interval '5 min'
            AND NOT EXISTS (SELECT FROM session_auth.completion c WHERE c.account=x.account AND c.factor_generation=x.generation AND c.step=x.step)
            ORDER BY x.valid_through LIMIT batch_size-removed);
         GET DIAGNOSTICS n=ROW_COUNT;
@@ -462,39 +491,60 @@ END $$;
 CREATE FUNCTION session_auth.purge_expired(batch_size integer) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    removed integer:=0;
+    removed integer := 0;
     n integer;
     candidate record;
+    graph_cutoff timestamptz;
+    replay_cutoff timestamptz;
+    subject_limit integer;
+    remaining integer;
 BEGIN
     IF batch_size IS NULL OR batch_size NOT BETWEEN 1 AND 200 THEN RAISE EXCEPTION 'invalid purge batch'; END IF;
     IF NOT pg_try_advisory_xact_lock(5400004::bigint) THEN RETURN 0; END IF;
+    graph_cutoff := clock_timestamp() - interval '24 hours';
+    replay_cutoff := clock_timestamp() - interval '5 min';
+    -- Reserve a subject slice, allowing for a complete five-row graph if it fits.
+    subject_limit := least(batch_size,greatest(5,batch_size/4));
     FOR candidate IN
         SELECT account FROM (
             SELECT a.account,greatest(a.deadline,h.expires,s.absolute_until)+interval '24 hours' AS due
             FROM session_auth.attempt a LEFT JOIN session_auth.preauth h USING(attempt_id)
             LEFT JOIN session_auth.browser_session s USING(attempt_id)
-            WHERE a.deadline+interval '24 hours'<=clock_timestamp()
-            UNION ALL SELECT account,protected_until+interval '5 min' FROM session_auth.code_burn
+            WHERE a.deadline<=graph_cutoff AND greatest(a.deadline,h.expires,s.absolute_until)<=graph_cutoff
+            UNION ALL SELECT account,protected_until+interval '5 min' FROM session_auth.code_burn WHERE protected_until<replay_cutoff
             UNION ALL SELECT f.account,f.valid_through+interval '5 min' FROM session_auth.accepted_step f
-            WHERE NOT EXISTS(SELECT FROM session_auth.completion c WHERE c.account=f.account AND c.factor_generation=f.generation AND c.step=f.step)
-        ) eligible WHERE due<=clock_timestamp() AND NOT EXISTS
+            WHERE f.valid_through<replay_cutoff
+              AND NOT EXISTS(SELECT FROM session_auth.completion c WHERE c.account=f.account AND c.factor_generation=f.generation AND c.step=f.step)
+        ) eligible WHERE NOT EXISTS
             (SELECT FROM public.legal_holds WHERE account_ref=eligible.account AND is_active)
-        GROUP BY account ORDER BY min(due) LIMIT 200
+        GROUP BY account ORDER BY min(due), account LIMIT 200
     LOOP
-        removed:=session_auth.purge_subject(candidate.account,batch_size);
+        removed := session_auth.purge_subject(candidate.account,subject_limit);
         EXIT WHEN removed>0;
     END LOOP;
-    DELETE FROM session_auth.nonce WHERE ctid IN (SELECT ctid FROM session_auth.nonce
-        WHERE expires+interval '5 min'<clock_timestamp() ORDER BY expires LIMIT batch_size-removed);
-    GET DIAGNOSTICS n=ROW_COUNT;
-    removed:=removed+n;
-    DELETE FROM session_auth.proof_use WHERE ctid IN (SELECT ctid FROM session_auth.proof_use
-        WHERE valid_through+interval '5 min'<clock_timestamp() ORDER BY valid_through LIMIT batch_size-removed);
-    GET DIAGNOSTICS n=ROW_COUNT;
-    removed:=removed+n;
-    DELETE FROM session_auth.admission_charge WHERE ctid IN (SELECT ctid FROM session_auth.admission_charge
-        WHERE expires+interval '5 min'<clock_timestamp() ORDER BY expires LIMIT batch_size-removed);
-    GET DIAGNOSTICS n=ROW_COUNT;
+    remaining := batch_size - removed;
+    -- Interleave oldest entries by class and reuse slots from empty classes.
+    WITH chosen AS MATERIALIZED (
+        SELECT kind, row_id FROM (
+            (SELECT 1 AS kind, ctid AS row_id, expires AS expiry,
+                    row_number() OVER (ORDER BY expires,nonce_hash) AS slot
+             FROM session_auth.nonce WHERE expires<replay_cutoff ORDER BY expires,nonce_hash LIMIT remaining)
+            UNION ALL
+            (SELECT 2, ctid, valid_through, row_number() OVER (ORDER BY valid_through,realm,key,jti_hash)
+             FROM session_auth.proof_use WHERE valid_through<replay_cutoff ORDER BY valid_through,realm,key,jti_hash LIMIT remaining)
+            UNION ALL
+            (SELECT 3, ctid, expires, row_number() OVER (ORDER BY expires,charge_id)
+             FROM session_auth.admission_charge WHERE expires<replay_cutoff ORDER BY expires,charge_id LIMIT remaining)
+        ) ranked ORDER BY slot,expiry,kind LIMIT remaining
+    ), deleted_nonces AS (
+        DELETE FROM session_auth.nonce t USING chosen c WHERE c.kind=1 AND t.ctid=c.row_id RETURNING 1
+    ), deleted_proofs AS (
+        DELETE FROM session_auth.proof_use t USING chosen c WHERE c.kind=2 AND t.ctid=c.row_id RETURNING 1
+    ), deleted_charges AS (
+        DELETE FROM session_auth.admission_charge t USING chosen c WHERE c.kind=3 AND t.ctid=c.row_id RETURNING 1
+    )
+    SELECT ((SELECT count(*) FROM deleted_nonces) + (SELECT count(*) FROM deleted_proofs)
+         + (SELECT count(*) FROM deleted_charges))::integer INTO n;
     RETURN removed+n;
 END $$;
 -- +goose StatementEnd
@@ -511,8 +561,13 @@ BEGIN
        OR EXISTS (SELECT FROM session_auth.factor_generation WHERE account=OLD.id) THEN
         IF OLD.status<>'pending_deletion' OR OLD.deleted_at IS NULL OR OLD.deleted_at>clock_timestamp()
            OR EXISTS (SELECT FROM public.legal_holds WHERE account_ref=OLD.id AND is_active)
-        THEN RAISE EXCEPTION 'session retention fence'; END IF;
+        THEN RAISE EXCEPTION 'session retention fence' USING ERRCODE = '55000'; END IF;
         PERFORM session_auth.purge_subject(OLD.id,199);
+        IF EXISTS (SELECT FROM session_auth.attempt WHERE account=OLD.id)
+            OR EXISTS (SELECT FROM session_auth.code_burn WHERE account=OLD.id)
+            OR EXISTS (SELECT FROM session_auth.accepted_step WHERE account=OLD.id) THEN
+            RAISE EXCEPTION 'session retention deferred' USING ERRCODE = '55000', CONSTRAINT = 'session_authority_account_purge';
+        END IF;
         DELETE FROM session_auth.factor_generation WHERE account=OLD.id;
     END IF;
     RETURN OLD;

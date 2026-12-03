@@ -1790,14 +1790,35 @@ with `SESSION_AUTHORITY_MODE=sql` uses one primary pool for deciding reads and
 writes. Functionality is limited to the routes in the
 [SQL session API contract](api-design.md#cp02-sql-session-mode).
 
-Provision distinct non-owner LOGIN NOINHERIT API and cleanup roles. The
+For a restricted `MIGRATION_DATABASE_URL`, the cluster administrator must first
+provision the two cluster-scoped roles below (or verify existing roles have the
+same attributes and no memberships). Grant these memberships only to the schema
+migration login. It also needs database `CREATE` and ownership of the existing
+tables and sequence used by migration 14. This prerequisite applies even when
+SQL session mode is dormant; it does not grant any application login access.
+
+```sql
+CREATE ROLE identity_session_owner NOLOGIN NOINHERIT;
+CREATE ROLE identity_session_expirer NOLOGIN NOINHERIT;
+GRANT identity_session_owner, identity_session_expirer TO migration_login
+  WITH INHERIT TRUE, SET TRUE;
+```
+
+Provision distinct non-owner LOGIN NOINHERIT API and cleanup roles only for
+an approved staged installation. The
 deployment migrator applies [the psql grant file](../apps/identity-api/db/roles/session.sql)
-with the existing logins as `api_role` and `cleanup_role`. The process checks
-effective ACLs, ownership, memberships, trigger identities and grant options on
-each physical connection. The API can read factor generation. T21A owns its
-writer. The cleanup login can only call the bounded definer routine. Run the
-server binary separately with `SESSION_AUTHORITY_MODE=sql-cleanup` and that
-login's `DATABASE_URL` to process at most 200 rows per transaction every minute.
+with the existing logins as `api_role` and `cleanup_role`. Each connection
+checkout checks effective ACLs, ownership, memberships, grant options and the
+session graph/erasure guard inventory. The API has no direct sequence grant;
+its no-argument allocator advances only the existing discoverable-login epoch.
+The API can read factor generation. T21A owns its writer. The cleanup login
+can only call the bounded definer routine. Run the server binary separately
+with `SESSION_AUTHORITY_MODE=sql-cleanup` and that login's `DATABASE_URL`. It
+drains batches of at most 200 rows per transaction in a bounded minutely pass.
+Keep this worker running before staged admissions begin; account erasure defers
+without removing retained authority until the referenced rows are eligible and
+the worker has drained them. Measure cleanup throughput, oldest eligible age
+and alerting against the actual activation load.
 
 Each staged API process requires `DATABASE_URL`, `SESSION_AUTHORITY_CLUSTER`
 (PostgreSQL cluster_name), `SESSION_AUTHORITY_DATABASE`,

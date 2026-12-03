@@ -29,6 +29,9 @@ func AuthorityDigest() [32]byte { return sha256.Sum256(policyManifest) }
 const policyGuard int64 = 5400001
 const preauthCapacityGuard int64 = 5400002
 
+// ErrSQLCredentialCloned distinguishes a locked counter rejection for audit.
+var ErrSQLCredentialCloned = errors.New("session: WebAuthn counter did not advance")
+
 // SQLAuthority verifies the original factor in the caller's deciding transaction.
 // The contact verifier reads the protected contact against the same locked account.
 type SQLAuthority struct {
@@ -118,6 +121,9 @@ func lockPolicy(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	p, err := db.New(tx).SessionAuthorityPolicy(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStoreUnavailable
+	}
 	if err != nil {
 		return err
 	}
@@ -143,6 +149,42 @@ func LockSQLAccountTx(ctx context.Context, tx pgx.Tx, account uuid.UUID, mayIssu
 		return db.User{}, err
 	}
 	return db.New(tx).GetUserByIDForUpdate(ctx, account)
+}
+
+// LockSQLSourceScopeTx fences source writes before obtaining or locking an
+// attempt. Attributed sources retain the same account and user guards even
+// when the account is soft-deleted. Any username guard must already be held.
+func LockSQLSourceScopeTx(ctx context.Context, tx pgx.Tx, account uuid.NullUUID) (db.User, error) {
+	if err := lockPolicy(ctx, tx); err != nil {
+		return db.User{}, err
+	}
+	if !account.Valid {
+		return db.User{}, nil
+	}
+	if err := pglock.LockAccount(ctx, tx, account.UUID); err != nil {
+		return db.User{}, err
+	}
+	return db.New(tx).GetUserForUpdateIncludingDeleted(ctx, account.UUID)
+}
+
+// RejectSQLSource records a conclusive rejection of a known committed
+// reservation. This is not a retry of verification or the issuance decision.
+func RejectSQLSource(ctx context.Context, primary PrimaryDB, account uuid.NullUUID, source, owner uuid.UUID) error {
+	return primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := LockSQLSourceScopeTx(ctx, tx, account); err != nil {
+			return err
+		}
+		q := db.New(tx)
+		row, err := q.LockSessionAttempt(ctx, source)
+		if err != nil {
+			return err
+		}
+		if row.Account != account || row.PolicyRevision != 1 || row.State != "verifying" || owner == uuid.Nil || row.Reserved != optionalID(owner) {
+			return ErrAccountIneligible
+		}
+		n, err := q.RejectSessionAttempt(ctx, db.RejectSessionAttemptParams{AttemptID: source, Reserved: optionalID(owner)})
+		return oneRow(n, err)
+	})
 }
 
 func (a *SQLAuthority) eligible(ctx context.Context, q *db.Queries, u db.User, version int64) error {
@@ -177,8 +219,11 @@ func verifyCredentialTx(ctx context.Context, q *db.Queries, u db.User, p Primary
 		if err != nil {
 			return nil, err
 		}
-		if row.UserID != u.ID || !bytes.Equal(row.PublicKey, p.PublicKey) || (int64(p.Counter) <= row.SignCount && (p.Counter != 0 || row.SignCount != 0)) {
+		if row.UserID != u.ID || !bytes.Equal(row.PublicKey, p.PublicKey) {
 			return nil, ErrAccountIneligible
+		}
+		if int64(p.Counter) <= row.SignCount && (p.Counter != 0 || row.SignCount != 0) {
+			return nil, ErrSQLCredentialCloned
 		}
 		n, err := q.UpdateWebauthnSignCount(ctx, db.UpdateWebauthnSignCountParams{ID: p.CredentialID, SignCount: int64(p.Counter)})
 		if err = oneRow(n, err); err != nil {
@@ -394,7 +439,7 @@ func (a *SQLAuthority) CompleteNormalTx(ctx context.Context, tx pgx.Tx, subject,
 	if err = oneRow(n, err); err != nil {
 		return SQLDelivery{}, err
 	}
-	c := db.InsertSessionCompletionParams{Account: subject, AttemptID: source, Mechanism: "totp", FactorGeneration: &f.Generation, Step: &f.Step, FactorAt: f.Accepted, Completed: now}
+	c := db.InsertSessionCompletionParams{Account: subject, AttemptID: source, Mechanism: "totp", FactorGeneration: &f.Generation, Step: &f.Step, FactorAt: f.Accepted, Completed: now, Claim: optionalID(claim)}
 	result, err := stageNormal(ctx, tx, c, p.Verified.Time, meta, deadline)
 	if err != nil {
 		return SQLDelivery{}, err

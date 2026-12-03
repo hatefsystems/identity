@@ -137,7 +137,7 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 		return errors.New("main: SQL password login requires the admitted username policy")
 	}
 	q := db.New(pool)
-	passkeys, err := webauthn.New(webauthn.Config{AccountState: session.NewDBAccountState(pool), RPID: wc.RPID, RPDisplayName: wc.RPDisplayName, RPOrigins: wc.RPOrigins,
+	passkeys, err := webauthn.New(webauthn.Config{AccountState: session.NewSQLAccountState(pool), RPID: wc.RPID, RPDisplayName: wc.RPDisplayName, RPOrigins: wc.RPOrigins,
 		ChallengeTTL: wc.ChallengeTTL, UserVerification: string(protocol.VerificationRequired), ResidentKey: wc.ResidentKey, MockChallengeKey: wc.MockChallengeKey, NamedLoginFloor: wc.NamedLoginFloor}, q, q,
 		&webauthn.SQLChallenges{Admission: admission, RPID: wc.RPID}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(cipher)))
 	if err != nil {
@@ -195,20 +195,42 @@ func runSessionCleanup(logger *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
+	const (
+		batchSize  = 200
+		maxBatches = 2048
+		passLimit  = 45 * time.Second
+	)
+	primary := session.PrimaryDB{Pool: pool}
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
-		var count int
-		err := (session.PrimaryDB{Pool: pool}).Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, "SELECT session_auth.purge_expired(200)").Scan(&count)
-		})
+		pass, cancelPass := context.WithTimeout(ctx, passLimit)
+		rows, batches := 0, 0
+		var batchErr error
+		for batches < maxBatches && pass.Err() == nil {
+			var count int
+			batchErr = primary.Transaction(pass, func(ctx context.Context, tx pgx.Tx) error {
+				return tx.QueryRow(ctx, "SELECT session_auth.purge_expired($1)", batchSize).Scan(&count)
+			})
+			if batchErr != nil {
+				break
+			}
+			batches++
+			rows += count
+			// A short nonzero batch can still leave another subject or class due.
+			if count == 0 {
+				break
+			}
+		}
+		limited := batches == maxBatches || pass.Err() != nil
+		cancelPass()
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err != nil {
-			logger.Warn("session cleanup deferred")
+		if batchErr != nil {
+			logger.Warn("session cleanup deferred", "rows", rows, "batches", batches, "pass_limited", limited)
 		} else {
-			logger.Info("session cleanup completed", "rows", count)
+			logger.Info("session cleanup completed", "rows", rows, "batches", batches, "pass_limited", limited)
 		}
 		select {
 		case <-ctx.Done():

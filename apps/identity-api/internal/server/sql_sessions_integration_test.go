@@ -111,7 +111,7 @@ func sqlReplica(t *testing.T, f *realLoginFixture, pool *pgxpool.Pool, hook func
 		return nil
 	}}
 	q := db.New(pool)
-	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPDisplayName: "Identity", RPOrigins: []string{f.browser.origin}, ChallengeTTL: 5 * time.Minute, UserVerification: "required", MockChallengeKey: bytes.Repeat([]byte{9}, 32), AccountState: session.NewDBAccountState(pool)}, q, q, &webauthn.SQLChallenges{Admission: admission, RPID: "identity.example"}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(f.cipher)))
+	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPDisplayName: "Identity", RPOrigins: []string{f.browser.origin}, ChallengeTTL: 5 * time.Minute, UserVerification: "required", MockChallengeKey: bytes.Repeat([]byte{9}, 32), AccountState: session.NewSQLAccountState(pool)}, q, q, &webauthn.SQLChallenges{Admission: admission, RPID: "identity.example"}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(f.cipher)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	if err = dbprivilege.Check(f.ctx, worker, dbprivilege.Contract{Functions: []string{"session_auth.purge_expired(integer)"}}); err != nil {
 		t.Fatal("cleanup privilege contract", err)
 	}
-	for _, q := range []string{"DELETE FROM session_auth.attempt WHERE false", "UPDATE session_auth.primary_evidence SET verified=verified WHERE false", "INSERT INTO session_auth.factor_generation DEFAULT VALUES", "SELECT session_auth.purge_expired(1)"} {
+	for _, q := range []string{"DELETE FROM session_auth.attempt WHERE false", "UPDATE session_auth.primary_evidence SET verified=verified WHERE false", "INSERT INTO session_auth.factor_generation DEFAULT VALUES", "SELECT session_auth.purge_expired(1)", "SELECT nextval('public.account_auth_epoch_seq')"} {
 		_, e := p1.Exec(f.ctx, q)
 		var pgerr *pgconn.PgError
 		if !errors.As(e, &pgerr) || pgerr.Code != "42501" {
@@ -271,8 +271,19 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	if r := sqlRequest(t, s1, f.browser, "DELETE", "/api/v1/users/me/sessions/"+second.Header().Get(portalSessionHeader), nil, cookie, sid, false); r.Code != 204 {
 		t.Fatalf("owner revocation %d", r.Code)
 	}
+	for _, target := range []string{second.Header().Get(portalSessionHeader), uuid.NewString()} {
+		if r := sqlRequest(t, s1, f.browser, "DELETE", "/api/v1/users/me/sessions/"+target, nil, cookie, sid, false); r.Code != http.StatusNotFound || len(r.Result().Cookies()) != 0 {
+			t.Fatalf("inactive target invalidated the actor, status %d", r.Code)
+		}
+	}
 	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, second.Result().Cookies()[0], "", false); r.Code != 401 {
 		t.Fatalf("revoked session %d", r.Code)
+	}
+	if r := sqlRequest(t, s2, f.browser, "POST", "/api/v1/auth/logout", nil, cookie, "", false); r.Code != http.StatusConflict || len(r.Result().Cookies()) != 0 {
+		t.Fatalf("live logout ignored session intent, status %d", r.Code)
+	}
+	if r := sqlRequest(t, s2, f.browser, "POST", "/api/v1/auth/logout", nil, second.Result().Cookies()[0], "", false); r.Code != http.StatusNoContent || len(r.Result().Cookies()) != 1 || r.Result().Cookies()[0].MaxAge != -1 {
+		t.Fatalf("inactive cookie logout was not idempotent, status %d", r.Code)
 	}
 	pending := signIn(s1, mfa)
 	if pending.Code != 200 || len(pending.Result().Cookies()) != 0 || pending.Header().Get(portalSessionHeader) != "" || firstHooks.Load() != 1 {
@@ -485,8 +496,10 @@ type lostCommitConn struct {
 func (c *lostCommitConn) Write(data []byte) (int, error) {
 	if len(data) > 5 && data[0] == 'Q' && bytes.EqualFold(data[5:], []byte("commit\x00")) && c.arm.CompareAndSwap(true, false) {
 		if !c.committed {
+			// Model a transport that accepted the write, then disconnected before
+			// PostgreSQL received it. A failed zero-byte write is a known rollback.
 			_ = c.Close()
-			return 0, net.ErrClosed
+			return len(data), nil
 		}
 		c.discardReply.Store(true)
 	}
@@ -643,13 +656,49 @@ func TestSQLSessionRetentionAndPrimaryFencesIntegration(t *testing.T) {
 	if got := purge(); got != 0 {
 		t.Fatal("duplicate purge", got)
 	}
+	// Separate expiry classes each make progress even with a full competing
+	// class. Their rows do not depend on a subject or a legal-hold decision.
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO session_auth.proof_use(realm,key,jti_hash,accepted,valid_through)
+		SELECT 'browser:retention-fixture',sha256('fixture'),sha256(int4send(i)),now()-interval '12 min',now()-interval '11 min'
+		FROM generate_series(1,240) i;
+		INSERT INTO session_auth.admission_charge(charge_id,budget,scope_hash,charged,expires)
+		SELECT gen_random_uuid(),'login-nonce',sha256(int4send(i)),now()-interval '10 min',now()-interval '9 min'
+		FROM generate_series(1,240) i`); err != nil {
+		t.Fatal(err)
+	}
+	if got := purge(); got != 200 {
+		t.Fatal("retention batch did not respect and use its row budget", got)
+	}
+	var proofs, charges int
+	if err := f.pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM session_auth.proof_use),
+		(SELECT count(*) FROM session_auth.admission_charge)`).Scan(&proofs, &charges); err != nil || proofs != 140 || charges != 140 {
+		t.Fatal("replay classes did not share a contended batch", proofs, charges, err)
+	}
 	if _, err := f.pool.Exec(f.ctx, "GRANT DELETE ON session_auth.nonce TO "+pgx.Identifier{p.Config().ConnConfig.User}.Sanitize()); err != nil {
 		t.Fatal(err)
+	}
+	if err := p.Ping(f.ctx); err == nil {
+		t.Fatal("warm pool admitted effective grant drift")
 	}
 	id.Role = p.Config().ConnConfig.User
 	if unsafe, err := session.OpenSessionPrimary(f.ctx, api, id); err == nil {
 		unsafe.Close()
 		t.Fatal("excess DELETE grant admitted")
+	}
+	if _, err := f.pool.Exec(f.ctx, "REVOKE DELETE ON session_auth.nonce FROM "+pgx.Identifier{id.Role}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Ping(f.ctx); err != nil {
+		t.Fatal("restoring valid grants did not restore readiness", err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "ALTER TABLE session_auth.attempt DISABLE TRIGGER session_graph"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Ping(f.ctx); err == nil {
+		t.Fatal("warm API pool admitted missing lineage guard")
+	}
+	if err := worker.Ping(f.ctx); err == nil {
+		t.Fatal("warm cleanup pool admitted missing lineage guard")
 	}
 }
 

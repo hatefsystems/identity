@@ -69,8 +69,10 @@ type TabBinding = { generation: number; pin?: SessionBinding; requireLogin?: boo
 // Each browser document owns its handoff. No URL or browser storage carries
 // identity, and a new document starts with a genuinely cold expectation.
 const tabBinding: TabBinding = { generation: 0 };
+const passkeyOptionsPath = '/api/v1/auth/webauthn/login/generate-options';
+const passkeyVerifyPath = '/api/v1/auth/webauthn/login/verify';
 const normalLoginPaths = new Set([
-  '/api/v1/auth/login', '/api/v1/auth/login/mfa', '/api/v1/auth/webauthn/login/verify',
+  '/api/v1/auth/login', '/api/v1/auth/login/mfa', passkeyVerifyPath,
 ]);
 
 export class PortalClient {
@@ -79,6 +81,7 @@ export class PortalClient {
 
   #lifetime = new AbortController();
   #profile?: Profile;
+  #passkeyLoginKeyID?: string;
   #securityRequests = new Set<{
     sent: boolean;
     preserved: boolean;
@@ -141,6 +144,7 @@ export class PortalClient {
 
   dispose(): void {
     this.clearFirstPasskey();
+    this.#passkeyLoginKeyID = undefined;
     this.#profile = undefined;
     this.#pendingSessionLoss = undefined;
     this.#lifetime.abort();
@@ -191,6 +195,8 @@ export class PortalClient {
     const notificationLocale = options.notificationLocale;
     const bootstrap = this.#binding && path === '/api/v1/users/me' && options.anonymous === true;
     const login = this.#binding && method === 'POST' && normalLoginPaths.has(path);
+    const passkeyOptions = this.#binding && method === 'POST' && path === passkeyOptionsPath;
+    const passkeyVerify = this.#binding && method === 'POST' && path === passkeyVerifyPath;
     const mutation = method !== 'GET' && method !== 'HEAD';
     const legalLookup = method === 'POST' && path === '/api/v1/admin/legal-inquiry/lookup';
     const legalCreate =
@@ -290,7 +296,9 @@ export class PortalClient {
       else if (method === 'DELETE' && path === '/api/v1/users/me/phone')
         securityTarget = 'phoneRemoved';
     }
-    const snapshot = options.anonymous ? this.#profile : this.assertSession();
+    const snapshot = options.anonymous
+      ? (login || passkeyOptions ? undefined : this.#profile)
+      : this.assertSession();
     throwIfAborted(options.signal);
     throwIfAborted(this.#lifetime.signal);
     const controller = new AbortController();
@@ -345,13 +353,16 @@ export class PortalClient {
       if (firstPasskey?.proof !== undefined) headers.set('X-Action-Proof', firstPasskey.proof);
       let nonce: string | undefined;
       let originalKeyID: string | undefined;
+      const ceremonyKeyID = this.#passkeyLoginKeyID;
+      if (passkeyOptions || passkeyVerify) this.#passkeyLoginKeyID = undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         throwIfAborted(this.#lifetime.signal);
         if (this.#binding) this.#checkGeneration();
         const key = await this.getKey();
         const keyID = this.firstPasskeyKeyID(key);
         if (this.#binding && ((originalKeyID && keyID !== originalKeyID) ||
-            (!login && this.#binding.pin && keyID !== this.#binding.pin.keyID)))
+            (passkeyVerify && keyID !== ceremonyKeyID) ||
+            (!login && !passkeyOptions && this.#binding.pin && keyID !== this.#binding.pin.keyID)))
           throw new PortalError('key_unavailable');
         originalKeyID = keyID;
         throwIfAborted(controller.signal);
@@ -367,6 +378,13 @@ export class PortalClient {
         if (firstPasskey) this.assertFirstPasskeyBinding(firstPasskey.binding);
         if (this.#binding) this.#checkGeneration();
         if (!sent) options.onSend?.();
+        if (!sent && login && this.#binding) {
+          // The browser may accept Set-Cookie even if this client never sees the reply.
+          // Only a validated login from the live generation may replace this handoff.
+          this.#binding.pin = undefined;
+          this.#binding.requireLogin = true;
+          this.#profile = undefined;
+        }
         sent = true;
         if (securityRequest) {
           securityRequest.sent = true;
@@ -405,24 +423,21 @@ export class PortalClient {
             }
             this.assertFirstPasskeyBinding(firstPasskey.binding, securityRequest?.preserved);
           }
-          if (login || method === 'HEAD') {
-            if ((login && response.status === 204) || (method === 'HEAD' && response.status === 200)) {
-              if (method === 'HEAD' && this.#binding?.pin) throw new PortalError('invalid_response');
-              const liveKey = await this.getKey();
-              throwIfAborted(controller.signal);
-              if (this.firstPasskeyKeyID(liveKey) !== keyID) throw new PortalError('key_unavailable');
-              this.#capturePin(response, key);
-            } else if (method === 'HEAD' || response.headers.has('X-Portal-Subject') || response.headers.has('X-Portal-Session')) {
-              throw new PortalError('invalid_response');
-            }
-          }
-          if (bootstrap && method === 'GET') {
+          const receivesPin = (login && response.status === 204) || (method === 'HEAD' && response.status === 200);
+          if (!receivesPin && (method === 'HEAD' || (login &&
+              (response.headers.has('X-Portal-Subject') || response.headers.has('X-Portal-Session')))))
+            throw new PortalError('invalid_response');
+          if (receivesPin || (bootstrap && method === 'GET')) {
             const liveKey = await this.getKey();
             throwIfAborted(controller.signal);
             this.#checkGeneration();
             if (this.firstPasskeyKeyID(liveKey) !== keyID) throw new PortalError('key_unavailable');
+            if (method === 'HEAD' && (this.#binding?.pin || this.#binding?.requireLogin))
+              throw new PortalError('invalid_response');
           }
           const result = decode(value, response.status);
+          if (receivesPin) this.#capturePin(response, key);
+          if (passkeyOptions) this.#passkeyLoginKeyID = keyID;
           if (securityTarget && (
             securityTarget === 'passkeyAdded' || securityTarget === 'passkeyRemoved' ||
             response.headers.get('X-Identity-Auth-Invalidated') === 'true'
@@ -475,6 +490,7 @@ export class PortalClient {
         error.code,
         error.status || response?.status || 0,
         error.uncertain ||
+          (login && sent && ['session_changed', 'key_unavailable'].includes(error.code)) ||
           (Boolean(firstPasskey) && sent &&
             ['first_passkey_expired', 'session_changed', 'key_unavailable'].includes(error.code)) ||
           (error.code === 'invalid_response' &&
@@ -756,7 +772,7 @@ export class PortalClient {
   }
 
   loginOptions(signal: AbortSignal) {
-    return this.request('/api/v1/auth/webauthn/login/generate-options', record, {
+    return this.request(passkeyOptionsPath, record, {
       method: 'POST',
       body: {},
       signal,
@@ -765,7 +781,7 @@ export class PortalClient {
   }
   loginVerify(assertion: unknown, signal: AbortSignal) {
     const requestedAt = Date.now();
-    return this.request('/api/v1/auth/webauthn/login/verify', (value, status): LoginMfa | undefined => {
+    return this.request(passkeyVerifyPath, (value, status): LoginMfa | undefined => {
       if (status === 204) {
         emptyResponse(value);
         return undefined;

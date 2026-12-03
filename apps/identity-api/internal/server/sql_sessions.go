@@ -147,7 +147,10 @@ func (s *Server) deliverSQLLogin(w http.ResponseWriter, r *http.Request, d sessi
 	w.WriteHeader(http.StatusNoContent)
 }
 
-var errSessionIntent = errors.New("different browser session")
+var (
+	errSessionIntent = errors.New("different browser session")
+	errRevokeTarget  = errors.New("no live revocation target")
+)
 
 func sqlIntent(r *http.Request) (uuid.UUID, error) {
 	headers := r.Header.Values(portalSessionHeader)
@@ -167,10 +170,13 @@ func sqlIntent(r *http.Request) (uuid.UUID, error) {
 func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 	b := s.deps.SQLSessions
 	logout := r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/logout"
-	cookies := r.CookiesNamed(b.Cookie.Name())
-	if len(cookies) == 0 && logout {
+	clearLogout := func() {
 		b.Cookie.Clear(w)
 		w.WriteHeader(http.StatusNoContent)
+	}
+	cookies := r.CookiesNamed(b.Cookie.Name())
+	if len(cookies) == 0 && logout {
+		clearLogout()
 		return
 	}
 	if len(cookies) != 1 {
@@ -179,6 +185,10 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 	}
 	cookie, err := session.CapabilityDigest(cookies[0].Value)
 	if err != nil {
+		if logout && errors.Is(err, session.ErrNoSession) {
+			clearLogout()
+			return
+		}
 		s.writeBrowserSessionError(w, err)
 		return
 	}
@@ -189,7 +199,8 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expected, err := sqlIntent(r)
-	if err != nil || r.Method != http.MethodHead && expected == uuid.Nil {
+	wrongIntent := err != nil || r.Method != http.MethodHead && expected == uuid.Nil
+	if wrongIntent && !logout {
 		writeJSON(w, 409, sessionErrorResponse{Error: "session_changed"})
 		return
 	}
@@ -201,10 +212,14 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 		return e
 	})
 	if err != nil {
+		if logout && errors.Is(err, session.ErrNoSession) {
+			clearLogout()
+			return
+		}
 		s.writeBrowserSessionError(w, err)
 		return
 	}
-	if expected != uuid.Nil && initial.Sid != expected {
+	if wrongIntent || expected != uuid.Nil && initial.Sid != expected {
 		writeJSON(w, 409, sessionErrorResponse{Error: "session_changed"})
 		return
 	}
@@ -238,6 +253,13 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, id := range ids {
 				if _, e := q.LockNormalSID(ctx, db.LockNormalSIDParams{Account: initial.Account, Sid: id}); e != nil {
+					if errors.Is(e, pgx.ErrNoRows) {
+						if id == initial.Sid {
+							return session.ErrNoSession
+						}
+						// Resolve the actor before answering about an absent target.
+						continue
+					}
 					return e
 				}
 			}
@@ -252,6 +274,9 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 		case logout || r.Method == http.MethodDelete:
 			if target != row.Sid {
 				other, e := session.ResolveNormalTx(ctx, tx, nil, row.Account, target, nil, time.Time{})
+				if errors.Is(e, session.ErrNoSession) {
+					return errRevokeTarget
+				}
 				if e != nil {
 					return e
 				}
@@ -313,7 +338,7 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 		return session.CheckDecisionDeadlineTx(ctx, tx, deadline)
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) && r.Method == http.MethodDelete {
+		if errors.Is(err, errRevokeTarget) {
 			writeJSON(w, 404, sessionErrorResponse{Error: "not_found"})
 			return
 		}

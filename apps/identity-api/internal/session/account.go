@@ -71,6 +71,24 @@ func NewDBAccountState(pool *pgxpool.Pool) *DBAccountState {
 	return &DBAccountState{pool: pool, queries: db.New(pool)}
 }
 
+type sqlAccountState struct{ *DBAccountState }
+
+// NewSQLAccountState uses the scoped discoverable epoch allocator rather than
+// granting the SQL session login access to the account ordering sequence.
+func NewSQLAccountState(pool *pgxpool.Pool) AccountState {
+	return &sqlAccountState{NewDBAccountState(pool)}
+}
+
+func (a *sqlAccountState) Epoch(ctx context.Context) (int64, error) {
+	var epoch int64
+	err := (PrimaryDB{Pool: a.pool}).Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		epoch, err = db.New(tx).CaptureDiscoverableEpoch(ctx)
+		return err
+	})
+	return epoch, err
+}
+
 var _ EvidenceAccountState = (*DBAccountState)(nil)
 
 // ValidateEvidence serializes the use decision with account and MFA changes.

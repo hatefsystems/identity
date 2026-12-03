@@ -72,6 +72,16 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 		return ErrChallengeFlowMismatch
 	}
 	return s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		u, e := session.LockSQLSourceScopeTx(ctx, tx, src.Account)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return ErrAccountNotActive
+		}
+		if e != nil {
+			return e
+		}
+		if src.Account.Valid && (u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != pc.AuthVersion) {
+			return ErrAccountNotActive
+		}
 		q := db.New(tx)
 		opened, e := q.SessionDecisionTime(ctx)
 		if e != nil {
@@ -86,7 +96,17 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 		}
 		src.Opened = opened
 		src.Deadline = pgtype.Timestamptz{Time: deadline.UTC().Truncate(time.Microsecond), Valid: true}
-		return q.BeginSessionAttempt(ctx, src)
+		if !opened.Time.Before(src.Deadline.Time) {
+			return ErrChallengeExpired
+		}
+		if e := q.BeginSessionAttempt(ctx, src); e != nil {
+			return e
+		}
+		e = session.CheckDecisionDeadlineTx(ctx, tx, src.Deadline.Time)
+		if errors.Is(e, session.ErrAccountIneligible) {
+			return ErrChallengeExpired
+		}
+		return e
 	})
 }
 
@@ -113,18 +133,29 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 	challenge := parsed.Response.CollectedClientData.Challenge
 	digest, err := challengeDigest(challenge)
 	if err != nil {
-		return session.SQLDelivery{}, err
+		return session.SQLDelivery{}, ErrChallengeNotFound
 	}
 	var source uuid.UUID
+	var account uuid.NullUUID
 	var pending PendingChallenge
 	var sourceBinding []byte
 	owner := uuid.New()
 	err = store.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		// The unlocked lookup supplies only the lock keys. Recheck the source
+		// once the policy and any account guards are held.
+		if e := tx.QueryRow(ctx, "SELECT attempt_id, account FROM session_auth.attempt WHERE challenge_hash=$1 AND key=$2 AND state='open'", digest, key).Scan(&source, &account); e != nil {
+			return e
+		}
+		if _, e := session.LockSQLSourceScopeTx(ctx, tx, account); e != nil {
+			return e
+		}
 		q := db.New(tx)
-		var e error
-		source, e = q.SessionAttemptByChallenge(ctx, digest)
+		locked, e := q.LockSessionAttempt(ctx, source)
 		if e != nil {
 			return e
+		}
+		if locked.Account != account || locked.State != "open" || !bytes.Equal(locked.ChallengeHash, digest) || !bytes.Equal(locked.Key, key) {
+			return ErrChallengeNotFound
 		}
 		row, e := q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: source, Owner: owner, Jkt: key, Revision: 1})
 		if e != nil {
@@ -138,10 +169,13 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		if !bytes.Equal(row.ChallengeHash, digest) || pending.DPoPJKT != jkt || !isLoginFlow(pending.Flow) || pending.Session.RelyingPartyID != store.RPID {
 			return ErrInvalidChallenge
 		}
-		return nil
+		return session.CheckDecisionDeadlineTx(ctx, tx, row.Deadline.Time)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return session.SQLDelivery{}, ErrChallengeNotFound
+	}
+	if errors.Is(err, session.ErrAccountIneligible) {
+		return session.SQLDelivery{}, ErrChallengeExpired
 	}
 	if err != nil {
 		return session.SQLDelivery{}, err
@@ -149,7 +183,10 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 	var delivery session.SQLDelivery
 	_, err = s.verifyReservedLogin(ctx, pending, parsed, func(ctx context.Context, u db.User, cred *lib.Credential, emailBinding string) (LoginResult, error) {
 		verified := time.Now().UTC().Truncate(time.Microsecond)
-		if cred.Authenticator.CloneWarning || !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
+		if cred.Authenticator.CloneWarning {
+			return LoginResult{}, ErrCredentialCloned
+		}
+		if !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
 			return LoginResult{}, ErrVerification
 		}
 		p := session.PrimaryDecision{Source: source, Reservation: owner, Subject: u.ID, Key: key, Version: u.AuthVersion, Method: session.MethodPasskey, RequiresMFA: u.IsMfaEnabled, Verified: verified,
@@ -186,14 +223,14 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		return LoginResult{}, err
 	})
 	if err != nil {
-		if isDomainError(err) || errors.Is(err, session.ErrAccountIneligible) {
-			e := store.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, e := db.New(tx).RejectSessionAttempt(ctx, db.RejectSessionAttemptParams{AttemptID: source, Reserved: uuid.NullUUID{UUID: owner, Valid: true}})
-				return e
-			})
-			if e != nil {
-				return session.SQLDelivery{}, e
-			}
+		switch {
+		case errors.Is(err, session.ErrSQLCredentialCloned):
+			err = ErrCredentialCloned
+		case errors.Is(err, session.ErrAccountIneligible), errors.Is(err, pgx.ErrNoRows):
+			err = ErrAccountNotActive
+		}
+		if isDomainError(err) || errors.Is(err, ErrCredentialCloned) || errors.Is(err, ErrMockChallenge) {
+			err = errors.Join(err, session.RejectSQLSource(ctx, store.Admission.Primary, account, source, owner))
 		}
 		return session.SQLDelivery{}, err
 	}

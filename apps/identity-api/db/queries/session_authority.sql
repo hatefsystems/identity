@@ -4,6 +4,9 @@ SELECT revision,rules_hash FROM session_auth.policy WHERE singleton=1;
 -- name: SessionDecisionTime :one
 SELECT clock_timestamp()::timestamptz AS decision_time;
 
+-- name: CaptureDiscoverableEpoch :one
+SELECT session_auth.capture_discoverable_epoch()::bigint AS epoch;
+
 -- name: BeginSessionAttempt :exec
 INSERT INTO session_auth.attempt(attempt_id,request_hash,challenge_hash,flow,account,version,
     begin_epoch,policy_revision,key,binding,opened,deadline)
@@ -38,8 +41,8 @@ SELECT count(*) FROM session_auth.preauth WHERE state IN ('ready','claimed') AND
 INSERT INTO session_auth.preauth(attempt_id,account,handle_hash,issued,expires) VALUES ($1,$2,$3,$4,$5);
 
 -- name: InsertSessionCompletion :exec
-INSERT INTO session_auth.completion(attempt_id,account,mechanism,factor_generation,step,factor_at,completed)
-VALUES ($1,$2,$3,$4,$5,$6,$7);
+INSERT INTO session_auth.completion(attempt_id,account,mechanism,factor_generation,step,factor_at,completed,claim)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8);
 
 -- name: InsertNormalSession :exec
 INSERT INTO session_auth.browser_session(sid,cookie_hash,attempt_id,account,issued,last_seen,idle_until,absolute_until,ip,user_agent)

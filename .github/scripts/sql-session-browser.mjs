@@ -25,6 +25,33 @@ const ready = (page) => page.getByTestId('portal-ready').waitFor();
 const fixtureAccount = (harness) =>
   harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
 
+async function watchPrivateMount(page) {
+  await page.addInitScript(() => {
+    const selector = '[data-testid="portal-ready"]';
+    globalThis.__sqlPrivateMount = false;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) {
+            globalThis.__sqlPrivateMount = true;
+          }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+}
+
+async function withheld(page, observed) {
+  await page.locator('main a[href^="/login"]').waitFor();
+  assert.equal(await page.getByTestId('portal-ready').count(), 0);
+  assert.equal(
+    await page.evaluate(() => globalThis.__sqlPrivateMount),
+    false,
+    'A denied bootstrap briefly rendered a private view'
+  );
+  await clean(page, observed);
+}
+
 async function login(page, harness, account, expectPrivate = true) {
   await visit(page, harness.origin, '/login');
   await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
@@ -86,6 +113,7 @@ async function journey(browser, harness, locale, { first, second }) {
     );
   try {
     const page = await context.newPage();
+    await watchPrivateMount(page);
     await page.setViewportSize(
       locale === 'en' ? { width: 1280, height: 800 } : { width: 390, height: 844 }
     );
@@ -138,8 +166,19 @@ async function journey(browser, harness, locale, { first, second }) {
     methods.length = 0;
     await exercisePreferenceSwitch(page);
     assert.equal(methods.length, 0, 'Preferences repeated bootstrap');
+    const cold = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === sessionRoute &&
+        r.status() === 200
+    );
     await page.reload();
     await ready(page);
+    assert(
+      (await (await cold).json()).id === first.user_id,
+      'Cold tab did not display the live subject'
+    );
+    await clean(page, observed);
     assert(
       methods.indexOf('HEAD') >= 0 && methods.indexOf('HEAD') < methods.indexOf('GET'),
       'Cold bootstrap order'
@@ -152,6 +191,7 @@ async function journey(browser, harness, locale, { first, second }) {
     assert(cookieB && sid !== sidB);
     await context.addCookies([cookieA]);
     const switched = await context.newPage();
+    await watchPrivateMount(switched);
     let changed = false,
       heads = 0;
     switched.on('request', (req) => {
@@ -169,14 +209,11 @@ async function journey(browser, harness, locale, { first, second }) {
     );
     await switched.goto(harness.origin + '/dashboard');
     await refused;
+    await withheld(switched, observed);
     assert(changed && heads === 2, 'Cold switch did not use one nonce-challenged HEAD');
-    assert.equal(
-      await switched.getByTestId('portal-ready').count(),
-      0,
-      'Mismatching private view rendered'
-    );
     await switched.close();
     const warm = await context.newPage();
+    await watchPrivateMount(warm);
     let warmHeads = 0;
     warm.on('request', (req) => {
       if (req.method() === 'HEAD' && new URL(req.url()).pathname === sessionRoute) warmHeads++;
@@ -191,30 +228,27 @@ async function journey(browser, harness, locale, { first, second }) {
         r.status() === 409
     );
     await Promise.all([warmDenied, login(warm, harness, first, false)]);
+    await withheld(warm, observed);
     assert.equal(warmHeads, 0, 'Warm mismatch issued discovery');
-    assert.equal(await warm.getByTestId('portal-ready').count(), 0);
     await warm.close();
     for (const state of ['forged', 'flush', 'down', 'up']) {
       harness.sqlControl.setCache(state, cookieB.value, first.user_id, sid);
       await page.reload();
       await ready(page);
       assert.equal(activity(sidB), 't', 'Cache state affected SQL activity');
+      await clean(page, observed);
     }
     await harness.restartAPIs();
     await page.reload();
     await ready(page);
     harness.sqlControl.setDatabase(false);
     try {
-      const withheld = page.waitForResponse(
+      const unavailable = page.waitForResponse(
         (r) => r.request().method() === 'HEAD' && r.status() === 503
       );
       await page.reload();
-      await withheld;
-      assert.equal(
-        await page.getByTestId('portal-ready').count(),
-        0,
-        'Database outage exposed private UI'
-      );
+      await unavailable;
+      await withheld(page, observed);
     } finally {
       harness.sqlControl.setDatabase(true);
       await harness.waitForAPIs();
@@ -222,6 +256,7 @@ async function journey(browser, harness, locale, { first, second }) {
     await page.reload();
     await ready(page);
     assert.equal(activity(sidB), 't', 'SQL restart changed the session');
+    await clean(page, observed);
     const newKeys = await browser.newContext();
     try {
       await newKeys.addCookies([cookieB]);
