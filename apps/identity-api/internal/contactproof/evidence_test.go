@@ -112,16 +112,14 @@ func TestEvidenceRejectsInvalidOriginMethodAndDestination(t *testing.T) {
 }
 
 func TestReadExistingEvidenceWithoutInferringRegistration(t *testing.T) {
-	cipher, id := proofCipher(t), uuid.New()
+	cipher, id := proofCipher(t), uuid.MustParse("776f706c-c4e9-40a3-b026-7bb991b41c54")
 	at := time.Date(2021, time.March, 21, 0, 0, 0, 123456000, time.UTC)
 	for _, tc := range []struct{ channel, destination, method string }{
 		{Email, "person@example.test", EmailLink}, {Email, "person@example.test", EmailOTP}, {Phone, "+989123456789", SMSOTP},
 	} {
 		for _, version := range []string{purposeV1, purposeV2} {
-			plain, err := json.Marshal(Evidence{version, id, tc.channel, tc.destination, tc.method, at, OriginUnknown})
-			if err != nil {
-				t.Fatal(err)
-			}
+			// Freeze the historical envelope independently of Evidence's current JSON shape.
+			plain := []byte(`{"purpose":"` + version + `","account_id":"776f706c-c4e9-40a3-b026-7bb991b41c54","channel":"` + tc.channel + `","destination":"` + tc.destination + `","method":"` + tc.method + `","verified_at":"2021-03-21T00:00:00.123456Z"}`)
 			blob, err := cipher.Encrypt(t.Context(), plain)
 			clear(plain)
 			if err != nil {

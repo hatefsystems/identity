@@ -116,6 +116,141 @@ That evidence is not implied by a green workflow, and this policy does not
 implement those prerequisites or weaken CI. G02–G14 and the localization UX
 audit gates remain explicit until their owners record them.
 
+## T14 Exact Contact Verification Evidence
+
+**T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.
+The verified implementation is `02b51fb9f81bf1f26341ff829faa2cfa761faf52`, based on
+`e8ca1a5f43fd70e122ba86a198ebb8c590151876` (the reviewed T16A merge, [PR #12](https://github.com/hatefsystems/identity/pull/12)).
+[Identity API dispatch 47169556083](https://github.com/hatefsystems/identity/actions/runs/47169556083)
+and [PR run 47169565822](https://github.com/hatefsystems/identity/actions/runs/47169565822)
+each passed all 33 applicable jobs on that implementation. Publish was the only
+skipped job and is intentionally inapplicable to both events. This documentation
+revision is a documentation-only descendant of the tested implementation; it
+does not change runtime, test, generated-input, or workflow source. The full
+artifact fingerprint below identifies the tested tree, including its then-current
+documentation, not the later evidence revision.
+
+| Criterion | Result         | Observed evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| --------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T14-F01   | Verified       | `TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration` checked canonical link delivery, real link/SMS proof, original verification times read from the attempt, `registration` origin and byte-stable receipt replay. `TestContactManagerReverificationPreservesCurrentEvidenceIntegration` earned both maintenance proofs, then confirmed the original ciphertext (including time, method and origin) after reverification and replay.                                                                                                                                                |
+| T14-S01   | Verified       | `TestContactEvidenceCrossAccountDestinationAndABARollbackIntegration`, `TestContactProofSQLPolicyAndCurrentEvidenceRefusals` and `TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession` exercised negative evidence and authority boundaries. The registration HTTP case asserted that invalidation made the original mailbox proof unusable for named login, including a previously opened ceremony; no denied assertion updated the counter. Foreign and wrong-purpose ownership does not spend valid authority; new ownership alone does not authorize replacing an existing contact. |
+| T14-U01   | Verified       | `contactproof` exact binding/original time, absent/unreadable and cross-purpose, invalid origin/method/destination, and frozen v1 vectors passed. Unknown v2 origin is denied; an otherwise valid v1 envelope proves only its exact current association and does not attest to registration origin.                                                                                                                                                                                                                                                                                                   |
+| T14-I01   | Verified       | The hosted portal and security suites used disposable PostgreSQL. The registration HTTP proof was inspected in committed rows; `TestRegistrationSQLFailureAfterEveryBirthWriteIntegration` verified rollback. The real contact maintenance HTTP and service suites observed `email_otp` and `sms_otp`, and registration observed `email_link`. Frozen v1 vectors covered all three supported readers.                                                                                                                                                                                                 |
+| T14-X01   | Verified       | `TestContactManagerCompetingRemovalAndVersionRevocationIntegration` observed a competing transaction blocked on the winning PostgreSQL account lock before letting commit proceed. Removal and replacement, suspension, account-wide revocation and role-change cases inspected the committed result. Real maintenance reverification and code/receipt replay preserved timestamps; rollback and uncertain-commit coverage remained in the suite.                                                                                                                                                     |
+| T14-B01   | Not applicable | Provenance storage needs no dedicated browser criterion. Required shared browser regressions still passed; T36/T38B/T38C own their presentation and accessibility criteria.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| T14-D01   | Verified       | The [data contract](data-architecture.md#current-contact-evidence-t14) and [API contract](api-design.md) distinguish verified ownership, invalidation and T27A eligibility. Changes do not implement or infer cooldown/last-eligible protection or remove the present-email gate.                                                                                                                                                                                                                                                                                                                     |
+| T14-C01   | Completed      | GATE01 passed for the exact source with earned, destination-specific proof, not based on fixture contacts. Tests used real SQL and proof services with captured delivery; they do not certify providers.                                                                                                                                                                                                                                                                                                                                                                                              |
+
+The implementation corrected an evidence-integrity defect: a different phone
+lookup index could make deliberate same-destination reverification overwrite
+authentic existing proof. The current encrypted destination and exact proof
+now decide preservation. The pre-fix regression ran under the Linux race
+detector with 69 passing results, three failure events, zero skips and
+confirmed teardown; the fixed run passed 73. The fixture uses two actual
+deliveries separated by the real one-minute destination quota window, not a
+reset or quota change. The earlier [T14 run 46261017058](https://github.com/hatefsystems/identity/actions/runs/46261017058)
+remains failed: the portal and contactmanager race suites hit the original
+reverification fixture's quota issue; both tore down their services. The
+[green T16A baseline run](https://github.com/hatefsystems/identity/actions/runs/47161206683)
+is historical context, not proof of this correction. The first verification
+[dispatch](https://github.com/hatefsystems/identity/actions/runs/47166804278) failed
+on an integration-lint selector and missing runner font packages; its companion
+[PR run](https://github.com/hatefsystems/identity/actions/runs/47166937330) had a
+CSP browser failure and was cancelled. The selector was corrected before the
+passing implementation runs; no browser gate or workflow was changed.
+
+**Commands and results.** Hosted checks used Node 24.22.3, npm 11.19.1, Nx 23.1.0,
+Go 1.26.11, golangci-lint 2.12.2 and Linux amd64 GCC 13.3.0 for CGO races.
+The [quality job](https://github.com/hatefsystems/identity/actions/runs/47169556083/job/144481303056)
+ran the following exact Nx targets; the two generation passes matched, and the
+fresh unit and race invocations each reported 69 passing Go packages. The job
+does not print a per-test count for those two invocations.
+
+```sh
+npm exec -- nx run schemas:generate --skipNxCache
+npm exec -- nx run identity-api:sqlc-generate --skipNxCache
+npm exec -- nx run schemas:lint --skipNxCache
+npm exec -- nx run identity-api:sqlc-vet --skipNxCache
+npm exec -- nx run identity-api:test --skipNxCache
+CGO_ENABLED=1 npm exec -- nx run identity-api:test-race --skipNxCache
+npm exec -- nx run identity-api:vet --skipNxCache
+GOFLAGS=-tags=integration npm exec -- nx run identity-api:vet --skipNxCache
+npm exec -- nx run identity-api:lint --skipNxCache
+npm exec -- nx run identity-api:lint --skipNxCache --args='--build-tags=integration'
+```
+
+The test matrix ran `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/portal-harness.mjs" --integration-target=<target>`
+for the eight targets below. The harness used each uncached Nx target; the
+[integration aggregate](https://github.com/hatefsystems/identity/actions/runs/47169556083/job/144488536707)
+verified 13,653 test/subtest results, zero failures or skips, and completed teardown.
+
+| Target                            | Package executions | Test results |
+| --------------------------------- | -----------------: | -----------: |
+| `test-admin-integration`          |                  7 |        2,089 |
+| `test-geography-integration`      |                  1 |           68 |
+| `test-grpc-integration`           |                  4 |          633 |
+| `test-legal-workflow-integration` |                  4 |        1,804 |
+| `test-lifecycle-integration`      |                  1 |          398 |
+| `test-portal-integration`         |                 21 |        4,714 |
+| `test-retention-integration`      |                  3 |          355 |
+| `test-security-db`                |                 22 |        3,592 |
+
+The affected race matrix ran `node .github/scripts/portal-harness.mjs --integration-race-package=<package>`
+for the 13 packages enumerated in the workflow. The `security-race-aggregate`
+artifact verified 1,521 test/subtest results, zero failures or skips, and
+completed teardown, including `contactmanager` (73), `contactcode` (105),
+`actionproof` (199), `registration` (161) and `recovery` (83).
+
+```sh
+npm exec -- nx exec -p schemas -- node --test "$GITHUB_WORKSPACE"/.github/scripts/*.test.mjs
+npm exec -- nx run web:test-admin-browser --skipNxCache
+npm exec -- nx run web:test-portal-browser --skipNxCache
+npm exec -- nx run web:test-sql-session-browser --skipNxCache
+npm exec -- nx run web:test-geography-browser --skipNxCache
+npm exec -- nx run web:test-registration-browser --skipNxCache
+npm exec -- nx exec -p web -- node "$GITHUB_WORKSPACE/.github/scripts/web-csp.browser.mjs" identity-web:ci
+npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/tools/docker/smoke-compose.mjs"
+npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/tools/docker/smoke-registration-config.mjs"
+```
+
+The exact [frontend job](https://github.com/hatefsystems/identity/actions/runs/47169556083/job/144481304055)
+ran the policy command (531 passed, no failures/skips), UI
+(27 tests) and web (1,344 tests), lint, types, build, image and CSP checks. The
+admin inventory checked both `en` and `fa-IR` (29 checks and 70 layout
+assertions per locale). Portal/SQL handoff, geography (22), registration (36),
+and both Compose smoke suites passed. Integration, race, geography and
+registration reports recorded successful owned-service teardown. Registration
+ran against the verified quality API image
+`sha256:147b2b626c606e86df7c0dab9ab44a288447b7a9e7ea9474bf2b12b289ff5615`.
+
+Retained archive digests (`sha256`, as recorded by GitHub Actions):
+
+- [Generated inputs](https://github.com/hatefsystems/identity/actions/runs/47169556083/artifacts/15758470942): `b133a6802d14c6ad8d6107bd34a200766c3b2abc77767c4aa46e30a6a742f8af`.
+- [Integration aggregate](https://github.com/hatefsystems/identity/actions/runs/47169556083/artifacts/15757064002): `87bc728a7f3a447c0e55c040ecb6bc07ecafb9db0b4e96dc286d76119429a10d`.
+- [Security race aggregate](https://github.com/hatefsystems/identity/actions/runs/47169556083/artifacts/15759067009): `02fda1bfe52e5be40c7376928e1f5b9fcd6eb3cd112378c1b2238b25a8a1cb27`.
+- [Registration browser evidence](https://github.com/hatefsystems/identity/actions/runs/47169556083/artifacts/15760020221): `775ba6f91551e10d057f74f9c6cbc58c3a28e177dc02af64f9488427baf90cc7`.
+
+The hosted acceptance input manifest and the integration, race, registration
+and geography reports matched source SHA-256
+`5124ea260da045ef2a984bb1fd6e56b68372ddefe69afcc8814261ab3c64cf6c`.
+Generated inputs matched SQLC (33 files)
+`973f5b514e7e6a4c817687839d1cb8bb399a3a06a6b54657f5ae9abf9e0baf65`,
+Go protobuf (4 files)
+`75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`, and
+TypeScript protobuf (3 files)
+`c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`.
+Local diagnosis used Node 24.18.0, npm 11.21.0, Go 1.26.5 and GCC 15.2.0.
+The final focused `go -C apps/identity-api test -tags=integration -count=1 -json -run '^Test(RegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration|RegistrationSQLFailureAfterEveryBirthWriteIntegration|IntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession)$' ./internal/server`
+ran once using `startPortalServices`: 13 results, zero skips or failures,
+and verified teardown. Initial local Nx execution selected an extra project;
+those wrapper results are not counted as final evidence. Two local policy
+failures were caused by inherited `NODE_TLS_REJECT_UNAUTHORIZED=0`; with the
+override unset, all 531 passed. Neither local result substitutes for hosted CI.
+
+T14 satisfies only its own dependency for T19 and T23. T13 release acceptance,
+T27A, T41C, production SQL session cutover, and independent launch and provider
+checks remain separate. No production data or settings were accessed or changed.
+
 ## T15 Password Verification
 
 The standalone hasher criteria T15-F01, T15-S01 and T15-U01 cover
