@@ -272,6 +272,15 @@ The evidence below covers disposable systems.
 | Database, security, and concurrency | Disposable services, Nx-wrapped `go test -tags=integration -race -p=1 -count=1 -run '^TestSQL(Session\|Passkey)' ./internal/server` on the implementation tree | Two restricted API pools, one winner for a shared assertion, independent ordinary sessions, actual UV, pending MFA, transactional fixture finalization, policy/generation changes, post-wait expiry, restricted cleanup and both commit-acknowledgement outcomes passed. The database witnessed zero or one committed session in the respective acknowledgement cases. Neither response released a cookie or identity binding. Teardown completed. |
 | Hosted repository gates | [Initial dispatch](https://github.com/hatefsystems/identity/actions/runs/46927772389) | 29 jobs passed. The two database cells reported the same privacy FK inventory failure, their aggregate failed, and the Persian concurrent-tab test stopped the existing portal browser job before its SQL step. The separate local SQL browser result above passed. |
 
+On `b703c5650956cdb986364636132a229794dfb298`, the [verified eight-suite
+database aggregate](https://github.com/hatefsystems/identity/actions/runs/46977221986/job/143812887748)
+includes the privacy retention FK inventory and held/released erasure, a
+Redis-only cookie, a preauth handle presented as a cookie, a read-only connection
+and a PostgreSQL-witnessed lock wait across actor promotion and session
+revocation. Both stale requests were denied without changing idle time. That
+dispatch also identified a test-cookie lint finding and a browser interception
+failure. Its registration and Compose dependencies did not run.
+
 The MFA evidence uses a fixture that inserts the matched step inside the caller's
 transaction. Full-policy acceptance requires T21A's actual factor verifier on
 the combined source. T23A owns recovery-barrier mutation. T42D owns independent

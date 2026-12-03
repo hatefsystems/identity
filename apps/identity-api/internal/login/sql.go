@@ -118,7 +118,7 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		return session.SQLDelivery{}, ErrInvalidCredentials
 	}
 	decision := session.PrimaryDecision{Source: id, Reservation: reservation, Subject: user.ID, Key: key, Version: user.AuthVersion,
-		Verified: verified, Method: session.MethodPassword, SourceBinding: usernameBinding, PasswordHash: *user.PasswordHash, Metadata: meta}
+		RequiresMFA: user.IsMfaEnabled, Verified: verified, Method: session.MethodPassword, SourceBinding: usernameBinding, PasswordHash: *user.PasswordHash, Metadata: meta}
 	var delivery session.SQLDelivery
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		owner, err := s.Usernames.LookupTx(ctx, tx, name)

@@ -49,6 +49,7 @@ type PrimaryDecision struct {
 	Source, Reservation, Subject uuid.UUID
 	Key, SourceBinding           []byte
 	Version                      int64
+	RequiresMFA                  bool
 	Verified                     time.Time
 	Method                       string
 	PasswordHash                 string
@@ -203,9 +204,14 @@ func oneRow(n int64, err error) error {
 // DecidePrimaryTx stages a direct or MFA-pending disposition. Caller has
 // acquired the appropriate username guard. No external effect occurs here.
 func (a *SQLAuthority) DecidePrimaryTx(ctx context.Context, tx pgx.Tx, p PrimaryDecision) (SQLDelivery, error) {
-	u, err := LockSQLAccountTx(ctx, tx, p.Subject, true)
+	u, err := LockSQLAccountTx(ctx, tx, p.Subject, p.RequiresMFA)
 	if err != nil {
 		return SQLDelivery{}, err
+	}
+	// A changed policy requires fresh admission. Upgrading the capacity lock
+	// after acquiring the account would invert the global lock order.
+	if u.IsMfaEnabled != p.RequiresMFA {
+		return SQLDelivery{}, ErrAccountIneligible
 	}
 	q := db.New(tx)
 	src, err := q.LockSessionAttempt(ctx, p.Source)

@@ -214,7 +214,20 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	if r := sqlRequest(t, s1, f.browser, "GET", "/api/v1/users/me", nil, oldCookies[0], old.ID, true); r.Code != 401 {
 		t.Fatalf("Redis-only session reached private GET, status %d", r.Code)
 	}
+	// Holding a preauth allocation must not serialize direct logins for
+	// independent accounts.
+	allocation, err := p2.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = allocation.Rollback(f.ctx) }()
+	if _, err = session.LockSQLAccountTx(f.ctx, allocation, mfa.user.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	normal := signIn(s1, user)
+	if err = allocation.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
 	if normal.Code != 204 || normal.Header().Get("X-Portal-Subject") != user.user.ID.String() || firstHooks.Load() != 1 {
 		t.Fatalf("normal login status %d, hook %d", normal.Code, firstHooks.Load())
 	}
@@ -271,8 +284,7 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	if json.Unmarshal(pending.Body.Bytes(), &pendingWire) != nil || pendingWire.Handle == "" {
 		t.Fatal("missing preauthentication")
 	}
-	pendingCookie := *cookie
-	pendingCookie.Value = pendingWire.Handle
+	pendingCookie := http.Cookie{Name: session.DefaultCookieName, Value: pendingWire.Handle, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, &pendingCookie, "", false); r.Code != http.StatusUnauthorized || r.Header().Get(portalSessionHeader) != "" {
 		t.Fatal("preauthentication reached normal discovery")
 	}
