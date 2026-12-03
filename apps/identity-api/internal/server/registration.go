@@ -328,6 +328,8 @@ func (s *Server) writeRegistrationError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "restart_phone_proof"
 	case errors.Is(err, registration.ErrOutcomeUnknown):
 		status, code = http.StatusServiceUnavailable, "result_required"
+	case errors.Is(err, registration.ErrSubmissionUnknown):
+		status, code = http.StatusServiceUnavailable, "outcome_unknown"
 	case errors.Is(err, registration.ErrSendFailed):
 		status, code = http.StatusServiceUnavailable, "send_failed"
 	case errors.Is(err, registration.ErrRateLimited), errors.Is(err, registration.ErrCapacity):

@@ -45,6 +45,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/registration"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp/smsir"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
@@ -151,14 +152,20 @@ func (m *signupIntegrationMail) Send(_ context.Context, to string, message []byt
 }
 
 type signupIntegrationSender struct {
-	mu    sync.Mutex
-	codes map[string]string
-	err   error
+	mu     sync.Mutex
+	codes  map[string]string
+	err    error
+	before func(context.Context)
+	calls  int
 }
 
-func (s *signupIntegrationSender) SendCode(_ context.Context, phone, code string) error {
+func (s *signupIntegrationSender) SendCode(ctx context.Context, phone, code string) error {
+	if s.before != nil {
+		s.before(ctx)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.calls++
 	s.codes[phone] = code
 	return s.err
 }
@@ -189,6 +196,11 @@ type signupIntegration struct {
 }
 
 func newSignupIntegration(t *testing.T) *signupIntegration {
+	t.Helper()
+	return newSignupIntegrationWithTTL(t, 0)
+}
+
+func newSignupIntegrationWithTTL(t *testing.T, codeTTL time.Duration) *signupIntegration {
 	t.Helper()
 	if os.Getenv("REQUIRE_REGISTRATION_INTEGRATION") == "1" && (os.Getenv("DATABASE_URL") == "" || os.Getenv("REDIS_URL") == "") {
 		t.Fatal("mandatory registration integration requires isolated PostgreSQL and Redis")
@@ -226,7 +238,7 @@ func newSignupIntegration(t *testing.T) *signupIntegration {
 		t.Fatal(err)
 	}
 	sender := &signupIntegrationSender{codes: map[string]string{}}
-	phone, err := smsotp.New(smsotp.Config{HashPepper: bytes.Repeat([]byte{9}, 32), SignupEnabled: true, GlobalPerDay: 100000, MaxPendingSignup: 100}, users, cipher, index, limiter, otps, sender)
+	phone, err := smsotp.New(smsotp.Config{HashPepper: bytes.Repeat([]byte{9}, 32), SignupEnabled: true, GlobalPerDay: 100000, MaxPendingSignup: 100, CodeTTL: codeTTL}, users, cipher, index, limiter, otps, sender)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -840,7 +852,7 @@ func TestRegistrationBindingsExpiryCollisionsAndConsumeFailureIntegration(t *tes
 		t.Fatal("SQL-failed consumed OTP not restart-required")
 	}
 	f.database.failAfter.Store(0)
-	if err = f.service.VerifyPhone(f.ctx, a, id, f.sender.code(phone)); !errors.Is(err, registration.ErrProofRequired) {
+	if err = f.service.VerifyPhone(f.ctx, a, id, f.sender.code(phone)); !errors.Is(err, registration.ErrRestartRequired) {
 		t.Fatal("consumed OTP resurrected")
 	}
 	f.assertInventory(t, 0, 0, 0)
@@ -983,7 +995,7 @@ func TestRegistrationProofExpiryAndUnknownPhoneCommitIntegration(t *testing.T) {
 			if err != nil || result.PhoneVerified != commitWins {
 				t.Fatal("durable phone proof differs from result")
 			}
-			if err := f.phone.ConsumeSignupCode(f.ctx, a.AttemptID, a.JKT, phone, id, f.sender.code(phone)); !errors.Is(err, smsotp.ErrNoActiveCode) {
+			if _, err := f.phone.ConsumeSignupCode(f.ctx, a.AttemptID, a.JKT, phone, id, f.sender.code(phone)); !errors.Is(err, smsotp.ErrNoActiveCode) {
 				t.Fatal("unknown commit restored Redis proof")
 			}
 		})
@@ -1008,6 +1020,164 @@ func TestRegistrationProofExpiryAndUnknownPhoneCommitIntegration(t *testing.T) {
 		t.Fatal("expired pending capability regained authority")
 	}
 	f.assertInventory(t, 0, 0, 0)
+}
+
+func TestRegistrationHTTPResendFencesPreviousGenerationIntegration(t *testing.T) {
+	f := newSignupIntegration(t)
+	phone := signupRandomPhone(t)
+	a := f.start(t, uuid.NewString()+"@example.com", phone)
+	f.request(t, "email/verify", map[string]string{"attempt_id": a.AttemptID.String(), "token": f.mail.token}, 204)
+	first := f.request(t, "phone/send", signupAuthorityBody(a), 200)
+	var firstSend struct {
+		ID string `json:"verification_id"`
+	}
+	if json.Unmarshal(first.Body.Bytes(), &firstSend) != nil || firstSend.ID == "" {
+		t.Fatal("first generation unavailable")
+	}
+	old, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+	if err != nil || !old.Record.SmsVerificationRef.Valid {
+		t.Fatal("first generation not committed")
+	}
+	oldCode := f.sender.code(phone)
+	verify := signupAuthorityBody(a)
+	verify["verification_id"], verify["code"] = firstSend.ID, strings.Repeat("0", 8192)
+	f.request(t, "phone/verify", verify, 400)
+	verify["code"] = oldCode
+	other := f.start(t, uuid.NewString()+"@example.com", signupRandomPhone(t))
+	f.request(t, "email/verify", map[string]string{"attempt_id": other.AttemptID.String(), "token": f.mail.token}, 204)
+	foreign := signupAuthorityBody(other)
+	foreign["verification_id"], foreign["code"] = firstSend.ID, oldCode
+	f.request(t, "phone/verify", foreign, 401)
+	f.request(t, "phone/send", signupAuthorityBody(a), 429)
+	// Keep the real one-minute destination quota. Block only the second transport
+	// so verification observes the already-committed replacement during dispatch.
+	time.Sleep(time.Minute)
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	f.sender.before = func(ctx context.Context) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	encoded, err := json.Marshal(signupAuthorityBody(a))
+	if err != nil {
+		t.Fatal("encode resend request")
+	}
+	r := httptest.NewRequest(http.MethodPost, registrationPath+"/phone/send", bytes.NewReader(encoded))
+	r.RemoteAddr = "[" + f.ip() + "]:12345"
+	f.client.sign(t, r)
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.server.Handler().ServeHTTP(response, r)
+	}()
+	defer func() { unblock(); <-done }()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatalf("resend did not reach transport: HTTP %d", response.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("resend did not reach transport")
+	}
+	f.request(t, "phone/verify", verify, 401)
+	current, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+	if err != nil || !current.Record.SmsVerificationRef.Valid || current.Record.SmsVerificationRef == old.Record.SmsVerificationRef || current.Record.ChallengeRevision != old.Record.ChallengeRevision+1 || !current.Record.ExpiresAt.Time.Equal(old.Record.ExpiresAt.Time) || !current.Record.EmailVerifiedAt.Time.Equal(old.Record.EmailVerifiedAt.Time) || current.Record.PhoneVerifiedAt.Valid {
+		t.Fatal("resend did not commit only the new generation at the original deadline")
+	}
+	// Unblock transport before checking the new HTTP handle and replay boundary.
+	unblock()
+	<-done
+	var next struct {
+		ID string `json:"verification_id"`
+	}
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &next) != nil || next.ID == "" || next.ID == firstSend.ID || f.sender.calls != 2 {
+		t.Fatal("resend did not activate one new generation")
+	}
+	verify["verification_id"], verify["code"] = next.ID, f.sender.code(phone)
+	f.request(t, "phone/verify", verify, 204)
+	f.request(t, "phone/verify", verify, 409)
+	proved, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+	if err != nil || !proved.Record.PhoneVerifiedAt.Valid || proved.Record.SmsVerificationRef != current.Record.SmsVerificationRef || !proved.Record.ExpiresAt.Time.Equal(old.Record.ExpiresAt.Time) {
+		t.Fatal("verification did not persist exactly one proof for the winning generation")
+	}
+	f.assertInventory(t, 0, 0, 0)
+}
+
+func TestRegistrationHTTPNoAuthorityFromUncertainSendIntegration(t *testing.T) {
+	f := newSignupIntegration(t)
+	for _, state := range []string{"provider_unknown", "sql_committed", "sql_not_committed", "provider_rejected"} {
+		t.Run(state, func(t *testing.T) {
+			phone := signupRandomPhone(t)
+			a := f.start(t, uuid.NewString()+"@example.com", phone)
+			f.request(t, "email/verify", map[string]string{"attempt_id": a.AttemptID.String(), "token": f.mail.token}, 204)
+			before, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+			if err != nil {
+				t.Fatal("load admitted attempt")
+			}
+			f.sender.err = nil
+			calls := f.sender.calls
+			key, committed := "result_required", true
+			switch state {
+			case "provider_unknown":
+				f.sender.err = errors.New("discarded private provider error")
+				key, calls = "outcome_unknown", calls+1
+			case "provider_rejected":
+				f.sender.err = &smsir.Error{Reason: smsir.Throttle}
+				key, calls = "send_failed", calls+1
+			case "sql_committed":
+				f.database.unknownCommit.Store(true)
+			case "sql_not_committed":
+				f.database.unknownBeforeCommit.Store(true)
+				committed = false
+			}
+			res := f.request(t, "phone/send", signupAuthorityBody(a), 503)
+			var body map[string]string
+			if json.Unmarshal(res.Body.Bytes(), &body) != nil || len(body) != 1 || body["error"] != key || f.sender.calls != calls {
+				t.Fatal("uncertain or rejected submission released a handle or retried")
+			}
+			after, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+			if err != nil || after.Record.SmsVerificationRef.Valid != committed || after.Record.PhoneVerifiedAt.Valid || !after.Record.ExpiresAt.Time.Equal(before.Record.ExpiresAt.Time) || !after.Record.EmailVerifiedAt.Time.Equal(before.Record.EmailVerifiedAt.Time) {
+				t.Fatal("unexpected committed generation, evidence or deadline after failed submission")
+			}
+			f.request(t, "result", signupAuthorityBody(a), 200)
+			if f.sender.calls != calls {
+				t.Fatal("read-only reconciliation resubmitted SMS")
+			}
+		})
+	}
+	f.assertInventory(t, 0, 0, 0)
+}
+
+func TestRegistrationHTTPCodeExpiryBeforeCeremonyExpiryIntegration(t *testing.T) {
+	f := newSignupIntegrationWithTTL(t, 2*time.Second)
+	phone := signupRandomPhone(t)
+	a := f.start(t, uuid.NewString()+"@example.com", phone)
+	f.request(t, "email/verify", map[string]string{"attempt_id": a.AttemptID.String(), "token": f.mail.token}, 204)
+	w := f.request(t, "phone/send", signupAuthorityBody(a), 200)
+	var sent struct {
+		ID string `json:"verification_id"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &sent) != nil || sent.ID == "" {
+		t.Fatal("missing short-lived generation")
+	}
+	code, err := f.otps.Get(f.ctx, sent.ID)
+	if err != nil {
+		t.Fatal("short-lived generation is not active")
+	}
+	time.Sleep(time.Until(time.UnixMilli(code.ExpiresAtMillis)) + time.Millisecond)
+	body := signupAuthorityBody(a)
+	body["verification_id"], body["code"] = sent.ID, f.sender.code(phone)
+	w = f.request(t, "phone/verify", body, 409)
+	if !strings.Contains(w.Body.String(), "restart_phone_proof") {
+		t.Fatal("expired code not distinguished from a wrong code")
+	}
+	after, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+	if err != nil || !after.Record.SmsVerificationRef.Valid || after.Record.PhoneVerifiedAt.Valid || !after.Record.EmailVerifiedAt.Valid {
+		t.Fatal("code expiry changed or granted SQL evidence")
+	}
 }
 
 func TestRegistrationHTTPPublicProofReplayDoesNotAllocateIntegration(t *testing.T) {

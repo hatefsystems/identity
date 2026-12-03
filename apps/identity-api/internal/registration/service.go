@@ -30,7 +30,8 @@ import (
 var (
 	ErrRateLimited           = errors.New("registration: rate limited")
 	ErrProofRequired         = errors.New("registration: ownership proof required")
-	ErrSendFailed            = errors.New("registration: delivery not confirmed")
+	ErrSendFailed            = errors.New("registration: submission rejected")
+	ErrSubmissionUnknown     = errors.New("registration: submission outcome unknown")
 	ErrRestartRequired       = errors.New("registration: fresh phone proof required")
 	ErrOutcomeUnknown        = errors.New("registration: inspect durable result")
 	ErrNewCeremony           = errors.New("registration: restart registration with a new ceremony")
@@ -41,8 +42,8 @@ var (
 
 // PhoneProof issues and consumes signup-purpose proofs for frozen contacts.
 type PhoneProof interface {
-	SendSignupCode(context.Context, uuid.UUID, string, string, string, time.Time) (string, error)
-	ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) error
+	SendSignupCode(context.Context, uuid.UUID, string, string, string, time.Time, func(context.Context, string) error) (string, error)
+	ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) (time.Time, error)
 }
 
 // PasskeyProof verifies signup ceremonies without persisting account state.
@@ -294,10 +295,10 @@ func (s *Service) issueEmail(ctx context.Context, a Authority, charge bool) (Att
 		return Attempt{}, err
 	}
 	if tx.Commit(ctx) != nil {
-		return Attempt{}, ErrUnavailable
+		return Attempt{}, ErrOutcomeUnknown
 	}
 	if err := s.deps.Email.SendProof(ctx, attempt, token); err != nil {
-		return attempt, ErrSendFailed
+		return attempt, err
 	}
 	return attempt, nil
 }
@@ -319,7 +320,7 @@ func (s *Service) VerifyEmail(ctx context.Context, id uuid.UUID, token []byte, j
 		return err
 	}
 	if tx.Commit(ctx) != nil {
-		return ErrUnavailable
+		return ErrOutcomeUnknown
 	}
 	return nil
 }
@@ -370,40 +371,68 @@ func (s *Service) SendPhone(ctx context.Context, a Authority, ip string) (string
 	if err = s.requireEmail(snapshot); err != nil {
 		return "", err
 	}
-	id, err := s.deps.Phone.SendSignupCode(ctx, a.AttemptID, a.JKT, snapshot.Details.Phone, ip, minTime(snapshot.Record.ExpiresAt.Time, snapshot.Record.EmailTokenExpiresAt.Time))
+	id, err := s.deps.Phone.SendSignupCode(ctx, a.AttemptID, a.JKT, snapshot.Details.Phone, ip, minTime(snapshot.Record.ExpiresAt.Time, snapshot.Record.EmailTokenExpiresAt.Time), func(ctx context.Context, id string) error {
+		return s.replacePhoneGeneration(ctx, a, snapshot, id)
+	})
 	if err != nil {
-		return "", phoneError(err)
+		switch {
+		case errors.Is(err, smsotp.ErrOutcomeUnknown):
+			return "", ErrSubmissionUnknown
+		case errors.Is(err, smsotp.ErrSendFailed):
+			return "", ErrSendFailed
+		case errors.Is(err, smsotp.ErrNoActiveCode):
+			return "", ErrExpired
+		case errors.Is(err, smsotp.ErrRateLimited), errors.Is(err, smsotp.ErrLockedOut):
+			return "", ErrRateLimited
+		case errors.Is(err, smsotp.ErrDisabled), errors.Is(err, smsotp.ErrUnavailable):
+			return "", ErrUnavailable
+		default:
+			return "", err
+		}
 	}
 	ref, err := verificationReference(id)
 	if err != nil {
-		return "", ErrUnavailable
+		return "", ErrSubmissionUnknown
+	}
+	// A separate explicit operation can supersede this one during provider I/O.
+	current, err := s.pending(ctx, a)
+	if err != nil || !current.Record.SmsVerificationRef.Valid || current.Record.SmsVerificationRef.UUID != ref {
+		return "", ErrSubmissionUnknown
+	}
+	return id, nil
+}
+
+func (s *Service) replacePhoneGeneration(ctx context.Context, a Authority, snapshot Attempt, id string) error {
+	ref, err := verificationReference(id)
+	if err != nil {
+		return ErrInvalid
 	}
 	tx, err := begin(ctx, s.deps.Database)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer rollback(tx)
 	attempt, err := s.deps.Store.Lock(ctx, tx, a.AttemptID, a.Capability, a.JKT)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if attempt.Record.State != "pending" || attempt.Record.RowRevision != snapshot.Record.RowRevision {
-		return "", ErrConflict
+		return ErrConflict
 	}
 	if err = s.requireEmail(attempt); err != nil {
-		return "", err
+		return err
 	}
 	attempt.Record.SmsVerificationRef = uuid.NullUUID{UUID: ref, Valid: true}
 	attempt.Record.PhoneVerifiedAt.Valid = false
 	attempt.Record.ChallengeRevision++
 	clearCeremony(&attempt)
 	if _, err = s.deps.Store.Save(ctx, tx, attempt); err != nil {
-		return "", err
+		return err
 	}
 	if tx.Commit(ctx) != nil {
-		return "", ErrRestartRequired
+		return ErrOutcomeUnknown
 	}
-	return id, nil
+	return nil
 }
 
 // VerifyPhone consumes the bound OTP and records proof or requires a restart.
@@ -433,10 +462,15 @@ func (s *Service) VerifyPhone(ctx context.Context, a Authority, id, code string)
 	if attempt.Record.PhoneVerifiedAt.Valid {
 		return ErrConflict
 	}
-	if err = s.deps.Phone.ConsumeSignupCode(ctx, a.AttemptID, a.JKT, attempt.Details.Phone, id, code); err != nil {
+	deadline, err := s.deps.Phone.ConsumeSignupCode(ctx, a.AttemptID, a.JKT, attempt.Details.Phone, id, code)
+	if err != nil {
 		return phoneError(err)
 	}
-	attempt.Record.PhoneVerifiedAt = timestamp(s.now())
+	now := s.now()
+	if !now.Before(minTime(deadline, minTime(attempt.Record.ExpiresAt.Time, attempt.Record.EmailTokenExpiresAt.Time))) {
+		return ErrExpired
+	}
+	attempt.Record.PhoneVerifiedAt = timestamp(now)
 	if _, err = s.deps.Store.Save(ctx, tx, attempt); err != nil {
 		rollback(tx)
 		return s.consumedPhoneOutcome(ctx, a, ref)
@@ -451,6 +485,9 @@ func (s *Service) consumedPhoneOutcome(ctx context.Context, a Authority, ref uui
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	stored, err := s.deps.Store.Get(check, a.AttemptID, a.Capability, a.JKT)
+	if err != nil && !errors.Is(err, ErrExpired) {
+		return ErrOutcomeUnknown
+	}
 	if err == nil && stored.Record.State == "pending" && stored.Record.PhoneVerifiedAt.Valid && stored.Record.SmsVerificationRef.Valid && stored.Record.SmsVerificationRef.UUID == ref {
 		return nil
 	}
@@ -460,10 +497,12 @@ func phoneError(err error) error {
 	switch {
 	case errors.Is(err, smsotp.ErrRateLimited), errors.Is(err, smsotp.ErrLockedOut):
 		return ErrRateLimited
-	case errors.Is(err, smsotp.ErrInvalidCode), errors.Is(err, smsotp.ErrNoActiveCode):
+	case errors.Is(err, smsotp.ErrInvalidCode):
 		return ErrProofRequired
-	case errors.Is(err, smsotp.ErrSendFailed):
-		return ErrSendFailed
+	case errors.Is(err, smsotp.ErrNoActiveCode):
+		return ErrRestartRequired
+	case errors.Is(err, smsotp.ErrOutcomeUnknown):
+		return ErrOutcomeUnknown
 	default:
 		return ErrUnavailable
 	}

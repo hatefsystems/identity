@@ -38,13 +38,16 @@ type signupPhone struct {
 	err             error
 }
 
-func (p *signupPhone) SendSignupCode(context.Context, uuid.UUID, string, string, string, time.Time) (string, error) {
+func (p *signupPhone) SendSignupCode(ctx context.Context, _ uuid.UUID, _, _, _ string, _ time.Time, admit func(context.Context, string) error) (string, error) {
 	p.sends++
+	if err := admit(ctx, p.id); err != nil {
+		return "", err
+	}
 	return p.id, p.err
 }
-func (p *signupPhone) ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) error {
+func (p *signupPhone) ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) (time.Time, error) {
 	p.consumes++
-	return p.err
+	return time.Now().Add(time.Minute), p.err
 }
 
 type signupPasskey struct {
@@ -343,7 +346,7 @@ func TestSignupEmailCommitBeforeSendAndResendPreservesAbsoluteDeadline(t *testin
 	mail.err = errors.New("provider private failure")
 	tx.commits = 0
 	d.begins = 0
-	if err := s.ResendEmail(t.Context(), a); !errors.Is(err, ErrSendFailed) || d.read.EmailVerifiedAt.Valid || tx.commits != 1 {
+	if err := s.ResendEmail(t.Context(), a); !errors.Is(err, ErrSubmissionUnknown) || d.read.EmailVerifiedAt.Valid || tx.commits != 1 {
 		t.Fatal("send failure claimed ownership or undid committed token")
 	}
 }

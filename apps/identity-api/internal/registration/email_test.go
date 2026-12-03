@@ -48,7 +48,7 @@ func TestSignupEmailFragmentBindingAndExpiry(t *testing.T) {
 		t.Fatal("mail identity/fragment/deadline drift")
 	}
 	mail.err = errors.New("private relay secret token")
-	if err = email.SendProof(t.Context(), attempt, token); !errors.Is(err, ErrSendFailed) || strings.Contains(err.Error(), "private") {
+	if err = email.SendProof(t.Context(), attempt, token); !errors.Is(err, ErrSubmissionUnknown) || strings.Contains(err.Error(), "private") {
 		t.Fatal("raw relay diagnostic escaped")
 	}
 }

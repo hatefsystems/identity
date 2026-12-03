@@ -16,6 +16,8 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 )
 
+func admitTestSignup(context.Context, string) error { return nil }
+
 func ownershipFixture(t *testing.T, channel string) (fixture, OwnershipBinding, *captureSender) {
 	t.Helper()
 	sender := &captureSender{}
@@ -23,6 +25,7 @@ func ownershipFixture(t *testing.T, channel string) (fixture, OwnershipBinding, 
 	var sms *smsotp.Config
 	if channel == ChannelSMS {
 		sms = &smsotp.Config{GlobalPerDay: 20, CodeTTL: time.Minute, MaxAttempts: 2}
+		cfg.ContactOwnershipEmail = nil
 	}
 	f := newFixture(t, cfg, sms, false)
 	b := OwnershipBinding{DeletionBinding: DeletionBinding{f.id, 9, "earning-session", f.jkt}, Target: "email", Destination: "new@example.test"}
@@ -36,6 +39,13 @@ func TestPreparedOwnershipIsPrivateFrozenAndOneShot(t *testing.T) {
 	for _, channel := range []string{ChannelEmail, ChannelSMS} {
 		t.Run(channel, func(t *testing.T) {
 			f, binding, sender := ownershipFixture(t, channel)
+			other := ChannelSMS
+			if channel == ChannelSMS {
+				other = ChannelEmail
+			}
+			if !f.svc.OwnershipChannelEnabled(channel) || f.svc.OwnershipChannelEnabled(other) {
+				t.Fatal("selected ownership provider depends on the unrelated provider")
+			}
 			handle := capability(20)
 			deadline := time.Now().UTC().Add(30 * time.Second).Truncate(time.Millisecond)
 			p, err := f.svc.PrepareOwnership(t.Context(), binding, handle, deadline, "203.0.113.8")
@@ -127,6 +137,11 @@ func TestOwnershipForeignBindingsDoNotSpendAttempts(t *testing.T) {
 	}
 	if _, err := f.svc.VerifyContactAction(t.Context(), binding.DeletionBinding, handle, sender.last().code, PurposeContactChange); err != ErrNoActiveCode {
 		t.Fatal("ownership became action authority", err)
+	}
+	for _, purpose := range []string{"registration", "arc_contact", "code_issuance"} {
+		if _, err := f.svc.VerifyContactAction(t.Context(), binding.DeletionBinding, handle, sender.last().code, purpose); err != ErrInvalid {
+			t.Fatal("maintenance accepted an unmounted purpose", purpose, err)
+		}
 	}
 	if _, err := f.svc.VerifyOwnership(t.Context(), binding, handle, sender.last().code); err != nil {
 		t.Fatal(err)

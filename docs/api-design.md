@@ -350,7 +350,12 @@ bounded `503 {error:"outcome_unknown"}` without tentative handle, evidence,
 success audit or replacement session. SQL rollback restores SQL changes, not
 spent Redis authority. No automatic retry, refund, resume receipt or reconciliation
 endpoint exists; recovery is explicit fresh login/current-state inspection or a
-freshly authorized new start. Provider submission is not mailbox/handset receipt.
+freshly authorized new start. A definitive relay or gateway rejection is
+`503 {error:"send_failed"}` and does not return a handle. Successful submission
+and local activation are not mailbox/handset receipt. Email and SMS senders are
+admitted independently for the selected purpose; failure never falls back to
+another channel or purpose. Another maintenance start requires fresh authority;
+there is no resend under a spent grant.
 The sole explicit pre-handler DPoP nonce retry remains unchanged.
 
 #### Restricted Recovery Flow
@@ -467,7 +472,7 @@ except email verification, which needs its distinct token and original JKT.
 | `/api/v1/auth/register/start`           | `{email,phone,username}`                       | `201 {attempt_id,capability,canonical_email,username_display,expires_at,email_sent}`; freezes username/policy but reserves nothing until final commit. `email_sent` is submission acceptance, not inbox delivery.                          |
 | `/api/v1/auth/register/email/resend`    | `{attempt_id,capability}`                      | `204`; explicit bounded resend replaces email proof and clears phone/ceremony progress, without extending attempt expiry or resetting budgets. No automatic page-load send.                                                                |
 | `/api/v1/auth/register/email/verify`    | `{attempt_id,token}`                           | `204`; records only email ownership from the original JKT. No capability, session or role issuance.                                                                                                                                        |
-| `/api/v1/auth/register/phone/send`      | `{attempt_id,capability}`                      | `200 {verification_id}` for the frozen Iranian phone after verified email. No automatic billed retry.                                                                                                                                      |
+| `/api/v1/auth/register/phone/send`      | `{attempt_id,capability}`                      | `200 {verification_id}` only after acknowledged admission of the replacement generation, provider acceptance and activation for the frozen Iranian phone. No automatic billed retry.                                                      |
 | `/api/v1/auth/register/phone/verify`    | `{attempt_id,capability,verification_id,code}` | `204`; consumes the exact signup/JKT/phone OTP and persists phone proof. Code is a six-digit ASCII string, including leading zeros.                                                                                                        |
 | `/api/v1/auth/register/passkey/options` | `{attempt_id,capability}`                      | `200 {publicKey}` for signup-purpose resident UV enrollment after both ownership proofs.                                                                                                                                                   |
 | `/api/v1/auth/register`                 | `{attempt_id,capability,credential}`           | `200`; WebAuthn creation JSON completes the ceremony or a matching replay returns its receipt. `{state:"completed",next:"login",receipt_expires_at,email_verified:true,phone_verified:true}`.                                              |
@@ -517,10 +522,32 @@ alone are not physical erasure or proof of supervised cleanup.
 Fixed errors include `invalid_request` (400), `invalid_registration` (401),
 `registration_expired` (410), `registration_conflict`, `restart_registration`,
 `proof_required`, `restart_phone_proof` (409), `result_required`, `send_failed`,
-`temporarily_unavailable` (503), and local `rate_limited` (429 with Retry-After).
-`result_required` directs explicit same-authority outcome checking; failed proof
-commit may require a fresh phone proof rather than restoring a spent OTP. A
-provider throttle is a failed send, not falsely reported as the local limiter.
+`outcome_unknown`, `temporarily_unavailable` (503), and local `rate_limited`
+(429 with Retry-After). `result_required` directs explicit read-only checking
+with the same authority after an unknown SQL result. `send_failed` is a definite
+rejection; `outcome_unknown` means submission/activation is unconfirmed and gives
+no verification ID. A provider throttle is not the local limiter. The legacy
+start response's `email_sent:false` only says acceptance was not confirmed.
+Use `restart_phone_proof` for an inactive generation or a known missing SQL proof
+after consumption; it never restores a spent code. There is no automatic resend.
+
+#### Contact-Code Purpose Boundaries (T19)
+
+| Purpose | Binding and deadline | Authority |
+| --- | --- | --- |
+| Registration SMS | Pre-account signup attempt, original JKT, canonical phone, SMS channel and one generation. The frozen code deadline is the earliest of the configured ceiling (at most three minutes), email-proof deadline and original attempt expiry. | Records signup ownership once, not a login or maintenance credential. Explicit admitted resend commits its generation and clears superseded phone/passkey progress before provider I/O; it does not renew the attempt or email proof. |
+| Contact maintenance | Exact account/version, session, JKT, channel, destination, action and target. New ownership is bound to the one pending SQL operation; old-contact change and removal use distinct challenges and original deadlines. | An old-contact action proof never serves as new ownership, and new ownership cannot authorize a change by itself. |
+| ARC old-contact proof | Reserved for a fresh, eligible old destination and the exact named repair ceremony under T28C; not mounted. | Not an ARC, not issuance evidence, not MFA or login. |
+| Saved-code issuance contact proof | Reserved for the exact admitted issuance ceremony and family under T28A; not mounted. | Not repair evidence or a general action proof. Neither ARC nor MFA Backup Codes are sent by email/SMS. |
+
+Code APIs accept only a JSON string of six ASCII digits, including leading zeros.
+Transport acceptance, confirmed recipient delivery, definitive rejection and an
+unknown result are distinct. No code endpoint reports confirmed delivery or
+automatically retries an uncertain request. The current signup email reader uses
+the independent, single-use email-link token and original JKT; it is **not** a
+six-digit email-code writer. The planned selected-channel registration writer
+and its proof provenance require a separately authorized cutover. Existing T14
+evidence and timestamps are not rewritten. T19A owns durable critical admission.
 
 #### Planned Registration Requests and Responses
 

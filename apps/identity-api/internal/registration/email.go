@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/smtptransport"
 )
 
 // MessageSender is the bounded TLS/SMTPUTF8 transport, not a delivery receipt.
@@ -54,8 +55,11 @@ func (e *Email) SendProof(ctx context.Context, attempt Attempt, token []byte) er
 	defer clear(message)
 	ctx, cancel := context.WithDeadline(ctx, attempt.Record.EmailTokenExpiresAt.Time)
 	defer cancel()
-	if e.sender.Send(ctx, attempt.Details.Email, message) != nil {
-		return ErrSendFailed
+	if err := e.sender.Send(ctx, attempt.Details.Email, message); err != nil {
+		if smtptransport.SubmissionRejected(err) {
+			return ErrSendFailed
+		}
+		return ErrSubmissionUnknown
 	}
 	return nil
 }

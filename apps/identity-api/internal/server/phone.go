@@ -332,6 +332,8 @@ func writeContactError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, contactmanager.ErrOutcomeUnknown), errors.Is(err, actionproof.ErrOutcomeUnknown), errors.Is(err, contactcode.ErrOutcomeUnknown):
 		key = "outcome_unknown"
+	case errors.Is(err, contactcode.ErrSendFailed):
+		key = "send_failed"
 	case errors.Is(err, contactmanager.ErrEmailRemovalUnavailable), errors.Is(err, actionproof.ErrEmailRemovalUnavailable):
 		status, key = http.StatusConflict, "email_removal_unavailable"
 	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):

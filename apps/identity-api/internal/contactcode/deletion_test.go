@@ -351,7 +351,7 @@ func TestDeletionSMSSharesSignupSpendAndStrictLockout(t *testing.T) {
 	if err != nil || rec.MaxAttempts != 1 || rec.LockoutTTL != 30*time.Minute || time.Until(expires) > time.Minute || f.sms.calls() != 0 || f.text.calls() != 1 {
 		t.Fatal("deletion loosened SMS policy or used sign-in sender")
 	}
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute)); err != smsotp.ErrRateLimited {
+	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute), admitTestSignup); err != smsotp.ErrRateLimited {
 		t.Fatal("signup bypassed deletion phone spend")
 	}
 	if _, err := f.svc.VerifyDeletion(f.ctx, f.binding, handle, "invalid"); err != ErrLockedOut || f.mr.TTL("otp:sms:lockout:"+phone) != 30*time.Minute {
@@ -360,12 +360,12 @@ func TestDeletionSMSSharesSignupSpendAndStrictLockout(t *testing.T) {
 	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelSMS, phone, "198.51.100.8"); err != ErrLockedOut {
 		t.Fatal("login bypassed deletion SMS lockout")
 	}
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute)); err != smsotp.ErrLockedOut {
+	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute), admitTestSignup); err != smsotp.ErrLockedOut {
 		t.Fatal("signup bypassed deletion SMS lockout")
 	}
 
 	f = newDeletionFixture(t, Config{}, &smsotp.Config{SignupEnabled: true, GlobalPerDay: 2, MaxPendingSignup: 2})
-	id, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "203.0.113.8", time.Now().Add(time.Minute))
+	id, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "203.0.113.8", time.Now().Add(time.Minute), admitTestSignup)
 	if err != nil {
 		t.Fatal(err)
 	}

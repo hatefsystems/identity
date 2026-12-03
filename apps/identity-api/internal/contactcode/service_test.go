@@ -417,7 +417,7 @@ func TestSMSStricterPolicyAndSharedSignupSpend(t *testing.T) {
 	if err != nil || rec.MaxAttempts != 1 || rec.LockoutTTL != 30*time.Minute || time.Until(rec.ExpiresAt) > time.Minute {
 		t.Fatal("login loosened SMS policy")
 	}
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute)); err != smsotp.ErrRateLimited {
+	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute), admitTestSignup); err != smsotp.ErrRateLimited {
 		t.Fatal("signup received separate destination allowance from login")
 	}
 	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, "invalid"); err != ErrLockedOut || f.mr.TTL("otp:sms:lockout:"+phone) != 30*time.Minute {
@@ -425,7 +425,7 @@ func TestSMSStricterPolicyAndSharedSignupSpend(t *testing.T) {
 	}
 
 	f = newFixture(t, Config{}, &smsotp.Config{SignupEnabled: true, GlobalPerDay: 2, MaxPendingSignup: 2}, true)
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "203.0.113.8", time.Now().Add(time.Minute)); err != nil {
+	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "203.0.113.8", time.Now().Add(time.Minute), admitTestSignup); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelSMS, phone, "198.51.100.8"); err != ErrRateLimited {

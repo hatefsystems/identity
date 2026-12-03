@@ -116,6 +116,68 @@ That evidence is not implied by a green workflow, and this policy does not
 implement those prerequisites or weaken CI. G02–G14 and the localization UX
 audit gates remain explicit until their owners record them.
 
+## T19 Contact Code Purpose Isolation
+
+**T19-C01 is open pending exact-source acceptance.** The baseline is T14 merge
+`5d716a55fcf1b7849ed9c3fab666860f3eebca4c` ([PR #13](https://github.com/hatefsystems/identity/pull/13));
+its [post-merge workflow](https://github.com/hatefsystems/identity/actions/runs/47193058883)
+passed. That run verifies the baseline, not T19.
+
+| Criterion | Evidence to verify |
+| --- | --- |
+| T19-F01 | Compare committed signup generations, original deadlines and untouched email proof. Maintenance change, removal and ownership stay typed; ARC and issuance consumers remain unmounted. |
+| T19-S01 | Require exact signup attempt/JKT/phone and maintenance account/version/session/channel/destination/purpose, no stale, expired, replayed or oversized proof, and unchanged finite limits. |
+| T19-U01 | `TestSignupVerifierEncodingBindsGenerationAndDeadline`, strict HTTP grammar, selected-provider matrices and purpose rejection. |
+| T19-I01 | Disposable SQL and HTTP: `TestRegistrationHTTPResendFencesPreviousGenerationIntegration`, `TestRegistrationHTTPNoAuthorityFromUncertainSendIntegration`, `TestRegistrationHTTPCodeExpiryBeforeCeremonyExpiryIntegration` and the existing T14 exact provenance tests. |
+| T19-X01 | Pause a real resend during dispatch; inspect committed generation while verifying the old one. Distinguish known rejection, lost provider acknowledgement, committed SQL without acknowledgement and rollback; do not retry. |
+| T19-B01 | N/A for the provider layer. T36/T38B own explicit delivery gestures, paste and preference behavior. This does not waive shared regression gates. |
+| T19-D01 | [API purpose/deadline/outcome contract](api-design.md#contact-code-purpose-boundaries-t19) distinguishes the current link reader from planned code writers. |
+| T19-C01 | GATE01/GATE02 pending on the final source. T19A still owns durable critical admission. |
+
+**Focused local results, 2026-12-03.** Node 24.18.0, npm 11.21.0, Nx 23.1.0,
+Go 1.26.5, golangci-lint 2.12.2 and Linux GCC 15.2.0. Go lint and vet passed
+with and without `integration` tags. The focused unit race run passed six
+packages and 1,702 test/subtest events, zero failed or skipped. CI policy tests
+passed 531 of 531 with certificate checking enabled after an inherited
+`NODE_TLS_REJECT_UNAUTHORIZED=0` caused two TLS assertions to fail.
+
+```sh
+npm exec -- nx run identity-api:lint --skipNxCache
+npm exec -- nx run identity-api:lint --skipNxCache --args='--build-tags=integration'
+npm exec -- nx run identity-api:vet --skipNxCache
+GOFLAGS=-tags=integration npm exec -- nx run identity-api:vet --skipNxCache
+CGO_ENABLED=1 npm exec -- nx exec -p schemas -- go -C "$PWD/apps/identity-api" test -json -race -count=1 ./internal/smsotp ./internal/registration ./internal/contactcode ./internal/contactmanager ./internal/smtptransport ./internal/server
+env -u NODE_TLS_REJECT_UNAUTHORIZED npm exec -- nx exec -p schemas -- node --test "$PWD"/.github/scripts/*.test.mjs
+npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-retention-integration
+npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-portal-integration
+npm exec -- nx run web:test-admin-browser --skipNxCache
+```
+
+The focused HTTP/SQL race run used the repository's owned-service provisioning
+and teardown with eight named `internal/server` test selectors. It passed all
+16 test/subtest events with zero failures, zero skips and verified teardown.
+Local artifact: `/tmp/kilo/t19-evidence/focused-http-race.json` (Go arguments,
+selectors, test inventory and teardown). It binds to source fingerprint
+`b7063e9c5182f03736b66776943472605cbb79f192e4ceb2f617a22785d74dac`
+on the T14 baseline plus the T19 implementation and tests, before this evidence
+text. Generated SQL/Go/TS inventories were 33/4/3 files respectively. This
+evidence is focused, not a replacement for the hosted integration inventory.
+
+The retention run passed three packages and 355 tests with zero skips and
+confirmed teardown (`integration-test-retention-integration.json`). A parallel
+portal attempt could not acquire the fixed-name disposable integration broker.
+The serial portal run reported 18 passing packages, 4,714 passing tests, five
+failure events and zero skips, with confirmed teardown. The changed registration
+expectation for a spent generation was corrected and passed in the focused run.
+First-passkey, username and account-deletion integration failures from that run
+remain unverified on the final source pending hosted CI. The local admin browser
+command failed at its build prerequisite (native Linux SWC absent); no browser
+assertions executed locally.
+
+No production data or live provider receipt is involved. T27 stays enforced,
+T16A-C01 remains open pending T21A, and T41C stays blocked. This work does not
+activate the SQL session authority or implement downstream recovery/issuance.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.
