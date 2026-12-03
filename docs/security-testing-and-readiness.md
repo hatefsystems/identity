@@ -281,6 +281,20 @@ revocation. Both stale requests were denied without changing idle time. That
 dispatch also identified a test-cookie lint finding and a browser interception
 failure. Its registration and Compose dependencies did not run.
 
+The [foundation verification run](https://github.com/hatefsystems/identity/actions/runs/47063106906)
+passed on branch commit `2ce988b2f12c5a851e92d83a59147fbda34514d8`.
+All 33 applicable jobs succeeded. Release-image publication was skipped.
+The source fingerprint was `c374dd06de1cbb99f60795557b85342e4f6d66aa65439119f32b6b817a193c2d`.
+The SQL browser target generated its complete input inventory on the runner.
+The local run on this commit recorded 12 profile GETs per replica, both locales,
+two themes, five viewports, 20 masked screenshots and completed teardown.
+
+| Hosted evidence on this commit | Artifact SHA-256 |
+| --- | --- |
+| [Exact eight-suite integration aggregate](https://github.com/hatefsystems/identity/actions/runs/47063106906/artifacts/15698751521) | `61f057d40308b4602e209dba03cb648e725617e831acdedb4057b4363e94a0ac` |
+| [Security race aggregate](https://github.com/hatefsystems/identity/actions/runs/47063106906/artifacts/15699470317) | `320f92c72c4eafb52e6dc3900236019c3a4898b67ddde4205ea46fa5620d561d` |
+| [Production-build portal browser evidence](https://github.com/hatefsystems/identity/actions/runs/47063106906/artifacts/15698389170) | `c1b43b5905e187064a31756bb2d9d17db4d6bfbdd6742e6269b8823e4329d219` |
+
 The MFA evidence uses a fixture that inserts the matched step inside the caller's
 transaction. Full-policy acceptance requires T21A's actual factor verifier on
 the combined source. T23A owns recovery-barrier mutation. T42D owns independent
