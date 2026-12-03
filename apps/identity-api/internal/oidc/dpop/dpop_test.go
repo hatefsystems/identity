@@ -489,6 +489,51 @@ func TestValidateNonceRequiredWithoutNonce(t *testing.T) {
 	}
 }
 
+type atomicTestStore struct{ consumes int }
+
+func (*atomicTestStore) Issue(context.Context, string, string) (string, error) {
+	return "", ErrStoreUnavailable
+}
+
+func (s *atomicTestStore) Consume(context.Context, string, *Proof, time.Duration, time.Duration) error {
+	s.consumes++
+	return nil
+}
+
+func TestAtomicValidatorBoundsJTIBeforeNonceHandling(t *testing.T) {
+	now := time.Now()
+	signer := newES256Signer(t)
+	for _, tc := range []struct {
+		name  string
+		jti   int
+		nonce string
+		want  error
+		calls int
+	}{
+		{"bound without nonce", MaxAtomicJTIBytes, "", ErrNonceRequired, 0},
+		{"bound with nonce", MaxAtomicJTIBytes, "nonce", nil, 1},
+		{"over bound without nonce", MaxAtomicJTIBytes + 1, "", ErrMalformedProof, 0},
+		{"over bound with nonce", MaxAtomicJTIBytes + 1, "nonce", ErrMalformedProof, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &atomicTestStore{}
+			v, err := NewAtomicValidator(store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.now = fixedClock(now)
+			claims := defaultClaims(now)
+			claims.jti, claims.nonce = strings.Repeat("a", tc.jti), tc.nonce
+			proof, err := v.Validate(t.Context(), signer.sign(t, claims, TypDPoP, signer.alg, nil), VerifyParams{
+				Realm: testRealm, Method: testHTM, URL: testHTU, RequireNonce: true,
+			})
+			if !errors.Is(err, tc.want) || (proof == nil) != (tc.want != nil) || store.consumes != tc.calls {
+				t.Fatalf("got err=%v, proof_present=%t, consume_calls=%d; want err=%v, consume_calls=%d", err, proof != nil, store.consumes, tc.want, tc.calls)
+			}
+		})
+	}
+}
+
 func TestValidateNonceHappyPath(t *testing.T) {
 	now := time.Now()
 	s := newES256Signer(t)

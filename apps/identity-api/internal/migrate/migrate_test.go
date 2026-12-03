@@ -76,6 +76,62 @@ func openTestDB(ctx context.Context, t *testing.T) *sql.DB {
 	return sqldb
 }
 
+func TestSessionAuthorityUpgradeAsRestrictedMigrator(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	admin := openTestDB(ctx, t)
+	var database, owner string
+	if err := admin.QueryRowContext(ctx, "SELECT current_database(), current_user").Scan(&database, &owner); err != nil {
+		t.Fatal(err)
+	}
+	name := "migration_actor_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	role, dbName := pgx.Identifier{name}.Sanitize(), pgx.Identifier{database}.Sanitize()
+	password := uuid.NewString()
+	execFixture(ctx, t, admin, "CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+password+"'")
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		execFixture(cleanup, t, admin, "ALTER DATABASE "+dbName+" OWNER TO "+pgx.Identifier{owner}.Sanitize())
+		execFixture(cleanup, t, admin, "REASSIGN OWNED BY "+role+" TO "+pgx.Identifier{owner}.Sanitize())
+		execFixture(cleanup, t, admin, "DROP OWNED BY "+role+"; DROP ROLE "+role)
+	})
+	execFixture(ctx, t, admin, "ALTER DATABASE "+dbName+" OWNER TO "+role)
+	cfg, err := pgx.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database, cfg.User, cfg.Password = database, name, password
+	login := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = login.Close() })
+	p, err := NewProvider(login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 13); err != nil {
+		t.Fatal("restricted v13 baseline", err)
+	}
+	if _, err := p.Up(ctx); err == nil {
+		t.Fatal("v14 upgrade without required role bootstrap succeeded")
+	}
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 13 {
+		t.Fatal("failed upgrade changed migration lineage", v, err)
+	}
+	execFixture(ctx, t, admin, `DO $$
+	BEGIN
+	  BEGIN CREATE ROLE identity_session_owner NOLOGIN NOINHERIT;
+	  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END;
+	  BEGIN CREATE ROLE identity_session_expirer NOLOGIN NOINHERIT;
+	  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END;
+	END $$`)
+	execFixture(ctx, t, admin, "GRANT identity_session_owner, identity_session_expirer TO "+role+" WITH INHERIT TRUE, SET TRUE")
+	if _, err := p.Up(ctx); err != nil {
+		t.Fatal("restricted v14 upgrade after bootstrap", err)
+	}
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 14 {
+		t.Fatal("unexpected lineage after upgrade", v, err)
+	}
+}
+
 func TestInitialSchemaMigration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()

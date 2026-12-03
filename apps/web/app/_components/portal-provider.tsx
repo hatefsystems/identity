@@ -189,6 +189,7 @@ export function PortalProvider({
     const client = new PortalClient();
     active.current = client;
     let expiry: ReturnType<typeof setTimeout> | undefined;
+    let provenSQLSession = false;
     function lost(failure: PortalError, settling = false) {
       if (active.current !== client && settlingSecurity.current !== client) return;
       if (deleting.current?.sent) {
@@ -206,7 +207,7 @@ export function PortalProvider({
         setPhase('security-settling');
         return;
       }
-      const hadSession = Boolean(client.profile) || settlingSecurity.current === client;
+      const hadSession = provenSQLSession || Boolean(client.profile) || settlingSecurity.current === client;
       if (settlingSecurity.current === client) {
         settlingSecurity.current = null;
         requireReconciliation.current = false;
@@ -244,6 +245,7 @@ export function PortalProvider({
       .bootstrap()
       .then(async (profile) => {
         if (active.current !== client) return;
+        provenSQLSession = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
         const capabilities = admin ? await new AdminClient(client).capabilities() : undefined;
         if (active.current !== client) return;
         const prior = suspended.current;

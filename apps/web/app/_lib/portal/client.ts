@@ -22,7 +22,7 @@ import { nonzeroUUID } from '../admin/validation';
 import { createPasskey, firstPasskeyCreationOptions } from './webauthn';
 
 type RequestOptions = {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'HEAD' | 'POST' | 'PATCH' | 'DELETE';
   query?: Readonly<Record<string, string | number | undefined>>;
   body?: unknown;
   signal?: AbortSignal;
@@ -63,9 +63,25 @@ const adminQueryKeys: Readonly<Record<string, readonly string[]>> = {
   '/api/v1/admin/legal-holds': ['account_ref', 'status', 'limit', 'offset'],
 };
 
+type SessionBinding = { subject: string; sid: string; keyID: string };
+type TabBinding = { generation: number; pin?: SessionBinding; requireLogin?: boolean };
+
+// Each browser document owns its handoff. No URL or browser storage carries
+// identity, and a new document starts with a genuinely cold expectation.
+const tabBinding: TabBinding = { generation: 0 };
+const passkeyOptionsPath = '/api/v1/auth/webauthn/login/generate-options';
+const passkeyVerifyPath = '/api/v1/auth/webauthn/login/verify';
+const normalLoginPaths = new Set([
+  '/api/v1/auth/login', '/api/v1/auth/login/mfa', passkeyVerifyPath,
+]);
+
 export class PortalClient {
+  readonly #binding?: TabBinding;
+  readonly #generation: number;
+
   #lifetime = new AbortController();
   #profile?: Profile;
+  #passkeyLoginKeyID?: string;
   #securityRequests = new Set<{
     sent: boolean;
     preserved: boolean;
@@ -85,14 +101,31 @@ export class PortalClient {
   onSecurityChange?: (outcome: SecurityChange) => void;
 
   constructor(
-    options: { origin?: string; fetcher?: typeof fetch; getKey?: () => Promise<BrowserKey> } = {}
+    options: { origin?: string; fetcher?: typeof fetch; getKey?: () => Promise<BrowserKey>; binding?: TabBinding } = {}
   ) {
+    this.#binding = options.binding ?? (process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql' ? tabBinding : undefined);
+    this.#generation = this.#binding ? ++this.#binding.generation : 0;
     this.origin = options.origin ?? window.location.origin;
     const origin = new URL(this.origin);
     if (origin.origin !== this.origin || !['https:', 'http:'].includes(origin.protocol))
       throw new PortalError('invalid_origin');
     this.fetcher = options.fetcher ?? ((...args) => fetch(...args));
     this.getKey = options.getKey ?? (() => browserKey(false, this.#lifetime.signal));
+  }
+
+  #checkGeneration(): void {
+    throwIfAborted(this.#lifetime.signal);
+    if (this.#binding && this.#binding.generation !== this.#generation)
+      throw new PortalError('session_changed', 409);
+  }
+
+  #capturePin(response: Response, key: BrowserKey): void {
+    this.#checkGeneration();
+    if (!this.#binding) return;
+    const subject = nonzeroUUID(response.headers.get('X-Portal-Subject'));
+    const sid = nonzeroUUID(response.headers.get('X-Portal-Session'));
+    this.#binding.pin = { subject, sid, keyID: this.firstPasskeyKeyID(key) };
+    this.#binding.requireLogin = false;
   }
 
   get profile(): Profile | undefined {
@@ -111,6 +144,7 @@ export class PortalClient {
 
   dispose(): void {
     this.clearFirstPasskey();
+    this.#passkeyLoginKeyID = undefined;
     this.#profile = undefined;
     this.#pendingSessionLoss = undefined;
     this.#lifetime.abort();
@@ -118,6 +152,11 @@ export class PortalClient {
   }
 
   private loseSession(error: PortalError): void {
+    if (this.#binding && this.#binding.generation === this.#generation) {
+      this.#binding.pin = undefined;
+      this.#binding.requireLogin = true;
+      this.#profile = undefined;
+    }
     if (this.#pendingSessionLoss) return;
     const pending = [...this.#securityRequests].filter(
       (request) => request.sent && !request.controller.signal.aborted
@@ -154,7 +193,11 @@ export class PortalClient {
         '/api/v1/auth/webauthn/register/verify'].includes(path)))
       throw new PortalError('invalid_request');
     const notificationLocale = options.notificationLocale;
-    const mutation = method !== 'GET';
+    const bootstrap = this.#binding && path === '/api/v1/users/me' && options.anonymous === true;
+    const login = this.#binding && method === 'POST' && normalLoginPaths.has(path);
+    const passkeyOptions = this.#binding && method === 'POST' && path === passkeyOptionsPath;
+    const passkeyVerify = this.#binding && method === 'POST' && path === passkeyVerifyPath;
+    const mutation = method !== 'GET' && method !== 'HEAD';
     const legalLookup = method === 'POST' && path === '/api/v1/admin/legal-inquiry/lookup';
     const legalCreate =
       method === 'POST' &&
@@ -163,7 +206,7 @@ export class PortalClient {
     if (
       typeof path !== 'string' ||
       !/^\/api\/v1\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
-      !['GET', 'POST', 'PATCH', 'DELETE'].includes(method) ||
+      (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method) && !(bootstrap && method === 'HEAD')) ||
       (!mutation && options.body !== undefined)
     )
       throw new PortalError('invalid_request');
@@ -253,7 +296,9 @@ export class PortalClient {
       else if (method === 'DELETE' && path === '/api/v1/users/me/phone')
         securityTarget = 'phoneRemoved';
     }
-    const snapshot = options.anonymous ? this.#profile : this.assertSession();
+    const snapshot = options.anonymous
+      ? (login || passkeyOptions ? undefined : this.#profile)
+      : this.assertSession();
     throwIfAborted(options.signal);
     throwIfAborted(this.#lifetime.signal);
     const controller = new AbortController();
@@ -292,6 +337,11 @@ export class PortalClient {
       if (idempotencyKey !== undefined) headers.set('Idempotency-Key', idempotencyKey);
       if (notificationLocale !== undefined)
         headers.set('X-Hatef-Notification-Locale', notificationLocale);
+      if (bootstrap && method === 'GET') {
+        if (!this.#binding?.pin) throw new PortalError('session_changed', 409);
+        headers.set('X-Portal-Session', this.#binding.pin.sid);
+        headers.set('X-Portal-Bootstrap', '1');
+      }
       if (snapshot) headers.set('X-Portal-Session', snapshot.session.id);
       // take() clears the grant before any transmission. Only the explicit
       // pre-handler nonce branch below may resend this same logical operation.
@@ -302,9 +352,19 @@ export class PortalClient {
       }
       if (firstPasskey?.proof !== undefined) headers.set('X-Action-Proof', firstPasskey.proof);
       let nonce: string | undefined;
+      let originalKeyID: string | undefined;
+      const ceremonyKeyID = this.#passkeyLoginKeyID;
+      if (passkeyOptions || passkeyVerify) this.#passkeyLoginKeyID = undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         throwIfAborted(this.#lifetime.signal);
+        if (this.#binding) this.#checkGeneration();
         const key = await this.getKey();
+        const keyID = this.firstPasskeyKeyID(key);
+        if (this.#binding && ((originalKeyID && keyID !== originalKeyID) ||
+            (passkeyVerify && keyID !== ceremonyKeyID) ||
+            (!login && !passkeyOptions && this.#binding.pin && keyID !== this.#binding.pin.keyID)))
+          throw new PortalError('key_unavailable');
+        originalKeyID = keyID;
         throwIfAborted(controller.signal);
         if (this.#firstPasskey && this.firstPasskeyKeyID(key) !== this.#firstPasskey.binding.keyID)
           this.clearFirstPasskey();
@@ -316,7 +376,15 @@ export class PortalClient {
         headers.set('DPoP', await signProof(key, method, proofURL, nonce));
         throwIfAborted(controller.signal);
         if (firstPasskey) this.assertFirstPasskeyBinding(firstPasskey.binding);
+        if (this.#binding) this.#checkGeneration();
         if (!sent) options.onSend?.();
+        if (!sent && login && this.#binding) {
+          // The browser may accept Set-Cookie even if this client never sees the reply.
+          // Only a validated login from the live generation may replace this handoff.
+          this.#binding.pin = undefined;
+          this.#binding.requireLogin = true;
+          this.#profile = undefined;
+        }
         sent = true;
         if (securityRequest) {
           securityRequest.sent = true;
@@ -339,7 +407,9 @@ export class PortalClient {
           await response.body?.cancel().catch(() => undefined);
           throw new PortalError('invalid_response');
         }
-        const value = await readResponse(response, controller.signal, responseLimit);
+        const value = method === 'HEAD' && !response.ok ? undefined :
+          await readResponse(response, controller.signal, responseLimit, method === 'HEAD');
+        if (this.#binding) this.#checkGeneration();
         throwIfAborted(controller.signal);
         if (response.ok) {
           if (snapshot && this.#profile?.session.id !== snapshot.session.id && !securityRequest?.preserved)
@@ -353,14 +423,31 @@ export class PortalClient {
             }
             this.assertFirstPasskeyBinding(firstPasskey.binding, securityRequest?.preserved);
           }
+          const receivesPin = (login && response.status === 204) || (method === 'HEAD' && response.status === 200);
+          if (!receivesPin && (method === 'HEAD' || (login &&
+              (response.headers.has('X-Portal-Subject') || response.headers.has('X-Portal-Session')))))
+            throw new PortalError('invalid_response');
+          if (receivesPin || (bootstrap && method === 'GET')) {
+            const liveKey = await this.getKey();
+            throwIfAborted(controller.signal);
+            this.#checkGeneration();
+            if (this.firstPasskeyKeyID(liveKey) !== keyID) throw new PortalError('key_unavailable');
+            if (method === 'HEAD' && (this.#binding?.pin || this.#binding?.requireLogin))
+              throw new PortalError('invalid_response');
+          }
           const result = decode(value, response.status);
+          if (receivesPin) this.#capturePin(response, key);
+          if (passkeyOptions) this.#passkeyLoginKeyID = keyID;
           if (securityTarget && (
             securityTarget === 'passkeyAdded' || securityTarget === 'passkeyRemoved' ||
             response.headers.get('X-Identity-Auth-Invalidated') === 'true'
           )) securityChange = securityTarget;
           return result;
         }
-        const errorCode = record(value).error;
+        const errorCode = method === 'HEAD'
+          ? (response.headers.get('WWW-Authenticate') === 'DPoP error="use_dpop_nonce"' ? 'use_dpop_nonce' :
+            response.status === 401 ? 'session_required' : 'request_failed')
+          : record(value).error;
         const code =
           typeof errorCode === 'string' &&
           /^[a-z_]{1,80}$/.test(errorCode) &&
@@ -403,6 +490,7 @@ export class PortalClient {
         error.code,
         error.status || response?.status || 0,
         error.uncertain ||
+          (login && sent && ['session_changed', 'key_unavailable'].includes(error.code)) ||
           (Boolean(firstPasskey) && sent &&
             ['first_passkey_expired', 'session_changed', 'key_unavailable'].includes(error.code)) ||
           (error.code === 'invalid_response' &&
@@ -411,6 +499,13 @@ export class PortalClient {
             (!response || response.status < 400 || response.status >= 500)),
         error.retryAfterSeconds ?? parseRetryAfter(response?.headers.get('Retry-After') ?? null)
       );
+      if (this.#binding && this.#binding.generation === this.#generation && (login || bootstrap) &&
+          (isSessionLoss(reported) || reported.status === 409 || reported.code === 'invalid_response' || reported.uncertain)) {
+        this.#binding.pin = undefined;
+        this.#binding.requireLogin = true;
+        this.#profile = undefined;
+      }
+      if (this.#binding && bootstrap) this.#profile = undefined;
       if (isSessionLoss(reported)) this.loseSession(reported);
       throw reported;
     } finally {
@@ -612,15 +707,26 @@ export class PortalClient {
   }
 
   async bootstrap(signal?: AbortSignal): Promise<Profile> {
+    this.#checkGeneration();
+    if (this.#binding && !this.#binding.pin) {
+      if (this.#binding.requireLogin) throw new PortalError('session_required', 401);
+      await this.request('/api/v1/users/me', emptyResponse, { method: 'HEAD', signal, anonymous: true });
+    }
+    const pin = this.#binding?.pin;
     const result = await this.request('/api/v1/users/me', profileResponse, {
       signal,
       anonymous: true,
     });
-    throwIfAborted(this.#lifetime.signal);
+    this.#checkGeneration();
     if (
-      this.#profile &&
-      (result.session.id !== this.#profile.session.id || result.id !== this.#profile.id)
+      (pin && (this.#binding?.pin !== pin || result.id !== pin.subject || result.session.id !== pin.sid)) ||
+      (this.#profile && (result.session.id !== this.#profile.session.id || result.id !== this.#profile.id))
     ) {
+      if (this.#binding && this.#binding.generation === this.#generation) {
+        this.#binding.pin = undefined;
+        this.#binding.requireLogin = true;
+        this.#profile = undefined;
+      }
       const error = new PortalError('session_changed', 409);
       this.loseSession(error);
       throw error;
@@ -666,7 +772,7 @@ export class PortalClient {
   }
 
   loginOptions(signal: AbortSignal) {
-    return this.request('/api/v1/auth/webauthn/login/generate-options', record, {
+    return this.request(passkeyOptionsPath, record, {
       method: 'POST',
       body: {},
       signal,
@@ -675,7 +781,7 @@ export class PortalClient {
   }
   loginVerify(assertion: unknown, signal: AbortSignal) {
     const requestedAt = Date.now();
-    return this.request('/api/v1/auth/webauthn/login/verify', (value, status): LoginMfa | undefined => {
+    return this.request(passkeyVerifyPath, (value, status): LoginMfa | undefined => {
       if (status === 204) {
         emptyResponse(value);
         return undefined;

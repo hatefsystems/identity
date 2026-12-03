@@ -62,9 +62,10 @@ export function PasskeyLogin({
     let client: PortalClient | undefined;
     try {
       requireWebAuthn();
+      if (process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql') client = new PortalClient();
       await browserKey(true, controller.signal);
       throwIfAborted(controller.signal);
-      client = new PortalClient();
+      client ??= new PortalClient();
       const options = await client.loginOptions(controller.signal);
       throwIfAborted(controller.signal);
       const assertion = await usePasskey(options, controller.signal);

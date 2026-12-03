@@ -32,15 +32,18 @@ const credential = {
 };
 let key: BrowserKey;
 const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
-beforeAll(async () => {
-  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+async function testKey(): Promise<BrowserKey> {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
     'sign',
     'verify',
   ]);
   const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
   if (!jwk.x || !jwk.y) throw new Error('Missing test public key');
-  key = { privateKey: pair.privateKey, publicJwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } };
+  return { privateKey: pair.privateKey, publicJwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } };
+}
+beforeAll(async () => {
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  key = await testKey();
 });
 afterAll(() => {
   if (originalCrypto) Object.defineProperty(globalThis, 'crypto', originalCrypto);
@@ -905,4 +908,154 @@ it('snapshots the validated presentation locale before asynchronous proof genera
   expect(new Headers(fetcher.mock.calls[1][1].headers).get('X-Hatef-Notification-Locale')).toBe(
     'fa-IR'
   );
+});
+
+describe('SQL session bootstrap', () => {
+  const subject = '11111111-2222-4333-8444-555555555555';
+  const sid = '22222222-3333-4444-8555-666666666666';
+  const headers = { 'X-Portal-Subject': subject, 'X-Portal-Session': sid };
+  const expected = () => ({ ...profile(), id: subject, session: { ...profile().session, id: sid } });
+  const sqlClient = (fetcher: jest.Mock, binding = { generation: 0 }, getKey = async () => key) =>
+    new PortalClient({ origin, fetcher, getKey, binding });
+  const password = (api: PortalClient, signal?: AbortSignal) =>
+    api.request('/api/v1/auth/login', emptyResponse, {
+      method: 'POST', anonymous: true, body: { username: 'fixture', password: 'fixture' }, signal,
+    });
+
+  it('carries the warm login across client handoff and pins the first GET', async () => {
+    const binding = { generation: 0 };
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { status: 204, headers }))
+      .mockResolvedValueOnce(json(expected()));
+    const prior = sqlClient(fetcher, binding);
+    await password(prior);
+    prior.dispose();
+    const next = sqlClient(fetcher, binding);
+    expect((await next.bootstrap()).id).toBe(subject);
+    expect(fetcher.mock.calls.map(([, r]) => r.method)).toEqual(['POST', 'GET']);
+    const request = fetcher.mock.calls[1][1];
+    expect(request.headers.get('X-Portal-Session')).toBe(sid);
+    expect(request.headers.get('X-Portal-Bootstrap')).toBe('1');
+    next.dispose();
+  });
+
+  it('allows deliberate passkey login with a new key despite an older session pin', async () => {
+    const binding = { generation: 0 };
+    const prior = sqlClient(jest.fn().mockResolvedValue(new Response(null, { status: 204, headers })), binding);
+    await password(prior);
+    prior.dispose();
+
+    const replacementKey = await testKey();
+    const fetcher = jest.fn().mockResolvedValueOnce(json({ publicKey: {} }))
+      .mockResolvedValueOnce(nonceResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 204, headers }))
+      .mockResolvedValueOnce(json(expected()));
+    const next = sqlClient(fetcher, binding, async () => replacementKey);
+    const { signal } = new AbortController();
+    await next.loginOptions(signal);
+    await next.loginVerify({}, signal);
+    await expect(next.bootstrap()).resolves.toMatchObject({ id: subject });
+    expect(fetcher.mock.calls.map(([, req]) => req.method)).toEqual(['POST', 'POST', 'POST', 'GET']);
+    for (const [, { headers: requestHeaders }] of fetcher.mock.calls.slice(0, 3)) {
+      expect(requestHeaders.get('X-Portal-Session')).toBeNull();
+      const proofHeader = JSON.parse(Buffer.from(requestHeaders.get('DPoP').split('.')[0], 'base64url').toString());
+      expect(proofHeader.jwk).toEqual(replacementKey.publicJwk);
+    }
+    next.dispose();
+  });
+
+  it('does not transmit passkey verification after the options key changes', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(json({ publicKey: {} }));
+    let currentKey = key;
+    const api = sqlClient(fetcher, undefined, async () => currentKey);
+    const { signal } = new AbortController();
+    await api.loginOptions(signal);
+    currentKey = await testKey();
+    await expect(api.loginVerify({}, signal)).rejects.toMatchObject({ code: 'key_unavailable' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    api.dispose();
+  });
+
+  it.each(['cancelled', 'superseded'])('does not discover identity for a %s sent login', async (end) => {
+    const binding = { generation: 0 };
+    const controller = new AbortController();
+    let deliver!: (response: Response) => void;
+    let sent!: () => void;
+    const started = new Promise<void>((resolve) => { sent = resolve; });
+    const prior = sqlClient(jest.fn(() => new Promise<Response>((resolve) => {
+      deliver = resolve;
+      sent();
+    })), binding);
+    const pending = password(prior, controller.signal);
+    await started;
+    if (end === 'cancelled') controller.abort();
+
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { status: 204, headers }))
+      .mockResolvedValueOnce(json(expected()));
+    const next = sqlClient(fetcher, binding);
+    await expect(next.bootstrap()).rejects.toMatchObject({ code: 'session_required' });
+    expect(fetcher).not.toHaveBeenCalled();
+    await password(next);
+
+    deliver(new Response(null, { status: 204, headers: { ...headers, 'X-Portal-Session': subject } }));
+    await expect(pending).rejects.toMatchObject(end === 'cancelled'
+      ? { name: 'AbortError' }
+      : { code: 'session_changed', uncertain: true });
+    await expect(next.bootstrap()).resolves.toMatchObject({ id: subject });
+    expect(fetcher.mock.calls.map(([, req]) => req.method)).toEqual(['POST', 'GET']);
+    prior.dispose();
+    next.dispose();
+  });
+
+  it('uses independent HEAD and GET proofs on cold bootstrap, including an empty Chromium stream', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(new Uint8Array(), { headers }))
+      .mockResolvedValueOnce(json(expected()));
+    const client = sqlClient(fetcher);
+    await client.bootstrap();
+    const proofs = fetcher.mock.calls.map(([, req]) =>
+      JSON.parse(Buffer.from(req.headers.get('DPoP').split('.')[1], 'base64url').toString()));
+    expect(proofs.map(p => p.htm)).toEqual(['HEAD','GET']);
+    expect(proofs[0].jti).not.toEqual(proofs[1].jti);
+    expect(fetcher.mock.calls[0][1].headers.get('X-Portal-Session')).toBeNull();
+    expect(fetcher.mock.calls[1][1].headers.get('X-Portal-Session')).toBe(sid);
+    client.dispose();
+  });
+
+  it.each([{}, { ...headers, 'X-Portal-Subject': subject+', '+subject }, { ...headers, 'X-Portal-Session': '00000000-0000-0000-0000-000000000000' }])(
+    'requires a single canonical binding on the cold HEAD', async values => {
+      const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { headers: values as HeadersInit }));
+      const client = sqlClient(fetcher);
+      await expect(client.bootstrap()).rejects.toMatchObject({ code:'invalid_response' });
+      await expect(client.bootstrap()).rejects.toMatchObject({ code:'session_required' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(client.profile).toBeUndefined();
+      client.dispose();
+    }
+  );
+
+  it('clears private data on account switch between HEAD and GET and requires a deliberate login', async () => {
+    const fetcher = jest.fn().mockResolvedValueOnce(new Response(null, { headers }))
+      .mockResolvedValueOnce(json({ ...expected(), id:sid }));
+    const client = sqlClient(fetcher);
+    await expect(client.bootstrap()).rejects.toMatchObject({code:'session_changed'});
+    await expect(client.bootstrap()).rejects.toMatchObject({code:'session_required'});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(client.profile).toBeUndefined();
+    client.dispose();
+  });
+
+  it('discards a late cold response after a new client takes over', async () => {
+    const binding = {generation:0};
+    let deliver!: (r:Response) => void;
+    let sent!: () => void;
+    const started = new Promise<void>(resolve => {sent=resolve});
+    const fetcher = jest.fn(() => new Promise<Response>(resolve => {deliver=resolve;sent()}));
+    const prior = sqlClient(fetcher,binding);
+    const response = prior.bootstrap();
+    await started;
+    const next = sqlClient(jest.fn(),binding);
+    deliver(new Response(null,{headers}));
+    await expect(response).rejects.toMatchObject({code:'session_changed'});
+    expect(binding).toEqual({generation:2});
+    prior.dispose(); next.dispose();
+  });
 });

@@ -42,6 +42,7 @@ import (
 // Most zero-valued fields disable dependent routes. Geography reads instead
 // remain mounted and report availability failures, including in development.
 type Deps struct {
+	SQLSessions          *SQLSessions
 	Login                *login.Service
 	PasswordLoginEnabled bool
 	AdminReady           func(context.Context) error
@@ -254,6 +255,10 @@ func (s *Server) registerMiddleware() {
 func (s *Server) registerRoutes() {
 	s.router.Get("/healthz", s.handleLiveness())
 	s.router.Get("/readyz", s.handleReadiness())
+	if s.deps.SQLSessions != nil {
+		s.registerSQLSessionRoutes()
+		return
+	}
 	s.registerGeographyRoutes()
 
 	// OIDC discovery and JWKS are only exposed when a signing keystore has

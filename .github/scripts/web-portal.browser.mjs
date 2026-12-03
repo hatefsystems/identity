@@ -764,7 +764,23 @@ async function concurrentTabs(browser, harness, evidence, contexts) {
     await visit(page, harness.origin, index === 0 ? '/login' : '/login/webauthn');
   }
   const signedIn = Promise.any(pages.map((page) => page.waitForURL(harness.origin + '/dashboard')));
-  await Promise.all(pages.map((page) => page.getByTestId('passkey-login').click()));
+  signedIn.catch(() => {}); // The click or request gate can fail first.
+  // Both tabs must reach the real options request before either can finish
+  // login and notify its sibling. Keep Chromium's original request and TLS.
+  const optionsPath = '/api/v1/auth/webauthn/login/generate-options';
+  const optionsRoute = '**' + optionsPath;
+  let release;
+  const bothStarted = new Promise((resolve) => { release = resolve; });
+  const holdOptions = async (route) => { await bothStarted; await route.continue(); };
+  await Promise.all(pages.map((page) => page.route(optionsRoute, holdOptions, { times: 1 })));
+  try {
+    await Promise.all([
+      ...pages.map((page) => page.waitForRequest((req) => req.method() === 'POST' && new URL(req.url()).pathname === optionsPath)),
+      ...pages.map((page) => page.getByTestId('passkey-login').click()),
+    ]);
+  } finally {
+    release();
+  }
   await signedIn;
   // A sibling login notification can cancel one UI continuation. Re-bootstrap
   // both tabs against the final shared cookie rather than silently re-login.
@@ -2332,7 +2348,7 @@ export async function validatePortal(harness) {
   }
 }
 
-export { addAuthenticator, api, clean, freshTOTP, hidePortal, keyStorage, newContext, operationResponse, signIn, visit };
+export { addAuthenticator, api, clean, freshTOTP, hidePortal, keyStorage, newContext, noJavaScript, operationResponse, signIn, visit };
 
 export async function runPortalBrowser({
   directory = process.env.PORTAL_BROWSER_ARTIFACT_DIR,

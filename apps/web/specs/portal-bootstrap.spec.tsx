@@ -328,6 +328,27 @@ describe('protected portal bootstrap', () => {
     expect(screen.getByRole('alert').textContent).toContain('Sign in again');
   });
 
+  it('notifies sibling tabs once when the SQL transport clears a proven session', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env, NEXT_PUBLIC_SESSION_AUTHORITY_MODE: 'sql',
+    });
+    try {
+      render(<PortalProvider><PrivateContent /></PortalProvider>);
+      await screen.findByText('private@example.test');
+      api.profile = undefined;
+      const failure = new PortalError('session_required', 401);
+      act(() => {
+        api.onSessionLoss?.(failure);
+        api.onSessionLoss?.(failure);
+      });
+      expect(screen.queryByText('private@example.test')).toBeNull();
+      expect(invalidateOtherTabs).toHaveBeenCalledTimes(1);
+      expect(invalidateOtherTabs).toHaveBeenCalledWith();
+    } finally {
+      environment.restore();
+    }
+  });
+
   it('drops late bootstrap replies after tab invalidation rather than mixing sessions', async () => {
     let finish!: (value: Profile) => void;
     api.bootstrap.mockReturnValueOnce(

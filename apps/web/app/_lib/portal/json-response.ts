@@ -8,7 +8,8 @@ const defaultResponseLimit = 256 * 1024;
 export async function readResponse(
   response: Response,
   signal: AbortSignal,
-  responseLimit = defaultResponseLimit
+  responseLimit = defaultResponseLimit,
+  emptyHead = false
 ): Promise<unknown> {
   if (signal.aborted) await response.body?.cancel().catch(() => undefined);
   throwIfAborted(signal);
@@ -17,7 +18,7 @@ export async function readResponse(
     await response.body?.cancel().catch(() => undefined);
     throw new PortalError('invalid_response');
   }
-  const empty = response.status === 204;
+  const empty = response.status === 204 || emptyHead;
   if (empty) {
     if (length !== null && Number(length) !== 0) {
       await response.body?.cancel().catch(() => undefined);
@@ -39,7 +40,7 @@ export async function readResponse(
   signal.addEventListener('abort', abort, { once: true });
   // Bound retained memory as well as bytes, even if a response arrives in many
   // tiny chunks. The client selects the ceiling only for exact allowlisted routes.
-  // Chromium can expose an empty stream for 204. Verify zero bytes rather than
+  // Chromium can expose an empty stream for HEAD or 204. Verify zero bytes rather than
   // assuming Response.body is null; any non-empty chunk is still rejected.
   const bytes = new Uint8Array(empty ? 0 : responseLimit);
   let size = 0;

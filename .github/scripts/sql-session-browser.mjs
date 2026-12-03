@@ -1,0 +1,384 @@
+import assert from 'node:assert/strict';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
+import {
+  browserFailure,
+  guardBrowserFailures,
+  portalCleanup,
+  startPortalHarness,
+} from './portal-harness.mjs';
+import {
+  browserLocale,
+  browserLocales,
+  browserViewports,
+  exercisePreferenceSwitch,
+  localizedText,
+  setBrowserLocale,
+  setBrowserTheme,
+} from './browser-localization.mjs';
+import { clean, newContext, noJavaScript, visit } from './web-portal.browser.mjs';
+
+const sessionRoute = '/api/v1/users/me';
+const loginRoute = '/api/v1/auth/login';
+const ready = (page) => page.getByTestId('portal-ready').waitFor();
+const fixtureAccount = (harness) =>
+  harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
+
+async function watchPrivateMount(page) {
+  await page.addInitScript(() => {
+    const selector = '[data-testid="portal-ready"]';
+    globalThis.__sqlPrivateMount = false;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) {
+            globalThis.__sqlPrivateMount = true;
+          }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+}
+
+async function withheld(page, observed) {
+  await page.locator('main a[href^="/login"]').waitFor();
+  assert.equal(await page.getByTestId('portal-ready').count(), 0);
+  assert.equal(
+    await page.evaluate(() => globalThis.__sqlPrivateMount),
+    false,
+    'A denied bootstrap briefly rendered a private view'
+  );
+  await clean(page, observed);
+}
+
+async function login(page, harness, account, expectPrivate = true) {
+  await visit(page, harness.origin, '/login');
+  assert.equal(
+    await page.locator('html').getAttribute('lang'),
+    browserLocale(),
+    'Login document locale'
+  );
+  await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
+  await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
+  const completed = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === loginRoute &&
+      r.request().method() === 'POST' &&
+      !r.headers()['dpop-nonce']
+  );
+  await page
+    .getByRole('button', { name: localizedText('Sign in with password'), exact: true })
+    .press('Enter');
+  const response = await completed;
+  assert.equal(response.status(), 204, 'Expected a successful explicit password login');
+  const headers = await response.allHeaders();
+  assert(headers['x-portal-subject'] === account.user_id, 'Incorrect warm subject binding');
+  assert.match(headers['x-portal-session'], /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  if (expectPrivate) {
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+  }
+  return headers['x-portal-session'];
+}
+
+// The response has already passed through Chromium's pinned TLS connection.
+// Pause delivery to the app while another tab replaces the shared cookie.
+async function substituteAfterResponse(page, path, method, status, change) {
+  await page.exposeBinding('swapFixtureCookie', change);
+  await page.addInitScript(
+    ({ path, method, status }) => {
+      const original = window.fetch;
+      let used = false;
+      window.fetch = async (...args) => {
+        const result = await original.apply(window, args);
+        const verb = args[1]?.method ?? args[0]?.method ?? 'GET';
+        if (
+          !used &&
+          verb === method &&
+          result.status === status &&
+          new URL(result.url).pathname === path
+        ) {
+          used = true;
+          await window.swapFixtureCookie();
+        }
+        return result;
+      };
+    },
+    { path, method, status }
+  );
+}
+
+async function journey(browser, harness, locale, { first, second }) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  const activity = (sid) =>
+    harness.sqlControl.query(
+      `SELECT last_seen=issued FROM session_auth.browser_session WHERE sid='${sid}'`
+    );
+  try {
+    const page = await context.newPage();
+    await watchPrivateMount(page);
+    await page.setViewportSize(
+      locale === 'en' ? { width: 1280, height: 800 } : { width: 390, height: 844 }
+    );
+    const methods = [];
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === sessionRoute) methods.push(req.method());
+    });
+    console.log(JSON.stringify({ sqlSessionStage: 'first-login', locale }));
+    const sid = await login(page, harness, first);
+    assert(
+      methods.includes('GET') && !methods.includes('HEAD'),
+      'Warm handoff unexpectedly learned the current identity'
+    );
+    assert.equal(activity(sid), 't', 'Warm handoff renewed activity');
+    await clean(page, observed);
+    methods.length = 0;
+    for (const theme of ['light', 'dark']) {
+      await setBrowserTheme(page, theme);
+      for (const viewport of browserViewports) {
+        await page.setViewportSize(viewport);
+        assert(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+          'Private shell overflow'
+        );
+        if (process.env.PORTAL_BROWSER_ARTIFACT_DIR) {
+          const dir = resolve(process.env.PORTAL_BROWSER_ARTIFACT_DIR);
+          await page.screenshot({
+            path: resolve(
+              dir,
+              `sql-session-${locale}-${theme}-${viewport.width}x${viewport.height}.png`
+            ),
+            animations: 'disabled',
+            mask: [
+              page.locator(
+                '#overview-profile, main dd, main .font-mono, input, textarea, [data-username-private], [data-legal-private]'
+              ),
+            ],
+          });
+        }
+      }
+    }
+    assert.equal(methods.length, 0, 'Layout or theme repeated bootstrap');
+    await page.setViewportSize(
+      locale === 'en' ? { width: 1280, height: 800 } : { width: 390, height: 844 }
+    );
+    await noJavaScript(browser, context, harness, {});
+    const cookieA = (await context.cookies(harness.origin)).find(
+      (c) => c.name === '__Host-session'
+    );
+    assert(cookieA?.secure && cookieA.httpOnly && cookieA.sameSite === 'Strict');
+    methods.length = 0;
+    await exercisePreferenceSwitch(page);
+    assert.equal(methods.length, 0, 'Preferences repeated bootstrap');
+    const cold = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === sessionRoute &&
+        r.status() === 200
+    );
+    await page.reload();
+    await ready(page);
+    assert(
+      (await (await cold).json()).id === first.user_id,
+      'Cold tab did not display the live subject'
+    );
+    await clean(page, observed);
+    assert(
+      methods.indexOf('HEAD') >= 0 && methods.indexOf('HEAD') < methods.indexOf('GET'),
+      'Cold bootstrap order'
+    );
+    assert.equal(activity(sid), 't', 'Cold bootstrap renewed activity');
+    console.log(JSON.stringify({ sqlSessionStage: 'replacement-login', locale }));
+    const sidB = await login(page, harness, second);
+    const cookieB = (await context.cookies(harness.origin)).find(
+      (c) => c.name === '__Host-session'
+    );
+    assert(cookieB && sid !== sidB);
+    await context.addCookies([cookieA]);
+    const switched = await context.newPage();
+    await watchPrivateMount(switched);
+    let changed = false,
+      heads = 0;
+    switched.on('request', (req) => {
+      if (req.method() === 'HEAD' && new URL(req.url()).pathname === sessionRoute) heads++;
+    });
+    await substituteAfterResponse(switched, sessionRoute, 'HEAD', 200, async () => {
+      changed = true;
+      await context.addCookies([cookieB]);
+    });
+    const refused = switched.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === sessionRoute &&
+        r.status() === 409
+    );
+    await switched.goto(harness.origin + '/dashboard');
+    await refused;
+    await withheld(switched, observed);
+    assert(changed && heads === 2, 'Cold switch did not use one nonce-challenged HEAD');
+    await switched.close();
+    const warm = await context.newPage();
+    await watchPrivateMount(warm);
+    let warmHeads = 0;
+    warm.on('request', (req) => {
+      if (req.method() === 'HEAD' && new URL(req.url()).pathname === sessionRoute) warmHeads++;
+    });
+    await substituteAfterResponse(warm, loginRoute, 'POST', 204, () =>
+      context.addCookies([cookieB])
+    );
+    const warmDenied = warm.waitForResponse(
+      (r) =>
+        r.request().method() === 'GET' &&
+        new URL(r.url()).pathname === sessionRoute &&
+        r.status() === 409
+    );
+    console.log(JSON.stringify({ sqlSessionStage: 'warm-handoff', locale }));
+    await Promise.all([warmDenied, login(warm, harness, first, false)]);
+    await withheld(warm, observed);
+    assert.equal(warmHeads, 0, 'Warm mismatch issued discovery');
+    await warm.close();
+    for (const state of ['forged', 'flush', 'down', 'up']) {
+      harness.sqlControl.setCache(state, cookieB.value, first.user_id, sid);
+      await page.reload();
+      await ready(page);
+      assert.equal(activity(sidB), 't', 'Cache state affected SQL activity');
+      await clean(page, observed);
+    }
+    await harness.restartAPIs();
+    await page.reload();
+    await ready(page);
+    harness.sqlControl.setDatabase(false);
+    try {
+      const unavailable = page.waitForResponse(
+        (r) => r.request().method() === 'HEAD' && r.status() === 503
+      );
+      await page.reload();
+      await unavailable;
+      await withheld(page, observed);
+    } finally {
+      harness.sqlControl.setDatabase(true);
+      await harness.waitForAPIs();
+    }
+    await page.reload();
+    await ready(page);
+    assert.equal(activity(sidB), 't', 'SQL restart changed the session');
+    await clean(page, observed);
+    const newKeys = await browser.newContext();
+    try {
+      await newKeys.addCookies([cookieB]);
+      const keyless = await newKeys.newPage();
+      await keyless.goto(harness.origin + '/dashboard');
+      await keyless.locator('a[href^="/login"]').last().waitFor();
+      assert.equal(await keyless.getByTestId('portal-ready').count(), 0);
+      assert.equal(
+        await keyless.evaluate(
+          async () =>
+            new Promise((resolve, reject) => {
+              const open = indexedDB.open('hatef-portal-dpop');
+              open.onsuccess = () => {
+                const db = open.result;
+                const count = db.transaction('keys').objectStore('keys').count();
+                count.onsuccess = () => {
+                  db.close();
+                  resolve(count.result);
+                };
+                count.onerror = () => reject(new Error('Cannot inspect proof-key count'));
+              };
+              open.onerror = () => reject(new Error('Cannot open proof-key store'));
+            })
+        ),
+        0,
+        'Cold view created a proof key'
+      );
+    } finally {
+      await newKeys.close();
+    }
+    return {
+      locale,
+      warm: true,
+      cold: true,
+      warmSwitchDenied: true,
+      coldSwitchDenied: true,
+      noScript: true,
+      missingKeyDenied: true,
+      redisStates: 4,
+      apiRestart: true,
+      sqlRestart: true,
+      themes: 2,
+      viewports: browserViewports.length,
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+let harness, browser, releaseGuard;
+const evidenceDir = process.env.PORTAL_BROWSER_ARTIFACT_DIR;
+const reportFile = evidenceDir && resolve(evidenceDir, 'sql-session-evidence.json');
+const close = portalCleanup([
+  async () => {
+    try {
+      await browser?.close();
+    } finally {
+      if (harness) assert((await harness.close()).completed, 'Incomplete service teardown');
+    }
+  },
+]);
+try {
+  if (reportFile) {
+    await mkdir(resolve(evidenceDir), { recursive: true });
+    await rm(reportFile, { force: true });
+  }
+  const identity = await acceptanceIdentity();
+  assertIdentity(identity);
+  harness = await startPortalHarness({ login: true, sqlSessions: true });
+  releaseGuard = guardBrowserFailures(close);
+  browser = await chromium.launch({
+    channel: 'chromium',
+    args: [`--ignore-certificate-errors-spki-list=${harness.tlsSPKI}`],
+  });
+  // Seed before the first destructive cache test. The fixture CLI itself
+  // requires its ownership marker in Redis on every invocation.
+  const cases = browserLocales.map((locale) => ({
+    locale,
+    first: fixtureAccount(harness),
+    second: fixtureAccount(harness),
+  }));
+  const locales = [];
+  for (const test of cases) locales.push(await journey(browser, harness, test.locale, test));
+  harness.assertHealthy();
+  harness.assertPrivateLogs();
+  const requests = harness.routeEvidence.get('GET ' + sessionRoute);
+  assert(
+    requests?.length === 2 && requests.every((n) => n > 0),
+    'Both API replicas must serve profile requests'
+  );
+  await close();
+  assertIdentity(await acceptanceIdentity(), identity);
+  const evidence = {
+    identity,
+    locales,
+    profileRequestsByReplica: requests,
+    status: 'passed',
+    teardown: 'completed',
+  };
+  if (reportFile)
+    await writeFile(reportFile, JSON.stringify(evidence, null, 2) + '\n', {
+      flag: 'wx',
+      mode: 0o600,
+    });
+  console.log(JSON.stringify(evidence));
+} catch (error) {
+  harness?.diagnostics();
+  console.error(browserFailure(error, 'sql-session-browser'));
+  process.exitCode = 1;
+} finally {
+  try {
+    await close();
+  } finally {
+    releaseGuard?.();
+  }
+}

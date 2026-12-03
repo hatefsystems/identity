@@ -91,6 +91,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
   const t = useTranslations('auth');
   const message = useMessage();
   const router = useRouter();
+  const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
   const [hydrated, setHydrated] = useState(false);
   const [method, setMethod] = useState<'password' | 'contact'>('password');
   const [state, setState] = useState<LoginState>(() => initialCoordinator?.state ?? { stage: 'credentials' });
@@ -152,15 +153,22 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     busy.current = true;
     setPending(true);
     setNotice('');
+    const freshPassword = sqlSessions && operation === 'password';
+    if (freshPassword) {
+      active.current?.controller.abort();
+      active.current?.coordinator?.dispose();
+      active.current = null;
+    }
     const lifetime: { controller: AbortController; coordinator?: LoginCoordinator } =
       active.current ?? { controller: new AbortController() };
     active.current = lifetime;
     let issuedSession = false;
     try {
       if (!lifetime.coordinator) {
+        if (freshPassword) lifetime.coordinator = new LoginCoordinator(new PortalClient());
         await browserKey(true, lifetime.controller.signal);
         throwIfAborted(lifetime.controller.signal);
-        lifetime.coordinator = new LoginCoordinator(new PortalClient());
+        lifetime.coordinator ??= new LoginCoordinator(new PortalClient());
       }
       const coordinator = lifetime.coordinator;
       try {
@@ -215,20 +223,20 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     <div ref={feedback} tabIndex={-1} className="focus:outline-none" role="status" aria-live="polite" aria-atomic="true">
       {notice ? message(notice) : state.stage === 'expired' ? t('login.expired') :
         state.stage === 'closed' ? t('login.closed') : state.stage === 'session' ? t('login.checkingSession') :
-          state.stage === 'mfa' ? t('login.mfaRequired') : null}
+          state.stage === 'mfa' ? t(sqlSessions ? 'login.mfaUnavailable' : 'login.mfaRequired') : null}
     </div>
     {hydrated && !terminal && <>
       {state.stage === 'credentials' && <>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label={t('login.methods')}>
+        {!sqlSessions && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label={t('login.methods')}>
           <Button type="button" variant="outline" disabled={pending} aria-pressed={method === 'password'}
             onClick={() => setMethod('password')}>{t('login.passwordMethod')}</Button>
           <Button type="button" variant="outline" disabled={pending} aria-pressed={method === 'contact'}
             onClick={() => setMethod('contact')}>{t('login.contactMethod')}</Button>
-        </div>
+        </div>}
         <Credentials key={method} method={method} submit={(username, value) => perform(method === 'password' ? 'password' : 'request', value, username)} />
       </>}
       {state.stage === 'delivered' && <DeliveredCode channel={state.channel} submit={(code) => perform('delivered', code)} />}
-      {state.stage === 'mfa' && <TotpForm clearAfterSubmit submit={({ code }) => perform('mfa', code)} />}
+      {!sqlSessions && state.stage === 'mfa' && <TotpForm clearAfterSubmit submit={({ code }) => perform('mfa', code)} />}
     </>}
     {hydrated && state.stage !== 'credentials' && state.stage !== 'session' && <Button type="button" variant="outline"
       disabled={pending} onClick={restart} className="min-h-11 w-full">{t('login.restart')}</Button>}

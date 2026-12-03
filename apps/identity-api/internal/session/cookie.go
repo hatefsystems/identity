@@ -80,6 +80,14 @@ func (c *CookieCodec) Name() string { return c.cfg.Name }
 // whole origin, and an unset Domain keeps it host-only — together satisfying
 // the __Host- prefix contract (docs/architecture.md, threat-modeling.md I2).
 func (c *CookieCodec) Write(w http.ResponseWriter, token string) {
+	c.WriteRemaining(w, token, c.cfg.TTL)
+}
+
+// WriteRemaining delivers only whole seconds of the committed absolute lifetime.
+func (c *CookieCodec) WriteRemaining(w http.ResponseWriter, token string, remaining time.Duration) {
+	if remaining < time.Second {
+		return
+	}
 	// #nosec G124 -- HttpOnly and SameSite=Strict are set unconditionally;
 	// Secure is driven by CookieConfig.Secure, and NewCookieCodec already
 	// enforces that a __Host- prefixed cookie can never be constructed with
@@ -91,7 +99,7 @@ func (c *CookieCodec) Write(w http.ResponseWriter, token string) {
 		HttpOnly: true,
 		Secure:   c.cfg.Secure,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(c.cfg.TTL.Seconds()),
+		MaxAge:   int(min(remaining, c.cfg.TTL).Seconds()),
 		// Domain is intentionally left empty: a host-only cookie is required
 		// for the __Host- prefix and prevents the cookie leaking to
 		// subdomains.

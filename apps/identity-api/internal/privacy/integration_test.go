@@ -530,6 +530,10 @@ func TestIntegrationLegalHoldBlocksPurge(t *testing.T) {
 	env := newIntegrationEnv(t, pool)
 
 	user := createTestUser(ctx, t, pool, "purge-hold@privacy.test")
+	if _, err := pool.Exec(ctx, "INSERT INTO session_auth.factor_generation(account,generation,enabled) VALUES($1,1,false)", user.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := env.svc.RequestDeletion(ctx, user.ID, user.AuthVersion, "", "en"); err != nil {
 		t.Fatalf("RequestDeletion: %v", err)
 	}
@@ -557,6 +561,9 @@ func TestIntegrationLegalHoldBlocksPurge(t *testing.T) {
 	if _, err := env.queries.GetUserByIDForAdmin(ctx, user.ID); err != nil {
 		t.Fatalf("a subject under an active legal hold was purged: %v", err)
 	}
+	if got := countRows(ctx, t, pool, "SELECT count(*) FROM session_auth.factor_generation WHERE account=$1", user.ID); got != 1 {
+		t.Fatal("hold lost the retained generation")
+	}
 	if got := env.recorder.countOf(audit.EventDeletionSkippedLegalHold, audit.StatusSuccess); got < 1 {
 		t.Errorf("%s events = %d, want at least 1", audit.EventDeletionSkippedLegalHold, got)
 	}
@@ -582,6 +589,10 @@ func TestIntegrationLegalHoldBlocksPurge(t *testing.T) {
 		_, _ = pool.Exec(context.Background(),
 			"DELETE FROM event_outbox WHERE payload::jsonb ->> 'user_id' = $1", user.ID.String())
 	})
+	if got := countRows(ctx, t, pool, "SELECT count(*) FROM session_auth.factor_generation WHERE account=$1", user.ID); got != 0 {
+		t.Fatal("erasure left a retained generation")
+	}
+
 }
 
 // TestIntegrationHardDeleteQueryRefusesHeldSubject exercises the NOT EXISTS predicate
@@ -911,13 +922,16 @@ func TestIntegrationAdvisoryLockSerializesRuns(t *testing.T) {
 // Schema-drift guard
 // ---------------------------------------------------------------------------
 
-// usersFKAllowlist names every foreign key referencing users(id) whose referential
-// action is deliberately neither CASCADE nor SET NULL.
-//
-// It is empty today, and adding an entry must be a conscious act: any other action
-// (NO ACTION / RESTRICT) makes the hard delete fail outright, silently converting a
-// GDPR erasure into a permanent per-subject purge failure.
-var usersFKAllowlist = map[string]struct{}{}
+// These exact RESTRICT constraints keep retained authority facts from being
+// cascaded away. Migration 14's before_account_erasure trigger removes eligible
+// rows in dependency order. A hold or live protection interval blocks erasure.
+var sessionPurgeFKs = map[string]string{
+	"session_auth.factor_generation": "factor_generation_account_fkey",
+	"session_auth.attempt":           "attempt_account_fkey",
+	"session_auth.primary_evidence":  "primary_evidence_account_fkey",
+	"session_auth.accepted_step":     "accepted_step_account_fkey",
+	"session_auth.code_burn":         "code_burn_account_fkey",
+}
 
 // TestIntegrationUsersForeignKeysStayPurgeSafe is what keeps hard-delete honest as
 // the schema grows.
@@ -936,7 +950,7 @@ func TestIntegrationUsersForeignKeysStayPurgeSafe(t *testing.T) {
 	rows, err := pool.Query(ctx, `
 		SELECT
 			con.conname,
-			src.relname AS referencing_table,
+			ns.nspname || '.' || src.relname AS referencing_table,
 			CASE con.confdeltype
 				WHEN 'a' THEN 'NO ACTION'
 				WHEN 'r' THEN 'RESTRICT'
@@ -946,9 +960,9 @@ func TestIntegrationUsersForeignKeysStayPurgeSafe(t *testing.T) {
 			END AS on_delete
 		FROM pg_constraint con
 		JOIN pg_class src ON src.oid = con.conrelid
-		JOIN pg_class tgt ON tgt.oid = con.confrelid
+		JOIN pg_namespace ns ON ns.oid = src.relnamespace
 		WHERE con.contype = 'f'
-		  AND tgt.relname = 'users'
+		  AND con.confrelid = 'public.users'::regclass
 		ORDER BY src.relname, con.conname`)
 	if err != nil {
 		t.Fatalf("query users foreign keys: %v", err)
@@ -956,6 +970,7 @@ func TestIntegrationUsersForeignKeysStayPurgeSafe(t *testing.T) {
 	defer rows.Close()
 
 	found := 0
+	seen := make(map[string]bool)
 	for rows.Next() {
 		var name, table, onDelete string
 		if err := rows.Scan(&name, &table, &onDelete); err != nil {
@@ -963,17 +978,26 @@ func TestIntegrationUsersForeignKeysStayPurgeSafe(t *testing.T) {
 		}
 		found++
 
-		if _, allowed := usersFKAllowlist[name]; allowed {
+		if expected, known := sessionPurgeFKs[table]; known && name == expected {
+			if onDelete != "RESTRICT" {
+				t.Errorf("%s must restrict deletion until session retention permits erasure", table)
+			}
+			seen[table] = true
 			continue
 		}
 		if onDelete != "CASCADE" && onDelete != "SET NULL" {
 			t.Errorf("foreign key %s on %s references users(id) with ON DELETE %s; "+
-				"hard-delete requires CASCADE or SET NULL, or an explicit entry in usersFKAllowlist",
+				"hard-delete requires CASCADE or SET NULL, or an explicitly verified retention path",
 				name, table, onDelete)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate foreign keys: %v", err)
+	}
+	for table := range sessionPurgeFKs {
+		if !seen[table] {
+			t.Errorf("missing session retention FK on %s", table)
+		}
 	}
 	if found == 0 {
 		t.Fatal("no foreign keys referencing users(id) were found; the drift guard is not actually checking anything")
