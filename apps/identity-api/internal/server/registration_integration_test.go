@@ -124,11 +124,12 @@ type signupIntegrationMail struct {
 	mu      sync.Mutex
 	token   string
 	attempt string
+	to      string
 	err     error
 	before  func()
 }
 
-func (m *signupIntegrationMail) Send(_ context.Context, _ string, message []byte) error {
+func (m *signupIntegrationMail) Send(_ context.Context, to string, message []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.before != nil {
@@ -145,7 +146,7 @@ func (m *signupIntegrationMail) Send(_ context.Context, _ string, message []byte
 	if len(values) != 2 {
 		return errors.New("malformed verification fragment")
 	}
-	m.attempt, m.token = values[0], values[1]
+	m.attempt, m.token, m.to = values[0], values[1], to
 	return m.err
 }
 
@@ -233,7 +234,7 @@ func newSignupIntegration(t *testing.T) *signupIntegration {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPOrigins: []string{testPortalOrigin}, RPDisplayName: "Identity", ChallengeTTL: time.Minute, MockChallengeKey: bytes.Repeat([]byte{10}, 32)}, db.New(pool), db.New(pool), challenges, webauthn.WithTransacter(pool))
+	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPOrigins: []string{testPortalOrigin}, RPDisplayName: "Identity", ChallengeTTL: time.Minute, MockChallengeKey: bytes.Repeat([]byte{10}, 32)}, db.New(pool), db.New(pool), challenges, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(cipher)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,8 +496,13 @@ func (a *signupAuthenticator) credential(t *testing.T, options *protocol.Credent
 }
 func (a *signupAuthenticator) assertion(t *testing.T, options *protocol.CredentialAssertion) []byte {
 	t.Helper()
+	return a.assertionWithCount(t, options, 1)
+}
+
+func (a *signupAuthenticator) assertionWithCount(t *testing.T, options *protocol.CredentialAssertion, count uint32) []byte {
+	t.Helper()
 	clientData, _ := json.Marshal(map[string]any{"type": "webauthn.get", "challenge": base64.RawURLEncoding.EncodeToString(options.Response.Challenge), "origin": a.origin, "crossOrigin": false})
-	authData := a.authData(0x05, 1, false)
+	authData := a.authData(0x05, count, false)
 	clientHash := sha256.Sum256(clientData)
 	digest := sha256.Sum256(append(bytes.Clone(authData), clientHash[:]...))
 	signature, err := ecdsa.SignASN1(rand.Reader, a.key, digest[:])
@@ -569,7 +575,10 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 			t.Error("mail sent before pending SQL commit")
 		}
 	}
-	a := f.start(t, email, phone)
+	a := f.start(t, strings.ToUpper(email), phone)
+	if f.mail.to != email {
+		t.Fatal("registration link was not sent to the exact canonical mailbox")
+	}
 	f.assertInventory(t, 0, 0, 0)
 	if _, err := f.service.PasskeyOptions(f.ctx, a); !errors.Is(err, registration.ErrProofRequired) {
 		t.Fatal("unproven contacts got ceremony")
@@ -587,6 +596,19 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 		t.Fatal("lost commit response not explicit")
 	}
 	f.assertInventory(t, 1, 1, 1)
+	q := db.New(f.database.Pool)
+	user, err := q.GetUserByEmail(f.ctx, email)
+	if err != nil || user.PasswordHash != nil || user.LifecycleRevision != 1 || !bytes.Equal(user.WebauthnUserHandle, auth.handle) {
+		t.Fatal("account birth mapping incomplete")
+	}
+	originalProofs := make(map[string][]byte, 2)
+	for _, channel := range []string{contactproof.Email, contactproof.Phone} {
+		row, err := q.GetCurrentContactEvidence(f.ctx, db.GetCurrentContactEvidenceParams{UserID: user.ID, Channel: channel})
+		if err != nil || len(row.EvidenceEncrypted) == 0 {
+			t.Fatal("committed account did not have both original proofs", err)
+		}
+		originalProofs[channel] = row.EvidenceEncrypted
+	}
 	result := f.request(t, "result", signupAuthorityBody(a), 200)
 	var receipt registration.Outcome
 	if json.Unmarshal(result.Body.Bytes(), &receipt) != nil || receipt.Next != "login" || receipt.State != "completed" {
@@ -599,11 +621,6 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 		t.Fatal("changed completed request accepted")
 	}
 	f.assertInventory(t, 1, 1, 1)
-	q := db.New(f.database.Pool)
-	user, err := q.GetUserByEmail(f.ctx, email)
-	if err != nil || user.PasswordHash != nil || user.LifecycleRevision != 1 || !bytes.Equal(user.WebauthnUserHandle, auth.handle) {
-		t.Fatal("account birth mapping incomplete")
-	}
 	for _, expected := range []struct {
 		channel, destination, method string
 		at                           time.Time
@@ -614,6 +631,10 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 		evidence, err := contactproof.Read(f.ctx, q, f.cipher, user.ID, expected.channel)
 		if err != nil || evidence == nil || evidence.Destination != expected.destination || evidence.Method != expected.method || evidence.Origin != contactproof.OriginRegistration || !evidence.VerifiedAt.Equal(expected.at) {
 			t.Fatal("account evidence did not preserve the earned HTTP proof", err)
+		}
+		row, err := q.GetCurrentContactEvidence(f.ctx, db.GetCurrentContactEvidenceParams{UserID: user.ID, Channel: expected.channel})
+		if err != nil || !bytes.Equal(row.EvidenceEncrypted, originalProofs[expected.channel]) {
+			t.Fatal("receipt replay rewrote registration provenance", err)
 		}
 	}
 	name, err := f.usernames.Get(f.ctx, user.ID, user.AuthVersion)
@@ -632,6 +653,46 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 	login, err := f.wa.FinishLoginVersioned(ctx, auth.assertion(t, loginOptions))
 	if err != nil || login.ID != user.ID || login.DPoPJKT != a.JKT {
 		t.Fatal("fresh normal discoverable login failed")
+	}
+	named, err := f.wa.BeginLogin(ctx, strings.ToUpper(email))
+	if err != nil {
+		t.Fatal("named login with earned registration evidence did not start", err)
+	}
+	login, err = f.wa.FinishLoginVersioned(ctx, auth.assertionWithCount(t, named, 2))
+	if err != nil || login.ID != user.ID || login.DPoPJKT != a.JKT {
+		t.Fatal("named login did not resolve the verified registration mailbox", err)
+	}
+	stale, err := f.wa.BeginLogin(ctx, email)
+	if err != nil {
+		t.Fatal("named login did not capture the original mailbox proof", err)
+	}
+	// An association changed away and back must not revive the original proof.
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, address := range []string{"replaced-" + uuid.NewString() + "@example.com", email} {
+		if _, err := tx.Exec(ctx, "UPDATE users SET email=$2 WHERE id=$1", user.ID, address); err != nil {
+			t.Fatal("contact association fixture failed", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal("contact association fixture commit failed", err)
+	}
+	if _, err := f.wa.FinishLoginVersioned(ctx, auth.assertionWithCount(t, stale, 3)); !errors.Is(err, webauthn.ErrVerification) {
+		t.Fatal("stale named ceremony survived association invalidation", err)
+	}
+	decoy, err := f.wa.BeginLogin(ctx, email)
+	if err != nil {
+		t.Fatal("unverified named login did not return opaque options", err)
+	}
+	if _, err := f.wa.FinishLoginVersioned(ctx, auth.assertionWithCount(t, decoy, 3)); !errors.Is(err, webauthn.ErrMockChallenge) {
+		t.Fatal("unverified mailbox selected the account", err)
+	}
+	creds, err := q.ListWebauthnCredentialsByUser(ctx, user.ID)
+	if err != nil || len(creds) != 1 || creds[0].SignCount != 2 {
+		t.Fatal("denied ceremony advanced the credential counter", err)
 	}
 }
 

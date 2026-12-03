@@ -662,9 +662,9 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		return false, err
 	}
 	sameEmail := target == contactproof.Email && u.Email != nil && *u.Email == destination
-	sameIndex := target == contactproof.Phone && u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index
 	preserveEvidence := false
-	if sameEmail || sameIndex {
+	// The encrypted current phone and its proof, not the lookup index, decide equality.
+	if sameEmail || target == contactproof.Phone && len(u.PhoneEncrypted) != 0 {
 		prior, err := contactproof.Read(ctx, q, s.deps.Cipher, u.ID, target)
 		if err != nil && !errors.Is(err, contactproof.ErrInvalid) {
 			return false, ErrUnavailable

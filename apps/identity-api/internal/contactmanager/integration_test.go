@@ -445,9 +445,10 @@ func TestContactManagerRealOwnershipSnapshotAndOneWinnerIntegration(t *testing.T
 // Faults execute the real write first, then deny its acknowledgement. Rollback is
 // PostgreSQL's actual transaction rollback, not a fake restoration implementation.
 type faultDB struct {
-	pool       *pgxpool.Pool
-	statement  string
-	commitLost bool
+	pool         *pgxpool.Pool
+	statement    string
+	commitLost   bool
+	beforeCommit func(context.Context, uint32) error
 }
 
 func (d faultDB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
@@ -455,13 +456,14 @@ func (d faultDB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error
 	if err != nil {
 		return nil, err
 	}
-	return faultTx{Tx: tx, statement: d.statement, commitLost: d.commitLost}, nil
+	return faultTx{Tx: tx, statement: d.statement, commitLost: d.commitLost, beforeCommit: d.beforeCommit}, nil
 }
 
 type faultTx struct {
 	pgx.Tx
-	statement  string
-	commitLost bool
+	statement    string
+	commitLost   bool
+	beforeCommit func(context.Context, uint32) error
 }
 
 func (tx faultTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -472,6 +474,11 @@ func (tx faultTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	return tag, err
 }
 func (tx faultTx) Commit(ctx context.Context) error {
+	if tx.beforeCommit != nil {
+		if err := tx.beforeCommit(ctx, tx.Conn().PgConn().PID()); err != nil {
+			return err
+		}
+	}
 	if err := tx.Tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -990,29 +997,27 @@ func TestContactManagerStrongRepairAndReverificationAreSecurityChangesIntegratio
 func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *testing.T) {
 	for _, target := range []string{contactproof.Email, contactproof.Phone} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			f := realManager(t, true)
 			q := db.New(f.pool)
-			destination := *f.user.Email
+			destination := uuid.NewString() + "@new-contact.invalid"
+			method := contactproof.EmailOTP
 			if target == contactproof.Phone {
-				// Like the email fixture, seed an already verified contact so the
-				// reverification runs under the real one-per-minute delivery limit.
 				destination = randomPhone()
-				cipher := f.service.deps.Cipher
-				encrypted, err := cipher.Encrypt(f.ctx, []byte(destination))
-				if err != nil {
-					t.Fatal("encrypt pre-existing phone fixture", err)
-				}
-				index := f.service.deps.Indexer.Compute(destination)
-				if count, err := q.SetUserPhone(f.ctx, db.SetUserPhoneParams{ID: f.user.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: &index}); err != nil || count != 1 {
-					t.Fatal("set pre-existing phone fixture", err)
-				}
-				proof, err := contactproof.Seal(f.ctx, cipher, f.user.ID, target, destination, contactproof.SMSOTP, time.Now().Add(-time.Minute), contactproof.OriginRegistration)
-				if err != nil {
-					t.Fatal("seal pre-existing phone evidence", err)
-				}
-				if err := q.PutContactVerificationEvidence(f.ctx, db.PutContactVerificationEvidenceParams{UserID: f.user.ID, Channel: target, EvidenceEncrypted: proof}); err != nil {
-					t.Fatal("store pre-existing phone evidence", err)
-				}
+				method = contactproof.SMSOTP
+			}
+			first := f.start(t, target, destination)
+			// Start has already reserved the one-per-minute destination quotas.
+			// Wait out the real window; do not reset Redis or change the limits.
+			quotaWindow := time.NewTimer(time.Minute + 100*time.Millisecond)
+			defer quotaWindow.Stop()
+			earliest := time.Now().UTC().Truncate(time.Microsecond)
+			if changed, err := f.service.Finish(f.ctx, f.sess, target, first.VerificationID, f.delivery.code(destination)); err != nil || !changed {
+				t.Fatal("first ownership verification did not commit", err)
+			}
+			proof, err := contactproof.Read(f.ctx, q, f.service.deps.Cipher, f.user.ID, target)
+			if err != nil || proof == nil || proof.Method != method || proof.Origin != contactproof.OriginMaintenance || proof.Destination != destination || proof.VerifiedAt.Before(earliest) || proof.VerifiedAt.After(time.Now()) {
+				t.Fatal("first verification did not persist the exact earned proof", err)
 			}
 			params := db.GetCurrentContactEvidenceParams{UserID: f.user.ID, Channel: target}
 			original, err := q.GetCurrentContactEvidence(f.ctx, params)
@@ -1020,6 +1025,20 @@ func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *test
 				t.Fatal("no original evidence", err)
 			}
 			before := f.load(t)
+			intents := f.intentCount(t)
+			f.sess = f.freshSession(t)
+			if target == contactproof.Phone {
+				// Preservation is decided by the authenticated current phone, not a lookup index.
+				f.service.deps.Indexer, err = blindindex.New(bytes.Repeat([]byte{19}, 32), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-quotaWindow.C:
+			case <-f.ctx.Done():
+				t.Fatal("fixture ended before the destination quota window elapsed")
+			}
 			started := f.start(t, target, destination)
 			code := f.delivery.code(destination)
 			if !started.ExpiresAt.After(time.Now()) {
@@ -1036,7 +1055,7 @@ func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *test
 				t.Fatal("same-destination verification rewrote original evidence", err)
 			}
 			after := f.load(t)
-			if after.AuthVersion != before.AuthVersion+1 || after.LifecycleRevision != before.LifecycleRevision || f.intentCount(t) != 0 {
+			if after.AuthVersion != before.AuthVersion+1 || after.LifecycleRevision != before.LifecycleRevision || f.intentCount(t) != intents {
 				t.Fatal("reverification did not retain the security fence and unchanged lifecycle state")
 			}
 		})
@@ -1044,8 +1063,8 @@ func TestContactManagerReverificationPreservesCurrentEvidenceIntegration(t *test
 }
 
 func TestContactManagerCompetingRemovalAndVersionRevocationIntegration(t *testing.T) {
-	for _, competitor := range []string{"remove", "revoke", "role"} {
-		t.Run(competitor, func(t *testing.T) {
+	for _, winner := range []string{"remove", "replace", "suspend", "revoke", "role"} {
+		t.Run(winner, func(t *testing.T) {
 			f := realManager(t, true)
 			original := randomPhone()
 			first := f.start(t, "phone", original)
@@ -1056,63 +1075,128 @@ func TestContactManagerCompetingRemovalAndVersionRevocationIntegration(t *testin
 			replacement := randomPhone()
 			started := f.start(t, "phone", replacement)
 			before := f.load(t)
-			begin, results := make(chan struct{}), make(chan error, 2)
-			go func() {
-				<-begin
-				_, err := f.service.Finish(f.ctx, f.sess, "phone", started.VerificationID, f.delivery.code(replacement))
-				results <- err
-			}()
-			go func() {
-				<-begin
-				if competitor == "remove" {
-					_, err := f.service.Remove(f.ctx, f.sess, "phone", f.grant(f.sess))
-					results <- err
-					return
+			ctx, cancel := context.WithTimeout(f.ctx, 8*time.Second)
+			defer cancel()
+			committing, release := make(chan uint32, 1), make(chan struct{})
+			allowCommit := sync.OnceFunc(func() { close(release) })
+			defer allowCommit()
+			firstService := *f.service
+			firstService.deps.DB = faultDB{pool: f.pool, beforeCommit: func(ctx context.Context, pid uint32) error {
+				committing <- pid
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
 				}
-				tx, err := f.pool.BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			}}
+			finish := func(s *Service) error {
+				_, err := s.Finish(ctx, f.sess, "phone", started.VerificationID, f.delivery.code(replacement))
+				return err
+			}
+			remove := func(s *Service) error {
+				_, err := s.Remove(ctx, f.sess, "phone", f.grant(f.sess))
+				return err
+			}
+			decide := func() error {
+				switch winner {
+				case "remove":
+					return remove(&firstService)
+				case "replace":
+					return finish(&firstService)
+				}
+				tx, err := firstService.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 				if err != nil {
-					results <- ErrUnavailable
-					return
+					return err
 				}
-				defer rollback(f.ctx, tx)
-				if err := pglock.LockAccount(f.ctx, tx, f.user.ID); err != nil {
-					results <- ErrUnavailable
-					return
+				defer rollback(ctx, tx)
+				if err := pglock.LockAccount(ctx, tx, f.user.ID); err != nil {
+					return err
 				}
 				q := db.New(tx)
-				u, err := q.GetUserByIDForUpdate(f.ctx, f.user.ID)
+				u, err := q.GetUserByIDForUpdate(ctx, f.user.ID)
 				if err != nil {
-					results <- ErrUnavailable
-					return
+					return err
 				}
 				if u.AuthVersion != before.AuthVersion {
-					results <- ErrUnauthorized
-					return
+					return ErrUnauthorized
 				}
-				if competitor == "role" {
-					if _, err := tx.Exec(f.ctx, "INSERT INTO user_roles(user_id,role_id) VALUES($1,'support')", f.user.ID); err != nil {
-						results <- ErrUnavailable
-						return
+				switch winner {
+				case "role":
+					_, err = tx.Exec(ctx, "INSERT INTO user_roles(user_id,role_id) VALUES($1,'support')", f.user.ID)
+				case "suspend":
+					_, err = tx.Exec(ctx, "UPDATE users SET status='suspended' WHERE id=$1", f.user.ID)
+				}
+				if err != nil {
+					return err
+				}
+				if winner != "suspend" { // A status change advances the version in the SQL trigger.
+					if err := q.RevokeUserCredentials(ctx, f.user.ID); err != nil {
+						return err
 					}
 				}
-				if err := q.RevokeUserCredentials(f.ctx, f.user.ID); err != nil {
-					results <- ErrUnavailable
-					return
+				return tx.Commit(ctx)
+			}
+			winnerResult, loserResult := make(chan error, 1), make(chan error, 1)
+			go func() { winnerResult <- decide() }()
+			var pid uint32
+			select {
+			case pid = <-committing:
+			case err := <-winnerResult:
+				t.Fatal("winning transaction did not reach its commit barrier", err)
+			case <-ctx.Done():
+				t.Fatal("winning transaction exceeded deadline")
+			}
+			go func() {
+				if winner == "replace" {
+					loserResult <- remove(f.service)
+				} else {
+					loserResult <- finish(f.service)
 				}
-				results <- tx.Commit(f.ctx)
 			}()
-			close(begin)
-			wins := 0
-			for range 2 {
-				err := <-results
-				if err == nil {
-					wins++
-				} else if !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrExpired) {
-					t.Fatal("unexpected account-lock competitor result", err)
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				var blocked bool
+				if err := f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND $1::integer=ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked); err != nil {
+					t.Fatal("unable to observe the deciding SQL lock", err)
+				}
+				if blocked {
+					break
+				}
+				select {
+				case err := <-loserResult:
+					t.Fatal("competitor exited before blocking on PostgreSQL", err)
+				case <-ctx.Done():
+					t.Fatal("competitor did not block on the winner")
+				case <-ticker.C:
 				}
 			}
-			if wins != 1 || f.load(t).AuthVersion != before.AuthVersion+1 || f.intentCount(t) != 0 {
-				t.Fatal("contact/factor-authority competitors did not serialize exactly once")
+			allowCommit()
+			if err := <-winnerResult; err != nil {
+				t.Fatal("winning transaction did not commit", err)
+			}
+			if err := <-loserResult; !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrExpired) {
+				t.Fatal("obsolete contact operation was not rejected after the SQL wait", err)
+			}
+			after := f.load(t)
+			proof, err := contactproof.Read(f.ctx, db.New(f.pool), f.service.deps.Cipher, f.user.ID, contactproof.Phone)
+			if err != nil || after.AuthVersion != before.AuthVersion+1 || f.intentCount(t) != 0 {
+				t.Fatal("contact/factor authority did not serialize exactly once", err)
+			}
+			switch winner {
+			case "remove":
+				if proof != nil || len(after.PhoneEncrypted) != 0 || after.PhoneBlindIndex != nil {
+					t.Fatal("winning removal did not invalidate the exact contact and proof")
+				}
+			case "replace":
+				if proof == nil || proof.Destination != replacement || proof.Method != contactproof.SMSOTP || proof.Origin != contactproof.OriginMaintenance {
+					t.Fatal("winning replacement did not commit its own exact proof")
+				}
+			default:
+				if proof == nil || proof.Destination != original || !bytes.Equal(after.PhoneEncrypted, before.PhoneEncrypted) || winner == "suspend" && after.Status != "suspended" {
+					t.Fatal("obsolete verification changed the winning account state")
+				}
 			}
 		})
 	}
