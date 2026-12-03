@@ -667,7 +667,7 @@ func TestRegistrationHTTPAtomicBirthAndLostResponseFreshLoginIntegration(t *test
 		t.Fatal("named login did not capture the original mailbox proof", err)
 	}
 	// An association changed away and back must not revive the original proof.
-	tx, err := f.database.Pool.Begin(ctx)
+	tx, err := f.database.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
