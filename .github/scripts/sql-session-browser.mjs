@@ -10,6 +10,7 @@ import {
   startPortalHarness,
 } from './portal-harness.mjs';
 import {
+  browserLocale,
   browserLocales,
   browserViewports,
   exercisePreferenceSwitch,
@@ -54,6 +55,11 @@ async function withheld(page, observed) {
 
 async function login(page, harness, account, expectPrivate = true) {
   await visit(page, harness.origin, '/login');
+  assert.equal(
+    await page.locator('html').getAttribute('lang'),
+    browserLocale(),
+    'Login document locale'
+  );
   await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
   await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
   const completed = page.waitForResponse(
@@ -121,6 +127,7 @@ async function journey(browser, harness, locale, { first, second }) {
     page.on('request', (req) => {
       if (new URL(req.url()).pathname === sessionRoute) methods.push(req.method());
     });
+    console.log(JSON.stringify({ sqlSessionStage: 'first-login', locale }));
     const sid = await login(page, harness, first);
     assert(
       methods.includes('GET') && !methods.includes('HEAD'),
@@ -184,6 +191,7 @@ async function journey(browser, harness, locale, { first, second }) {
       'Cold bootstrap order'
     );
     assert.equal(activity(sid), 't', 'Cold bootstrap renewed activity');
+    console.log(JSON.stringify({ sqlSessionStage: 'replacement-login', locale }));
     const sidB = await login(page, harness, second);
     const cookieB = (await context.cookies(harness.origin)).find(
       (c) => c.name === '__Host-session'
@@ -227,6 +235,7 @@ async function journey(browser, harness, locale, { first, second }) {
         new URL(r.url()).pathname === sessionRoute &&
         r.status() === 409
     );
+    console.log(JSON.stringify({ sqlSessionStage: 'warm-handoff', locale }));
     await Promise.all([warmDenied, login(warm, harness, first, false)]);
     await withheld(warm, observed);
     assert.equal(warmHeads, 0, 'Warm mismatch issued discovery');

@@ -85,6 +85,7 @@ it('starts a fresh SQL client on a deliberate password retry', async () => {
   await act(async () => fireEvent.submit(form));
   expect(PortalClient).toHaveBeenCalledTimes(1);
 
+  enter(copy.en.username, 'username');
   enter(copy.en.password, 'fixture retry');
   answer(undefined, 204);
   fireEvent.submit(form);
