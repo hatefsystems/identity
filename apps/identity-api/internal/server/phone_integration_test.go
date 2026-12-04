@@ -23,6 +23,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
@@ -163,11 +164,19 @@ func contactIntegrationManager(t *testing.T, f *realPasswordFixture, cipher cont
 		if err != nil {
 			t.Fatal(err)
 		}
-		codes, err = contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("c", 32)), ContactChangeEmail: loginEmailCapture{f.delivery}, ContactRemovalEmail: loginEmailCapture{f.delivery}, ContactOwnershipEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, sms, nil)
+		admission, err := contactadmission.New(session.PrimaryDB{Pool: f.pool}, []byte(strings.Repeat("z", 32)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		proofs, err = actionproof.NewContacts(actionproof.Config{BindingKey: []byte(strings.Repeat("b", 32)), ContactIssuanceEnabled: true}, actionproof.Deps{DB: f.pool, Queries: db.New(f.pool), Sessions: f.manager, Cipher: cipher, Codes: codes, Limiter: f.limiter})
+		codeStore, err := contactcode.NewSQLStore(admission)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes, err = contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("c", 32)), ContactChangeEmail: loginEmailCapture{f.delivery}, ContactRemovalEmail: loginEmailCapture{f.delivery}, ContactOwnershipEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, codeStore, sms, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proofs, err = actionproof.NewContacts(actionproof.Config{BindingKey: []byte(strings.Repeat("b", 32)), ContactIssuanceEnabled: true}, actionproof.Deps{DB: f.pool, Queries: db.New(f.pool), Sessions: f.manager, Cipher: cipher, Codes: codes, Limiter: admission})
 		if err != nil {
 			t.Fatal(err)
 		}

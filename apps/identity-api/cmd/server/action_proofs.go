@@ -7,51 +7,50 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp/smsir"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smtptransport"
 )
 
-func buildAccountDeletionProofs(environment string, pool *pgxpool.Pool, client *redis.Client, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
+func buildAccountDeletionProofs(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
 	cfg, err := config.LoadAccountDeletionProofs(environment)
 	if err != nil || !cfg.Enabled {
 		return nil, err
 	}
-	return buildActionProofs(pool, client, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposeAccountDeletion)
+	return buildActionProofs(pool, admission, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposeAccountDeletion)
 }
 
-func buildPasswordChangeProofs(environment string, pool *pgxpool.Pool, client *redis.Client, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
+func buildPasswordChangeProofs(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
 	cfg, err := config.LoadPasswordChangeProofs(environment)
 	if err != nil || !cfg.Enabled {
 		return nil, err
 	}
-	return buildActionProofs(pool, client, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposePasswordChange)
+	return buildActionProofs(pool, admission, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposePasswordChange)
 }
 
-func buildFirstPasskeyProofs(environment string, pool *pgxpool.Pool, client *redis.Client, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
+func buildFirstPasskeyProofs(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
 	cfg, err := config.LoadFirstPasskeyProofs(environment)
 	if err != nil || !cfg.Enabled {
 		return nil, err
 	}
-	return buildActionProofs(pool, client, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposeFirstPasskey)
+	return buildActionProofs(pool, admission, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposeFirstPasskey)
 }
 
-func buildMFAEnrollmentProofs(environment string, pool *pgxpool.Pool, client *redis.Client, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
+func buildMFAEnrollmentProofs(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service) (*actionproof.Service, error) {
 	cfg, err := config.LoadMFAEnrollmentProofs(environment)
 	if err != nil || len(cfg.BindingKey) == 0 {
 		return nil, err
 	}
-	return buildActionProofs(pool, client, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposeMFAEnrollment)
+	return buildActionProofs(pool, admission, sessions, sms, cfg.EmailEnabled, cfg.SMSEnabled, cfg.CodeKey, cfg.BindingKey, cfg.SMTP, contactcode.PurposeMFAEnrollment)
 }
 
 func buildMFAEnrollmentSMSSender(environment string) (smsotp.Sender, error) {
@@ -92,10 +91,10 @@ func buildPasswordChangeSMSSender(environment string) (smsotp.Sender, error) {
 	return smsir.New(smsir.Config{APIKey: sms.GatewayAPIKey, TemplateID: cfg.ChangeTemplateID, CodeParameter: sms.CodeParameter})
 }
 
-func buildActionProofs(pool *pgxpool.Pool, client *redis.Client, sessions *session.Manager, sms *smsotp.Service, emailEnabled, smsEnabled bool, codeKey, bindingKey []byte, smtp smtptransport.Config, purpose string) (*actionproof.Service, error) {
+func buildActionProofs(pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service, emailEnabled, smsEnabled bool, codeKey, bindingKey []byte, smtp smtptransport.Config, purpose string) (*actionproof.Service, error) {
 	readerOnly := purpose == contactcode.PurposeMFAEnrollment && !emailEnabled && !smsEnabled
-	if pool == nil || sessions == nil || !readerOnly && client == nil {
-		return nil, errors.New("main: action proofs require database, Redis and live sessions")
+	if pool == nil || sessions == nil || !readerOnly && admission == nil {
+		return nil, errors.New("main: action proofs require database, live sessions and durable contact admission for issuance")
 	}
 	smsReady := purpose == contactcode.PurposeAccountDeletion && sms.DeletionDeliveryEnabled() || purpose == contactcode.PurposePasswordChange && sms.PasswordChangeDeliveryEnabled() || purpose == contactcode.PurposeFirstPasskey && sms.FirstPasskeyDeliveryEnabled() || purpose == contactcode.PurposeMFAEnrollment && sms.MFAEnrollmentDeliveryEnabled()
 	if smsEnabled && !smsReady {
@@ -116,7 +115,7 @@ func buildActionProofs(pool *pgxpool.Pool, client *redis.Client, sessions *sessi
 	if readerOnly {
 		return actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bindingKey}, actionproof.Deps{DB: pool, Queries: db.New(pool), Cipher: cipher, Sessions: sessions})
 	}
-	store, err := contactcode.NewRedisStore(client)
+	store, err := contactcode.NewSQLStore(admission)
 	if err != nil {
 		return nil, err
 	}
@@ -164,12 +163,8 @@ func buildActionProofs(pool *pgxpool.Pool, client *redis.Client, sessions *sessi
 	if err != nil {
 		return nil, err
 	}
-	limiter, err := ratelimit.NewRedisLimiter(client)
-	if err != nil {
-		return nil, err
-	}
 	deps := actionproof.Deps{
-		DB: pool, Queries: db.New(pool), Codes: codes, Cipher: cipher, Limiter: limiter, Sessions: sessions,
+		DB: pool, Queries: db.New(pool), Codes: codes, Cipher: cipher, Limiter: admission, Sessions: sessions,
 	}
 	if purpose == contactcode.PurposeMFAEnrollment {
 		return actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bindingKey}, deps)

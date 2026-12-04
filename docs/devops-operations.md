@@ -55,8 +55,9 @@ These are current schema capabilities, not migrations implementing SEC01-SEC16.
 | 12      | `00012_private_profile_revision.sql`                    |
 | 13      | `00013_reject_whitespace_only_email.sql`                |
 | 14      | `00014_session_authority.sql`                          |
+| 15      | `00015_contact_admission.sql`                          |
 
-Current `migrate up` applies known packaged versions through 14 in
+Current `migrate up` applies known packaged versions through 15 in
 `public.identity_schema_version`. ALL legacy `public.goose_db_version` targets
 are refused regardless of their version or apparent equivalence; untracked nonempty
 application schemas and contradictory histories also fail closed. There is no
@@ -84,7 +85,7 @@ the revision-aware API when reopening private-profile traffic.
    Wire formats and existing consumer-first v1/v2 compatibility rules are unchanged.
 3. Set the scoped migration `DATABASE_URL` and run `identity-api:migrate-status` then
    `identity-api:migrate-up` through workspace-local Nx. Status/version are read-only;
-   fresh `up` records versions 1 through 14. Repeated `up` verifies a no-op. Do not stamp, rename
+   fresh `up` records versions 1 through 15. Repeated `up` verifies a no-op. Do not stamp, rename
    or clear metadata after refusal. Verify packaged embedded inventory and final
    schema before starting compatible binaries.
 4. Provision separate non-owner roles, exact grants/RLS, approved governance, both
@@ -119,6 +120,26 @@ intent share one deciding SQL transaction (SEC10). Keep hashing/native/provider 
 outside long-held locks; unknown commits/providers are unconfirmed, with no restored
 proof, recreated account or new session. Read-only reconciliation reports facts only.
 No SQL+Redis atomicity or exactly-once external delivery is claimed.
+
+### Contact Admission Cutover (T19A)
+
+Provision the shared `CONTACT_ADMISSION_HMAC_KEY` independently of the existing
+OTP and binding keys, with identical bytes on every replica. Apply migration 15
+and [the scoped role grants](../apps/identity-api/db/roles/contact_admission.sql).
+Schedule the non-listening cleanup entrypoint (`CONTACT_ADMISSION_CLEANUP_MODE=once`)
+using `CONTACT_ADMISSION_CLEANUP_DATABASE_URL` on the same fenced primary; the
+cleanup role does not need any API, provider or HMAC secret. The `check` mode
+checks readiness without deleting. Monitor pass limits and oldest expired row;
+never clear a live window to recover space. This is not a T16A activation.
+
+Fence old issuers and alternate ingress before opening SQL-backed contact-code
+intake. From the last possible old writer, drain the longest applicable SMS,
+registration, contact and lockout window (up to 24 hours, plus operational skew).
+Do not import Redis proofs or balances. Key rotation without overlapping
+enforcement likewise requires closed admission through the maximum live window;
+replacing the key with open intake can partition budgets. Rollback keeps intake
+closed unless the rollback binary honors every active SQL proof and budget.
+Primary fencing and restoration remain separate T42D release gates.
 
 | Activation gate                        | Required operational evidence                                                                                                                                                                                                                                             |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

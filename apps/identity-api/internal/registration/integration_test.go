@@ -550,7 +550,7 @@ func registrationReadyBirth(ctx context.Context, t *testing.T, pool *pgxpool.Poo
 	}
 	credentialID := uuid.New()
 	passkey := &signupPasskey{credential: db.CreateWebauthnCredentialParams{ID: bytes.Clone(credentialID[:]), PublicKey: []byte{2}, AttestationType: "none", Aaguid: uuid.New(), UserVerified: true, UserPresent: true}}
-	service, err := NewService(Deps{Store: store, Database: pool, Usernames: namespace, Email: mail, Phone: &signupPhone{}, WebAuthn: passkey, Encryptor: store.cipher, Indexer: signupIndexer{}, Limiter: &signupLimiter{}, GlobalDailyLimit: 10, EmailHourlyLimit: 5})
+	service, err := NewService(Deps{Store: store, Database: pool, Usernames: namespace, Email: mail, Phone: &signupPhone{}, WebAuthn: passkey, Encryptor: store.cipher, Indexer: signupIndexer{}, Admission: &signupAdmission{}, Limiter: &signupLimiter{}, GlobalDailyLimit: 10, EmailHourlyLimit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

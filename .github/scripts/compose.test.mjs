@@ -98,6 +98,7 @@ const registrationEnv = {
   SMS_IR_TEMPLATE_ID: '123',
   SMS_IR_CODE_PARAMETER: 'Code',
   SMS_OTP_HASH_PEPPER: Buffer.alloc(32, 7).toString('base64'),
+  CONTACT_ADMISSION_HMAC_KEY: Buffer.alloc(32, 8).toString('base64'),
   SMS_OTP_GLOBAL_PER_DAY: '10',
   REGISTRATION_PENDING_CAPACITY: '10',
   REGISTRATION_GLOBAL_DAILY_LIMIT: '10',
@@ -107,7 +108,9 @@ const registrationEnv = {
   REGISTRATION_SMTP_USERNAME: 'test-relay-user',
   REGISTRATION_SMTP_PASSWORD: 'test-relay-password',
   REGISTRATION_SMTP_FROM: 'identity@example.invalid',
+  REGISTRATION_API_PASSWORD: 'test-registration-api-password-'.repeat(3),
   REGISTRATION_CLEANUP_PASSWORD: 'test-cleanup-password-'.repeat(3),
+  CONTACT_ADMISSION_CLEANUP_PASSWORD: 'test-admission-cleanup-password-'.repeat(3),
 };
 
 test('real signup overlay gates API on a dedicated worker without passing provider secrets to it', () => {
@@ -125,6 +128,7 @@ test('real signup overlay gates API on a dedicated worker without passing provid
   assert.equal(env.SMS_IR_KEY_MODE, 'live');
   assert.equal(env.REGISTRATION_PENDING_CAPACITY, env.SMS_OTP_MAX_PENDING_SIGNUP);
   assert.equal(env.REGISTRATION_SMTP_PUBLIC_ORIGIN, env.PORTAL_ORIGIN);
+  assert.match(env.DATABASE_URL, /\/\/identity_registration_api:/);
   assert.equal(services.api.depends_on['registration-cleanup'].condition, 'service_healthy');
   assert.equal(
     services['registration-cleanup'].depends_on['registration-setup'].condition,
@@ -144,16 +148,36 @@ test('real signup overlay gates API on a dedicated worker without passing provid
   ]);
   assert.equal(services['registration-setup'].environment.SMS_GATEWAY_API_KEY, undefined);
   assert.equal(services['registration-cleanup'].ports, undefined);
+  const admissionCleanup = services['contact-admission-cleanup'];
+  assert.ok(env.CONTACT_ADMISSION_HMAC_KEY === registrationEnv.CONTACT_ADMISSION_HMAC_KEY);
+  assert.equal(env.CONTACT_ADMISSION_CLEANUP_DATABASE_URL, undefined);
+  assert.equal(services.api.depends_on['contact-admission-cleanup'].condition, 'service_healthy');
+  assert.equal(
+    admissionCleanup.depends_on['registration-setup'].condition,
+    'service_completed_successfully'
+  );
+  assert.deepEqual(Object.keys(admissionCleanup.environment).sort(), [
+    'APP_ENV',
+    'CONTACT_ADMISSION_CLEANUP_DATABASE_URL',
+  ]);
+  assert.match(
+    admissionCleanup.environment.CONTACT_ADMISSION_CLEANUP_DATABASE_URL,
+    /\/\/identity_contact_admission_cleanup:/
+  );
+  assert.equal(admissionCleanup.ports, undefined);
   assert.equal(services['registration-setup'].ports, undefined);
   assert.equal(config('compose.yaml').services.api.environment.REGISTRATION_ENABLED, 'false');
 });
 
-test('registration overlay refuses every missing username authority input instead of supplying defaults', async (t) => {
+test('registration overlay refuses missing identity authority inputs instead of supplying defaults', async (t) => {
   for (const key of [
     'USERNAME_REGEX',
     'USERNAME_POLICY_JSON',
     'USERNAME_LOOKUP_KEY',
     'USERNAME_LOOKUP_KEY_ID',
+    'CONTACT_ADMISSION_HMAC_KEY',
+    'CONTACT_ADMISSION_CLEANUP_PASSWORD',
+    'REGISTRATION_API_PASSWORD',
   ]) {
     await t.test(key, () => {
       const result = renderConfig(['compose.yaml', 'compose.registration.yaml'], {

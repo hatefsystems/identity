@@ -198,10 +198,10 @@ func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
         AND (c.relowner<>(SELECT nspowner FROM ns) OR c.relrowsecurity))
       AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc p LEFT JOIN owners o ON o.oid=p.proowner
         WHERE p.pronamespace=(SELECT oid FROM ns) AND (
-          o.rolname IS DISTINCT FROM CASE WHEN p.proname IN ('purge_expired','purge_subject','before_account_erasure')
+           o.rolname IS DISTINCT FROM CASE WHEN p.proname IN ('purge_expired','purge_subject','before_account_erasure','purge_contact_admission')
                                        THEN 'identity_session_expirer' ELSE 'identity_session_owner' END
           OR NOT coalesce(p.proconfig,'{}') @> ARRAY['search_path=pg_catalog, pg_temp']
-          OR p.prosecdef IS DISTINCT FROM (p.proname IN ('purge_expired','capture_discoverable_epoch','before_account_erasure'))
+           OR p.prosecdef IS DISTINCT FROM (p.proname IN ('purge_expired','capture_discoverable_epoch','before_account_erasure','purge_contact_admission'))
           OR EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
                      WHERE a.grantee=0 AND a.privilege_type='EXECUTE')))`).Scan(&safe)
 	if err != nil || !safe {

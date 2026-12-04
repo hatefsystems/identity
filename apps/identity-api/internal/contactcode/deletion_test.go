@@ -343,45 +343,6 @@ func TestDeletionAndLoginShareEveryContactBudgetAndCapacity(t *testing.T) {
 	}
 }
 
-func TestDeletionSMSSharesSignupSpendAndStrictLockout(t *testing.T) {
-	f := newDeletionFixture(t, Config{}, &smsotp.Config{CodeTTL: time.Minute, MaxAttempts: 1, LockoutTTL: 30 * time.Minute, SignupEnabled: true, GlobalPerDay: 2, MaxPendingSignup: 2})
-	phone := "+989123456789"
-	handle, expires := f.requestDeletion(t, ChannelSMS, phone)
-	rec, err := f.store.Get(f.ctx, handle)
-	if err != nil || rec.MaxAttempts != 1 || rec.LockoutTTL != 30*time.Minute || time.Until(expires) > time.Minute || f.sms.calls() != 0 || f.text.calls() != 1 {
-		t.Fatal("deletion loosened SMS policy or used sign-in sender")
-	}
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute), admitTestSignup); err != smsotp.ErrRateLimited {
-		t.Fatal("signup bypassed deletion phone spend")
-	}
-	if _, err := f.svc.VerifyDeletion(f.ctx, f.binding, handle, "invalid"); err != ErrLockedOut || f.mr.TTL("otp:sms:lockout:"+phone) != 30*time.Minute {
-		t.Fatal("deletion did not establish shared stricter SMS lockout")
-	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelSMS, phone, "198.51.100.8"); err != ErrLockedOut {
-		t.Fatal("login bypassed deletion SMS lockout")
-	}
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute), admitTestSignup); err != smsotp.ErrLockedOut {
-		t.Fatal("signup bypassed deletion SMS lockout")
-	}
-
-	f = newDeletionFixture(t, Config{}, &smsotp.Config{SignupEnabled: true, GlobalPerDay: 2, MaxPendingSignup: 2})
-	id, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "203.0.113.8", time.Now().Add(time.Minute), admitTestSignup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.svc.RequestDeletion(f.ctx, f.binding, ChannelSMS, phone, f.evidence, "198.51.100.8"); err != ErrRateLimited {
-		t.Fatal("deletion bypassed signup phone spend")
-	}
-	if _, err := f.svc.VerifyDeletion(f.ctx, f.binding, id, f.sms.last().code); err != ErrNoActiveCode {
-		t.Fatal("real signup challenge exchanged for deletion")
-	}
-	f.requestDeletion(t, ChannelSMS, "+989123456780")
-	if _, _, err := f.svc.RequestDeletion(f.ctx, f.binding, ChannelSMS, "+989123456781", f.evidence, "192.0.2.8"); err != ErrRateLimited {
-		t.Fatal("deletion bypassed shared signup global SMS spend")
-	}
-	f.requestDeletion(t, ChannelEmail, "owner@example.test")
-}
-
 func TestDeletionUncertainDeliveryAndRedisOutcomesNeverRetry(t *testing.T) {
 	for _, channel := range []string{ChannelEmail, ChannelSMS} {
 		for _, rejection := range []bool{false, true} {

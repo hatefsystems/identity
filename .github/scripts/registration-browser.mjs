@@ -830,7 +830,7 @@ export function assertRegistrationAPINetwork(state, image, networkID, address) {
 export function registrationStartupSummary(output) {
   const settings = ['APP_ENV', 'OIDC_CLIENTS_JSON', 'OIDC_ISSUER', 'SESSION_COOKIE_NAME', 'WEBAUTHN_MOCK_CHALLENGE_KEY',
     'ENVELOPE_MASTER_KEK', 'ENVELOPE_BLIND_INDEX_PEPPER', 'STEPUP_REPLAY_HMAC_KEY',
-    'RECOVERY_CODES_HASH_PEPPER', 'SMS_IR_KEY_MODE', 'SMS_GATEWAY_API_KEY',
+    'RECOVERY_CODES_HASH_PEPPER', 'SMS_IR_KEY_MODE', 'SMS_GATEWAY_API_KEY', 'CONTACT_ADMISSION_HMAC_KEY',
     'REGISTRATION_CLEANUP_DATABASE_URL', 'REGISTRATION_SMTP_HOST'];
   const text = String(output).slice(-65536);
   return { settings: settings.filter((name) => text.includes(name)),
@@ -1802,9 +1802,11 @@ export async function startRegistrationHarness(inputs, lifecycle, identity) {
         { input: query }
       ).trim();
     const apiPassword = randomBytes(24).toString('hex'),
-      cleanupPassword = randomBytes(24).toString('hex');
+      cleanupPassword = randomBytes(24).toString('hex'),
+      admissionCleanupPassword = randomBytes(24).toString('hex');
     remember(apiPassword);
     remember(cleanupPassword);
+    remember(admissionCleanupPassword);
     failureCheck = 'roles';
     sql(`CREATE ROLE registration_api LOGIN NOINHERIT PASSWORD '${apiPassword}'; CREATE ROLE registration_cleanup LOGIN NOINHERIT PASSWORD '${cleanupPassword}';
 GRANT USAGE ON SCHEMA public TO registration_api,registration_cleanup;
@@ -1817,7 +1819,11 @@ GRANT USAGE,SELECT ON SEQUENCE public.account_auth_epoch_seq TO registration_api
 GRANT SELECT,INSERT ON public.event_outbox TO registration_api;
 GRANT SELECT,INSERT ON public.registration_attempts TO registration_api;
 GRANT UPDATE(details_encrypted,email_token_hash,email_token_issued_at,email_token_expires_at,email_verified_at,sms_verification_ref,phone_verified_at,challenge_revision,row_revision,passkey_created_at,passkey_expires_at,state,terminal_at,receipt_expires_at,completion_fingerprint,result_user_id) ON public.registration_attempts TO registration_api;
-GRANT SELECT,DELETE ON public.registration_attempts TO registration_cleanup; GRANT SELECT ON public.legal_holds TO registration_cleanup;`);
+ GRANT SELECT,DELETE ON public.registration_attempts TO registration_cleanup; GRANT SELECT ON public.legal_holds TO registration_cleanup;
+ CREATE ROLE contact_admission_cleanup LOGIN NOINHERIT PASSWORD '${admissionCleanupPassword}';`);
+    const admissionGrants = await readFile(resolve(workspace, 'apps/identity-api/db/roles/contact_admission.sql'), 'utf8');
+    sql(admissionGrants.replaceAll(':"api_role"', 'registration_api')
+      .replaceAll(':"cleanup_role"', 'contact_admission_cleanup'));
     const usernameFixture = registrationUsernameFixture();
     sql(usernameFixture.seedSQL);
     const connection = (user, pass) => {
@@ -1836,6 +1842,11 @@ GRANT SELECT,DELETE ON public.registration_attempts TO registration_cleanup; GRA
     packaged('cleanup-check', 'registration-cleanup', ['check'], cleanupEnv);
     failureCheck = 'cleanup-once';
     packaged('cleanup-once', 'registration-cleanup', ['once'], cleanupEnv);
+    const admissionCleanupDSN = connection('contact_admission_cleanup', admissionCleanupPassword);
+    remember(admissionCleanupDSN);
+    packaged('admission-cleanup-once', 'identity-api', [], {
+      CONTACT_ADMISSION_CLEANUP_MODE: 'once', CONTACT_ADMISSION_CLEANUP_DATABASE_URL: admissionCleanupDSN,
+    });
     const key = () =>
       generateKeyPairSync('ec', { namedCurve: 'P-256' })
         .privateKey.export({ type: 'pkcs8', format: 'pem' })
@@ -1888,6 +1899,7 @@ GRANT SELECT,DELETE ON public.registration_attempts TO registration_cleanup; GRA
       SMS_IR_TEMPLATE_ID: '1793984',
       SMS_IR_CODE_PARAMETER: 'OTP',
       SMS_OTP_HASH_PEPPER: randomBytes(32).toString('base64'),
+      CONTACT_ADMISSION_HMAC_KEY: randomBytes(32).toString('base64'),
       SMS_OTP_GLOBAL_PER_DAY: '100',
       SMS_OTP_MAX_PENDING_SIGNUP: '100',
       SMS_OTP_PER_SUBNET_PER_HOUR: '100',

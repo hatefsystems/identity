@@ -26,6 +26,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
@@ -113,17 +114,17 @@ func (s smsDelivery) SendCode(ctx context.Context, phone, code string) error {
 }
 
 type managerFixture struct {
-	ctx      context.Context
-	pool     *pgxpool.Pool
-	redis    *redis.Client
-	prefix   string
-	service  *Service
-	store    *contactcode.RedisStore
-	sessions *session.RedisStore
-	manager  *session.Manager
-	delivery *delivery
-	user     db.User
-	sess     session.Session
+	ctx       context.Context
+	pool      *pgxpool.Pool
+	redis     *redis.Client
+	service   *Service
+	store     *contactcode.SQLStore
+	admission *contactadmission.Store
+	sessions  *session.RedisStore
+	manager   *session.Manager
+	delivery  *delivery
+	user      db.User
+	sess      session.Session
 }
 
 func realManager(t *testing.T, emailPresent bool) managerFixture {
@@ -268,7 +269,11 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := contactcode.NewRedisStore(client)
+	admission, err := contactadmission.New(session.PrimaryDB{Pool: pool}, bytes.Repeat([]byte{14}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := contactcode.NewSQLStore(admission)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +285,7 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := managerFixture{ctx: ctx, pool: pool, redis: client, prefix: prefix, service: svc, store: store, sessions: stores, manager: sessions, delivery: d, user: u}
+	f := managerFixture{ctx: ctx, pool: pool, redis: client, service: svc, store: store, admission: admission, sessions: stores, manager: sessions, delivery: d, user: u}
 	f.sess = f.freshSession(t)
 	return f
 }
@@ -359,10 +364,13 @@ func TestContactManagerRealOwnershipSnapshotAndOneWinnerIntegration(t *testing.T
 					t.Fatal("foreign ownership binding admitted")
 				}
 			}
-			if n, err := f.redis.HGet(f.ctx, f.prefix+"contact:login:challenge:"+started.VerificationID, "attempts").Result(); err != nil || n != "0" {
+			digest := sha256.Sum256([]byte("contact\x00" + started.VerificationID))
+			var attempts int
+			var payload []byte
+			if err := f.pool.QueryRow(f.ctx, `SELECT attempts,binding FROM session_auth.contact_code WHERE domain='contact' AND digest=$1`, digest[:]).Scan(&attempts, &payload); err != nil || attempts != 0 {
 				t.Fatal("foreign request burned legitimate attempts")
 			}
-			if payload, err := f.redis.HGet(f.ctx, f.prefix+"contact:login:challenge:"+started.VerificationID, "payload").Result(); err != nil || strings.Contains(payload, destination) || strings.Contains(payload, f.delivery.code(destination)) {
+			if bytes.Contains(payload, []byte(destination)) || bytes.Contains(payload, []byte(f.delivery.code(destination))) {
 				t.Fatal("ownership record leaked pending destination/code")
 			}
 			begin, results := make(chan struct{}), make(chan error, 2)
@@ -514,7 +522,12 @@ func TestContactManagerRealRollbackAfterEveryWriteAndSpentOwnershipIntegration(t
 				t.Fatal("rollback lost pending SQL authority")
 			}
 			if _, err := f.store.Get(f.ctx, started.VerificationID); !errors.Is(err, contactcode.ErrNoActiveCode) {
-				t.Fatal("rollback refunded consumed Redis ownership")
+				t.Fatal("rollback refunded claimed ownership")
+			}
+			digest := sha256.Sum256([]byte("contact\x00" + started.VerificationID))
+			var state string
+			if err := f.pool.QueryRow(f.ctx, `SELECT state FROM session_auth.contact_code WHERE domain='contact' AND digest=$1`, digest[:]).Scan(&state); err != nil || state != "claimed" {
+				t.Fatal("failed contact transaction committed the final spend", err)
 			}
 		})
 	}
@@ -589,13 +602,13 @@ func TestContactManagerActualCommittedLostAcknowledgementIntegration(t *testing.
 }
 
 type admissionStore struct {
-	contactcode.Store
+	*contactcode.SQLStore
 	afterReserve func(context.Context) error
 	afterConsume func()
 }
 
 func (s *admissionStore) Reserve(ctx context.Context, rec contactcode.Record, budgets []contactcode.Budget, key string, capacity int) error {
-	if err := s.Store.Reserve(ctx, rec, budgets, key, capacity); err != nil {
+	if err := s.SQLStore.Reserve(ctx, rec, budgets, key, capacity); err != nil {
 		return err
 	}
 	if s.afterReserve != nil {
@@ -603,12 +616,12 @@ func (s *admissionStore) Reserve(ctx context.Context, rec contactcode.Record, bu
 	}
 	return nil
 }
-func (s *admissionStore) Consume(ctx context.Context, rec contactcode.Record, hash, key string) error {
-	err := s.Store.Consume(ctx, rec, hash, key)
+func (s *admissionStore) Claim(ctx context.Context, rec contactcode.Record, hash, key string) (contactcode.VerifiedContact, error) {
+	claim, err := s.SQLStore.Claim(ctx, rec, hash, key)
 	if err == nil && s.afterConsume != nil {
 		s.afterConsume()
 	}
-	return err
+	return claim, err
 }
 func (f managerFixture) codesWithStore(t *testing.T, store contactcode.Store) *contactcode.Service {
 	t.Helper()
@@ -625,7 +638,7 @@ func TestContactManagerPostQuotaRevocationAndReplacementSubmitNothingIntegration
 			f := realManager(t, true)
 			original := uuid.NewString() + "@not-submitted.invalid"
 			replacement := uuid.NewString() + "@replacement.invalid"
-			store := &admissionStore{Store: f.store}
+			store := &admissionStore{SQLStore: f.store}
 			f.service.deps.Codes = f.codesWithStore(t, store)
 			store.afterReserve = func(ctx context.Context) error {
 				store.afterReserve = nil
@@ -705,7 +718,7 @@ func TestContactManagerNoProviderLockAndExpiredLockWaitIntegration(t *testing.T)
 		t.Fatal(err)
 	}
 	consumed := make(chan struct{})
-	store := &admissionStore{Store: f.store, afterConsume: func() { close(consumed) }}
+	store := &admissionStore{SQLStore: f.store, afterConsume: func() { close(consumed) }}
 	f.service.deps.Codes = f.codesWithStore(t, store)
 	before := f.load(t)
 	result := make(chan error, 1)
@@ -833,7 +846,7 @@ func TestContactManagerPendingConstraintsPrivilegesAndBoundedCleanupIntegration(
 	if _, err := f.pool.Exec(f.ctx, "INSERT INTO contact_change_attempts SELECT $1,user_id,session_id,dpop_jkt,auth_version,target,authorization_method,authorization_expires_at,channel,contact_mac,original_state_digest,destination_encrypted,created_at,expires_at FROM contact_change_attempts WHERE digest=$2", duplicate, row.Digest); err == nil {
 		t.Fatal("two current attempts per account/target admitted")
 	}
-	// SQL expiry must be reclaimed explicitly; native Redis TTL is not evidence.
+	// SQL expiry must be reclaimed explicitly.
 	if _, err := f.pool.Exec(f.ctx, "UPDATE contact_change_attempts SET created_at=clock_timestamp()-interval '2 minutes',expires_at=clock_timestamp()-interval '1 minute',authorization_expires_at=clock_timestamp()-interval '30 seconds' WHERE digest=$1", row.Digest); err != nil {
 		t.Fatal(err)
 	}
@@ -871,7 +884,7 @@ func TestContactManagerDecidingEnvelopeRejectsSQLReinsertionIntegration(t *testi
 			destination := uuid.NewString() + "@substitution.invalid"
 			before := f.load(t)
 			started := f.start(t, "email", destination)
-			store := &admissionStore{Store: f.store}
+			store := &admissionStore{SQLStore: f.store}
 			store.afterConsume = func() {
 				tx, err := f.pool.BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 				if err != nil {
@@ -915,7 +928,7 @@ func TestContactManagerDecidingEnvelopeRejectsSQLReinsertionIntegration(t *testi
 				t.Fatal("substituted authority changed contacts/security/lifecycle")
 			}
 			if _, err := f.store.Get(f.ctx, started.VerificationID); !errors.Is(err, contactcode.ErrNoActiveCode) {
-				t.Fatal("substitution rejection refunded Redis ownership")
+				t.Fatal("substitution rejection refunded claimed ownership")
 			}
 		})
 	}
@@ -1254,11 +1267,7 @@ func (f managerFixture) passwordProofs(t *testing.T) *actionproof.Service {
 		t.Fatal(err)
 	}
 	f.service.deps.Codes = codes
-	limiter, err := ratelimit.NewRedisLimiter(f.redis)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proofs, err := actionproof.NewContacts(actionproof.Config{BindingKey: bytes.Repeat([]byte{11}, 32), ContactIssuanceEnabled: true}, actionproof.Deps{DB: f.pool, Queries: db.New(f.pool), Cipher: f.service.deps.Cipher, Sessions: f.manager, Codes: codes, Limiter: limiter})
+	proofs, err := actionproof.NewContacts(actionproof.Config{BindingKey: bytes.Repeat([]byte{11}, 32), ContactIssuanceEnabled: true}, actionproof.Deps{DB: f.pool, Queries: db.New(f.pool), Cipher: f.service.deps.Cipher, Sessions: f.manager, Codes: codes, Limiter: f.admission})
 	if err != nil {
 		t.Fatal(err)
 	}

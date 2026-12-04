@@ -17,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
@@ -139,18 +140,12 @@ func TestEnabledActionProofSMSCompositionKeepsPurposeChannelsIndependent(t *test
 			// A zero-value pool cannot execute a query. Reject the rate limiter's
 			// optional SCRIPT LOAD before transport, and guard every physical dial.
 			pool := &pgxpool.Pool{}
+			admission, err := contactadmission.New(session.PrimaryDB{Pool: pool}, bytes.Repeat([]byte{0x50}, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
 			var dials atomic.Int32
 			preloads := &compositionRedisPreloads{}
-			expectedPreloads := int32(1)
-			if tc.passwordSMS && !tc.passwordEmail {
-				expectedPreloads++
-			}
-			if tc.deletionSMS && !tc.deletionEmail {
-				expectedPreloads++
-			}
-			if tc.firstSMS && !tc.firstEmail {
-				expectedPreloads++
-			}
 			client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1,
 				Dialer: func(context.Context, string, string) (net.Conn, error) {
 					dials.Add(1)
@@ -165,11 +160,11 @@ func TestEnabledActionProofSMSCompositionKeepsPurposeChannelsIndependent(t *test
 				if dials.Load() != 0 {
 					t.Error("startup composition attempted Redis I/O")
 				}
-				if preloads.unexpected.Load() != 0 || preloads.preloads.Load() != expectedPreloads {
-					t.Error("composition executed Redis work beyond expected optional script preloads")
+				if preloads.unexpected.Load() != 0 || preloads.preloads.Load() != 0 {
+					t.Error("contact-code composition attempted Redis admission work")
 				}
 			})
-			sms, err := buildSMSOTPService("production", pool, client, slog.New(slog.DiscardHandler))
+			sms, err := buildSMSOTPService("production", pool, admission, slog.New(slog.DiscardHandler))
 			if err != nil || sms == nil || !sms.DeliveryEnabled() {
 				t.Fatal("actual enabled SMS construction failed", err)
 			}
@@ -211,19 +206,19 @@ func TestEnabledActionProofSMSCompositionKeepsPurposeChannelsIndependent(t *test
 			// Email-enabled builders deliberately perform SMTP capability checks.
 			// This zero-I/O test composes only SMS-only or disabled proof builders.
 			if !tc.passwordEmail {
-				proofs, err := buildPasswordChangeProofs("production", pool, client, sessions, sms)
+				proofs, err := buildPasswordChangeProofs("production", pool, admission, sessions, sms)
 				if err != nil || (proofs != nil) != tc.passwordSMS {
 					t.Fatal("password-change proof builder depends on deletion/login enablement", err)
 				}
 			}
 			if !tc.deletionEmail {
-				proofs, err := buildAccountDeletionProofs("production", pool, client, sessions, sms)
+				proofs, err := buildAccountDeletionProofs("production", pool, admission, sessions, sms)
 				if err != nil || (proofs != nil) != tc.deletionSMS {
 					t.Fatal("deletion proof builder depends on password-change enablement", err)
 				}
 			}
 			if !tc.firstEmail {
-				proofs, err := buildFirstPasskeyProofs("production", pool, client, sessions, sms)
+				proofs, err := buildFirstPasskeyProofs("production", pool, admission, sessions, sms)
 				if err != nil || (proofs != nil) != tc.firstSMS {
 					t.Fatal("first-passkey builder depends on deletion/password/login", err)
 				}

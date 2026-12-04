@@ -14,12 +14,15 @@ process.chdir(root);
 const project = `ldp-registration-check-${randomUUID().replaceAll('-', '')}`;
 const temp = await mkdtemp(join(tmpdir(), 'ldp-registration-check-'));
 const password = randomBytes(32).toString('hex');
+const admissionPassword = randomBytes(32).toString('hex');
+const apiPassword = randomBytes(32).toString('hex');
 const fixture = {
   ...registrationUsernameFixture().environment,
   SMS_GATEWAY_API_KEY: 'isolated-test-no-provider',
   SMS_IR_TEMPLATE_ID: '1',
   SMS_IR_CODE_PARAMETER: 'Code',
   SMS_OTP_HASH_PEPPER: randomBytes(32).toString('base64'),
+  CONTACT_ADMISSION_HMAC_KEY: randomBytes(32).toString('base64'),
   SMS_OTP_GLOBAL_PER_DAY: '1',
   REGISTRATION_PENDING_CAPACITY: '1',
   REGISTRATION_GLOBAL_DAILY_LIMIT: '1',
@@ -29,7 +32,9 @@ const fixture = {
   REGISTRATION_SMTP_USERNAME: 'test-relay',
   REGISTRATION_SMTP_PASSWORD: 'unused-test-password',
   REGISTRATION_SMTP_FROM: 'identity@example.invalid',
+  REGISTRATION_API_PASSWORD: apiPassword,
   REGISTRATION_CLEANUP_PASSWORD: password,
+  CONTACT_ADMISSION_CLEANUP_PASSWORD: admissionPassword,
 };
 const envFile = join(temp, 'fixture.env');
 await writeFile(
@@ -85,6 +90,17 @@ const check = (overrides) =>
     ],
     overrides
   );
+const checkAdmission = () =>
+  compose([
+    'run',
+    '--rm',
+    '--no-deps',
+    '-e',
+    'CONTACT_ADMISSION_CLEANUP_MODE=check',
+    '--entrypoint',
+    '/usr/local/bin/server',
+    'contact-admission-cleanup',
+  ]);
 try {
   await compose([
     'up',
@@ -94,8 +110,10 @@ try {
     '--wait-timeout',
     '150',
     'registration-cleanup',
+    'contact-admission-cleanup',
   ]);
   await check();
+  await checkAdmission();
   assert.deepEqual(
     JSON.parse(await sql(`SELECT json_build_array(
       (SELECT count(*) FROM public.username_policy_artifacts),
@@ -126,6 +144,14 @@ try {
     await sql('REVOKE SELECT ON public.users FROM identity_registration_cleanup');
   }
   await check();
+  await compose(['stop', 'contact-admission-cleanup']);
+  await sql('GRANT SELECT ON session_auth.contact_code TO identity_contact_admission_cleanup');
+  try {
+    await assert.rejects(() => checkAdmission(), /failed/);
+  } finally {
+    await sql('REVOKE SELECT ON session_auth.contact_code FROM identity_contact_admission_cleanup');
+  }
+  await checkAdmission();
   await assert.rejects(
     () =>
       compose(['run', '--rm', '--no-deps', 'registration-setup'], {
@@ -138,9 +164,13 @@ try {
     '--no-color',
     'registration-setup',
     'registration-cleanup',
+    'contact-admission-cleanup',
     'postgres',
   ]);
-  assert.ok(!logs.includes(password), 'role setup must not disclose the plaintext password');
+  assert.ok(
+    ![password, admissionPassword, apiPassword].some((value) => logs.includes(value)),
+    'role setup must not disclose plaintext passwords'
+  );
   assert.equal(
     (await compose(['ps', '--status', 'running', '-q', 'api'])).trim(),
     '',

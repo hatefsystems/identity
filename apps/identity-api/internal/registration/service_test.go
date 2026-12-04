@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
@@ -32,22 +34,64 @@ func (l *signupLimiter) Allow(_ context.Context, key string, _ int, _ time.Durat
 	return l.denyAt != len(l.keys), l.err
 }
 
-type signupPhone struct {
-	sends, consumes int
-	id              string
-	err             error
+type signupAdmission struct {
+	keys   []string
+	denyAt int
+	err    error
 }
 
-func (p *signupPhone) SendSignupCode(ctx context.Context, _ uuid.UUID, _, _, _ string, _ time.Time, admit func(context.Context, string) error) (string, error) {
+func (l *signupAdmission) Charge(_ context.Context, budgets []contactadmission.Budget) error {
+	for _, budget := range budgets {
+		l.keys = append(l.keys, budget.Key)
+		if l.denyAt == len(l.keys) {
+			return contactadmission.ErrLimited
+		}
+	}
+	return l.err
+}
+
+type signupPhone struct {
+	sends, consumes, spends int
+	id                      string
+	claim                   contactadmission.Claim
+	err, spendErr           error
+	onClaim, onSend         func()
+	onActivate              func(pgx.Tx, string) error
+}
+
+func (p *signupPhone) SendSignupCode(ctx context.Context, _ uuid.UUID, _, _, _ string, _ time.Time, admit, activate func(context.Context, string) error) (string, error) {
 	p.sends++
 	if err := admit(ctx, p.id); err != nil {
 		return "", err
 	}
-	return p.id, p.err
+	if p.onSend != nil {
+		p.onSend()
+	}
+	if p.err != nil {
+		return "", p.err
+	}
+	if err := activate(ctx, p.id); err != nil {
+		return "", smsotp.ErrOutcomeUnknown
+	}
+	return p.id, nil
 }
-func (p *signupPhone) ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) (time.Time, error) {
+func (p *signupPhone) ActivateSignupCodeTx(_ context.Context, tx pgx.Tx, id string) error {
+	return p.onActivate(tx, id)
+}
+func (p *signupPhone) ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) (contactadmission.Claim, error) {
 	p.consumes++
-	return time.Now().Add(time.Minute), p.err
+	if p.onClaim != nil {
+		p.onClaim()
+	}
+	return p.claim, p.err
+}
+func (p *signupPhone) SpendSignupCodeTx(_ context.Context, tx pgx.Tx, claim contactadmission.Claim) error {
+	p.spends++
+	if !claim.VerifiedAt.Equal(p.claim.VerifiedAt) || !claim.Deadline.Equal(p.claim.Deadline) {
+		return smsotp.ErrNoActiveCode
+	}
+	tx.(*testTx).ops = append(tx.(*testTx).ops, "SpendSignupCode")
+	return p.spendErr
 }
 
 type signupPasskey struct {
@@ -116,8 +160,8 @@ func signupFixture(t *testing.T) (*Service, Authority, *testDatabase, *testTx, *
 	mail := &recordingMail{}
 	email, _ := NewEmail(EmailConfig{From: "identity@example.com", PublicOrigin: "https://identity.example.com"}, mail)
 	passkey := &signupPasskey{credential: db.CreateWebauthnCredentialParams{ID: []byte{1}, PublicKey: []byte{2}, UserVerified: true, UserPresent: true}}
-	phone := &signupPhone{id: id}
-	service, err := NewService(Deps{Store: store, Database: database, Usernames: store.usernames, Email: email, Phone: phone, WebAuthn: passkey, Encryptor: store.cipher, Indexer: signupIndexer{}, Limiter: &signupLimiter{}, GlobalDailyLimit: 10, EmailHourlyLimit: 5})
+	phone := &signupPhone{id: id, claim: contactadmission.Claim{VerifiedAt: now.Add(-time.Second), Deadline: now.Add(time.Minute)}}
+	service, err := NewService(Deps{Store: store, Database: database, Usernames: store.usernames, Email: email, Phone: phone, WebAuthn: passkey, Encryptor: store.cipher, Indexer: signupIndexer{}, Admission: &signupAdmission{}, Limiter: &signupLimiter{}, GlobalDailyLimit: 10, EmailHourlyLimit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,8 +310,8 @@ func TestSignupUnprovenContactsAndAdmissionNeverAllocateUser(t *testing.T) {
 	}
 	for budget := 1; budget <= 4; budget++ {
 		s, a, d, _, _, _, _ := signupFixture(t)
-		l := &signupLimiter{denyAt: budget}
-		s.deps.Limiter = l
+		l := &signupAdmission{denyAt: budget}
+		s.deps.Admission = l
 		if _, err := s.Start(t.Context(), "Person@EXAMPLE.COM", "+989123456789", fixtureUsername, a.JKT, "203.0.113.9"); !errors.Is(err, ErrRateLimited) || d.begins != 0 {
 			t.Fatal("admission allocated before budgets")
 		}
@@ -278,8 +322,8 @@ func TestSignupUnprovenContactsAndAdmissionNeverAllocateUser(t *testing.T) {
 		}
 	}
 }
-func TestSignupPhoneConsumedSQLFailureRequiresNewProof(t *testing.T) {
-	s, a, d, tx, _, phone, _ := signupFixture(t)
+func undoFixturePhoneProof(t *testing.T, s *Service, d *testDatabase, tx *testTx) {
+	t.Helper()
 	d.read.PhoneVerifiedAt.Valid = false
 	d.read.PasskeyCreatedAt.Valid = false
 	d.read.PasskeyExpiresAt.Valid = false
@@ -290,9 +334,111 @@ func TestSignupPhoneConsumedSQLFailureRequiresNewProof(t *testing.T) {
 	details.CeremonyRevision = 0
 	d.read.DetailsEncrypted, _ = s.deps.Store.seal(t.Context(), details)
 	tx.record = d.read
-	tx.failures["SaveRegistrationAttempt"] = errors.New("SQL failed after Redis consumption")
-	if err := s.VerifyPhone(t.Context(), a, phone.id, "000123"); !errors.Is(err, ErrRestartRequired) || phone.consumes != 1 || phone.sends != 0 || tx.commits != 0 {
-		t.Fatal("consumed proof resurrected or reported success")
+}
+
+func TestSignupPhoneClaimAndSpendInDecidingTransaction(t *testing.T) {
+	for _, step := range []string{"success", "match unknown", "superseded", "expired", "write rejected", "spend rejected", "commit unknown"} {
+		t.Run(step, func(t *testing.T) {
+			s, a, d, tx, _, phone, _ := signupFixture(t)
+			undoFixturePhoneProof(t, s, d, tx)
+			var verifiedAt time.Time
+			tx.onQuery = func(name string, args []any) pgx.Row {
+				if err := tx.failures[name]; err != nil {
+					return registrationRow{err: err}
+				}
+				if name == "SaveRegistrationAttempt" {
+					verifiedAt = args[6].(pgtype.Timestamptz).Time
+				}
+				return registrationRow{record: tx.record}
+			}
+			phone.onClaim = func() {
+				if d.begins != 0 {
+					t.Fatal("registration transaction held while matching proof")
+				}
+				if step == "superseded" {
+					tx.record.SmsVerificationRef.UUID = uuid.New()
+					tx.record.RowRevision++
+				}
+			}
+			want, spends := error(nil), 1
+			switch step {
+			case "match unknown":
+				phone.err, want, spends = smsotp.ErrOutcomeUnknown, ErrOutcomeUnknown, 0
+			case "superseded":
+				want, spends = ErrUnauthorized, 0
+			case "expired":
+				phone.claim.Deadline = s.now()
+				want, spends = ErrExpired, 0
+			case "write rejected":
+				tx.failures["SaveRegistrationAttempt"] = errors.New("SQL failed after claim")
+				want, spends = ErrRestartRequired, 0
+			case "spend rejected":
+				phone.spendErr, want = smsotp.ErrNoActiveCode, ErrRestartRequired
+			case "commit unknown":
+				tx.failures["commit"] = errors.New("commit not acknowledged")
+				want = ErrOutcomeUnknown
+			}
+			if err := s.VerifyPhone(t.Context(), a, phone.id, "000123"); !errors.Is(err, want) || phone.consumes != 1 || phone.spends != spends || (want == nil) != (tx.commits == 1) {
+				t.Fatalf("verify = %v (want %v), claims=%d spends=%d commits=%d", err, want, phone.consumes, phone.spends, tx.commits)
+			}
+			if spends > 0 && (!verifiedAt.Equal(phone.claim.VerifiedAt) || tx.ops[len(tx.ops)-1] != "SpendSignupCode") {
+				t.Fatal("deciding transaction did not record the original claim timestamp and spend the claim")
+			}
+		})
+	}
+}
+
+func TestSignupActivationRechecksGenerationAfterProviderAcceptance(t *testing.T) {
+	for _, superseded := range []bool{false, true} {
+		s, a, d, tx, _, phone, _ := signupFixture(t)
+		undoFixturePhoneProof(t, s, d, tx)
+		phone.id = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+		current := &testTx{failures: map[string]error{}}
+		d.txs = append(d.txs, current)
+		ref, _ := verificationReference(phone.id)
+		var saved db.RegistrationAttempt
+		tx.onQuery = func(name string, args []any) pgx.Row {
+			r := tx.record
+			if name == "SaveRegistrationAttempt" {
+				r.DetailsEncrypted = bytes.Clone(args[0].([]byte))
+				r.SmsVerificationRef = args[5].(uuid.NullUUID)
+				r.ChallengeRevision = args[7].(int64)
+				r.RowRevision++
+				saved = r
+			}
+			return registrationRow{record: r}
+		}
+		phone.onSend = func() {
+			if tx.commits != 1 || d.begins != 1 {
+				t.Fatal("provider called without known pre-send commit or while activation tx open")
+			}
+			if !saved.SmsVerificationRef.Valid || saved.SmsVerificationRef.UUID != ref {
+				t.Fatal("pre-send fence did not persist the generation reference")
+			}
+			current.record = saved
+			if superseded {
+				current.record.SmsVerificationRef.UUID = uuid.New()
+				current.record.ChallengeRevision++
+				current.record.RowRevision++
+			}
+			d.read = current.record
+		}
+		activations := 0
+		phone.onActivate = func(locked pgx.Tx, id string) error {
+			activations++
+			if locked != current || id != phone.id || current.ops[len(current.ops)-1] != "LockRegistrationAttempt" {
+				t.Fatal("activation did not use the locked current generation")
+			}
+			return nil
+		}
+		id, err := s.SendPhone(t.Context(), a, "203.0.113.9")
+		if superseded {
+			if id != "" || !errors.Is(err, ErrSubmissionUnknown) || activations != 0 || current.commits != 0 {
+				t.Fatalf("superseded provider acceptance was published: %v", err)
+			}
+		} else if id != phone.id || err != nil || activations != 1 || current.commits != 1 {
+			t.Fatalf("current provider acceptance did not commit activation: %v", err)
+		}
 	}
 }
 func TestSignupDatabaseConflictsAreSanitized(t *testing.T) {
@@ -300,6 +446,24 @@ func TestSignupDatabaseConflictsAreSanitized(t *testing.T) {
 	tx.failures["CreateUser"] = &pgconn.PgError{Code: "23505", Detail: "private@example.com"}
 	if _, err := s.Complete(t.Context(), a, []byte(`{"id":"credential"}`)); !errors.Is(err, ErrConflict) || strings.Contains(err.Error(), "private") {
 		t.Fatal(err)
+	}
+}
+
+func TestSignupCriticalAdmissionFailureDoesNotUseAdvisoryLimiterOrSend(t *testing.T) {
+	for _, failure := range []error{contactadmission.ErrOutcomeUnknown, contactadmission.ErrUnavailable} {
+		s, a, d, _, _, _, mail := signupFixture(t)
+		admission := &signupAdmission{err: failure}
+		s.deps.Admission = admission
+		if _, err := s.Start(t.Context(), "person@example.com", "+989123456789", fixtureUsername, a.JKT, "203.0.113.9"); err != ErrUnavailable {
+			t.Fatalf("start with unavailable admission: %v", err)
+		}
+		if err := s.ResendEmail(t.Context(), a); err != ErrUnavailable {
+			t.Fatalf("resend with unavailable admission: %v", err)
+		}
+		if d.begins != 0 || len(mail.message) != 0 || len(s.deps.Limiter.(*signupLimiter).keys) != 0 || len(admission.keys) != 6 ||
+			admission.keys[4] != admission.keys[0] || admission.keys[5] != "rate:registration:email:"+digest("person@example.com") {
+			t.Fatal("critical admission fell back to advisory or progressed after SQL failure")
+		}
 	}
 }
 
@@ -358,6 +522,12 @@ func TestSignupConstructorAndUnsupportedMobileFailBeforeAllocation(t *testing.T)
 	deps.Phone = phone
 	if _, err := NewService(deps); err == nil {
 		t.Fatal("typed nil phone admitted")
+	}
+	deps = s.deps
+	var admission *signupAdmission
+	deps.Admission = admission
+	if _, err := NewService(deps); err == nil {
+		t.Fatal("missing durable admission accepted")
 	}
 	deps = s.deps
 	var namespaces *signupUsernames

@@ -547,7 +547,24 @@ automatically retries an uncertain request. The current signup email reader uses
 the independent, single-use email-link token and original JKT; it is **not** a
 six-digit email-code writer. The planned selected-channel registration writer
 and its proof provenance require a separately authorized cutover. Existing T14
-evidence and timestamps are not rewritten. T19A owns durable critical admission.
+evidence and timestamps are not rewritten. [T19A](#durable-contact-admission-t19a)
+owns the durable contact-code admission layer.
+
+#### Durable Contact Admission (T19A)
+
+The original quota, purpose, destination and generation rules apply. PostgreSQL
+stores OTP activation, the original deadline, finite guesses and shared
+lockout. A matching code commits an irreversible claim; a separate deciding
+transaction checks the current generation, bindings and deadline and spends
+the claim together with the existing ownership or action-proof write. An
+unconfirmed commit returns no verification result or code handle. Existing
+signup `/result` reports committed facts and cannot spend a code or authorize a
+retry. A definitive rejected guess charges its SQL attempt even though the
+request fails. SQL unavailability never falls back to a Redis code.
+
+Redis-backed browser login/session proof checks outside the contact OTP state
+remain separate. T19A neither enables contact-only login nor claims migration
+of session management, Step-up grants, recovery or token replay authority.
 
 #### Planned Registration Requests and Responses
 

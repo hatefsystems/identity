@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
@@ -44,14 +44,14 @@ func buildContactSMSSenders(environment string) (smsotp.Sender, smsotp.Sender, e
 
 // The unified writer is available for read/removal even without code providers.
 // Configured finite code/proof readers remain installed when issuance is off.
-func buildContactMaintenance(environment string, pool *pgxpool.Pool, client *redis.Client, sessions *session.Manager, sms *smsotp.Service, policy accountpolicy.Policy) (*contactmanager.Service, *actionproof.Service, error) {
+func buildContactMaintenance(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service, policy accountpolicy.Policy) (*contactmanager.Service, *actionproof.Service, error) {
 	cfg, err := config.LoadContactManagement(environment)
 	if err != nil {
 		return nil, nil, err
 	}
 	if pool == nil {
 		if len(cfg.CodeKey) > 0 || len(cfg.BindingKey) > 0 || cfg.EmailOwnershipEnabled || cfg.ProofsEnabled {
-			return nil, nil, errors.New("main: contact maintenance readers require database and Redis")
+			return nil, nil, errors.New("main: contact maintenance readers require database")
 		}
 		return nil, nil, nil
 	}
@@ -86,10 +86,10 @@ func buildContactMaintenance(environment string, pool *pgxpool.Pool, client *red
 	var codes *contactcode.Service
 	var limiter ratelimit.Limiter
 	if len(cfg.CodeKey) > 0 {
-		if client == nil {
-			return nil, nil, errors.New("main: retained contact code readers require Redis")
+		if admission == nil {
+			return nil, nil, errors.New("main: retained contact code readers require durable contact admission")
 		}
-		store, err := contactcode.NewRedisStore(client)
+		store, err := contactcode.NewSQLStore(admission)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -126,10 +126,7 @@ func buildContactMaintenance(environment string, pool *pgxpool.Pool, client *red
 		if err != nil {
 			return nil, nil, err
 		}
-		limiter, err = ratelimit.NewRedisLimiter(client)
-		if err != nil {
-			return nil, nil, err
-		}
+		limiter = admission
 		deps.Codes = codes
 	}
 	var proofs *actionproof.Service

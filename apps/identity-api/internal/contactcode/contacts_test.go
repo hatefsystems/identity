@@ -16,7 +16,16 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 )
 
-func admitTestSignup(context.Context, string) error { return nil }
+// Binding tests use the Redis adapter only as a local attempt counter. It does
+// not supply a deciding SQL finalizer or an original verification time.
+type bindingTestStore struct{ Store }
+
+func (s bindingTestStore) Claim(ctx context.Context, rec Record, candidate, key string) (VerifiedContact, error) {
+	if err := s.Consume(ctx, rec, candidate, key); err != nil {
+		return VerifiedContact{}, err
+	}
+	return VerifiedContact{Record: rec}, nil
+}
 
 func ownershipFixture(t *testing.T, channel string) (fixture, OwnershipBinding, *captureSender) {
 	t.Helper()
@@ -28,6 +37,7 @@ func ownershipFixture(t *testing.T, channel string) (fixture, OwnershipBinding, 
 		cfg.ContactOwnershipEmail = nil
 	}
 	f := newFixture(t, cfg, sms, false)
+	f.svc.store = bindingTestStore{f.store}
 	b := OwnershipBinding{DeletionBinding: DeletionBinding{f.id, 9, "earning-session", f.jkt}, Target: "email", Destination: "new@example.test"}
 	if channel == ChannelSMS {
 		b.Target, b.Destination, sender = "phone", "+989123456789", f.sms
@@ -83,8 +93,15 @@ func TestPreparedOwnershipIsPrivateFrozenAndOneShot(t *testing.T) {
 			if err := f.svc.DispatchOwnership(t.Context(), p, func(context.Context) error { return nil }); err != ErrNoActiveCode || sender.calls() != 1 {
 				t.Fatal("preparation submitted twice", err)
 			}
+			redisOnly, err := New(Config{HashKey: f.svc.cfg.HashKey}, f.store, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := redisOnly.VerifyOwnership(t.Context(), binding, handle, sender.last().code); err != ErrUnavailable {
+				t.Fatal("maintenance accepted a store without SQL claims", err)
+			}
 			// No transport/service policy is needed by a finite ownership reader.
-			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, f.store, nil, nil)
+			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,6 +256,7 @@ func TestContactActionCodesFreezeTargetsAndHaveFiniteDisabledReaders(t *testing.
 			t.Run(action+"/"+target, func(t *testing.T) {
 				sender := &captureSender{}
 				f := newFixture(t, Config{ContactChangeEmail: sender, ContactRemovalEmail: sender}, nil, false)
+				f.svc.store = bindingTestStore{f.store}
 				binding := DeletionBinding{f.id, 9, "earning-session", f.jkt}
 				deadline := time.Now().Add(30 * time.Second).UTC().Truncate(time.Millisecond)
 				handle, expires, err := f.svc.RequestContactAction(t.Context(), binding, action, target, ChannelEmail, "owner@example.test", strings.Repeat("ab", 32), deadline, "203.0.113.8", func(context.Context) error { return nil })
@@ -252,7 +270,7 @@ func TestContactActionCodesFreezeTargetsAndHaveFiniteDisabledReaders(t *testing.
 				if _, err := f.svc.VerifyContactAction(t.Context(), binding, handle, sender.last().code, otherAction); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
 					t.Fatal("cross-action OTP burned or authorized", err)
 				}
-				reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, f.store, nil, nil)
+				reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -278,7 +296,7 @@ func TestOwnershipSharesQuotasAndPreservesCapturedAttemptPolicy(t *testing.T) {
 	if _, _, err := f.svc.Request(t.Context(), f.id, 9, f.jkt, ChannelSMS, binding.Destination, "203.0.113.8"); err != ErrRateLimited {
 		t.Fatal("ownership bypassed shared login/SMS spend", err)
 	}
-	reader, err := New(Config{HashKey: f.svc.cfg.HashKey, MaxAttempts: 3}, f.store, nil, nil)
+	reader, err := New(Config{HashKey: f.svc.cfg.HashKey, MaxAttempts: 3}, bindingTestStore{f.store}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +419,7 @@ func TestContactSMSActionTemplatesNeverFallBackToOwnership(t *testing.T) {
 			if sender.calls() != 1 {
 				t.Fatal("SMS action used wrong action template")
 			}
-			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, f.store, nil, nil)
+			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

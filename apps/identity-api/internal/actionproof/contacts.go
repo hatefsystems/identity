@@ -177,6 +177,9 @@ func (s *Service) ContactChallenge(ctx context.Context, sess session.Session, se
 	if !matched {
 		return "", time.Time{}, ErrUnauthorized
 	}
+	if !s.deps.Codes.HasDurableClaims() {
+		return "", time.Time{}, ErrUnavailable
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var authorization ContactAuthorization
@@ -227,7 +230,7 @@ func (s *Service) ContactChallenge(ctx context.Context, sess session.Session, se
 // ContactVerify completes inventoried pending codes even with issuance/sending
 // disabled, preserving their original expiry rather than issuing a fresh TTL.
 func (s *Service) ContactVerify(ctx context.Context, sess session.Session, challenge, code, action string) (string, time.Time, error) {
-	if s == nil || s.deps.Codes == nil {
+	if s == nil || !s.deps.Codes.HasDurableClaims() {
 		return "", time.Time{}, ErrUnavailable
 	}
 	if !capability(challenge) || !validContactAction(action, "email") || len(code) != 6 || !asciiCode(code) {
@@ -280,6 +283,9 @@ func (s *Service) ContactVerify(ctx context.Context, sess session.Session, chall
 		digest[:], binding.AccountID, binding.SessionID, binding.JKT, binding.AuthVersion, auth.Action, auth.Target, auth.Channel, auth.EvidenceMAC, auth.ExpiresAt)
 	if err != nil || result.RowsAffected() != 1 {
 		return "", time.Time{}, ErrOutcomeUnknown
+	}
+	if err := rec.SpendTx(ctx, tx); err != nil {
+		return "", time.Time{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", time.Time{}, ErrOutcomeUnknown

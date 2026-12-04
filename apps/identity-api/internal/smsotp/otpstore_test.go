@@ -185,27 +185,15 @@ func TestOTPStoreLockoutCorruptionAndCancellation(t *testing.T) {
 		t.Fatal("failure consumed OTP")
 	}
 }
-func TestOTPStoreSignupCapacityAndDelete(t *testing.T) {
+func TestOTPStoreRejectsSignup(t *testing.T) {
 	s, mr := newTestOTPStore(t)
 	rec := boundOTPRecord()
 	rec.Purpose = PurposeSignup
 	rec.BindingID = testVerificationID(17)
 	rec.ExpiresAtMillis = time.Now().Add(time.Minute).UnixMilli()
 	id := testVerificationID(18)
-	if err := s.Store(context.Background(), id, rec, time.Minute, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Store(context.Background(), testVerificationID(19), rec, time.Minute, 1); err != ErrRateLimited {
-		t.Fatal("capacity exceeded")
-	}
-	if err := s.Delete(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
-	if mr.Exists(otpKey(id)) {
-		t.Fatal("delete did not remove challenge")
-	}
-	if err := s.Store(context.Background(), testVerificationID(19), rec, time.Minute, 1); err != nil {
-		t.Fatal("capacity not released")
+	if err := s.Store(t.Context(), id, rec, time.Minute, 1); err != ErrNoActiveCode || mr.Exists(otpKey(id)) {
+		t.Fatal("enrollment store accepted a signup challenge")
 	}
 }
 
@@ -224,13 +212,11 @@ func TestOTPStoreInvalidPolicyLockoutAndDeleteFailure(t *testing.T) {
 			t.Fatal("invalid attempt policy accepted")
 		}
 	}
-	if err := mr.Set(signupCapacityKey, "wrong-type"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete(context.Background(), id); err != ErrUnavailable || !mr.Exists(otpKey(id)) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.Delete(ctx, id); err != ErrUnavailable || !mr.Exists(otpKey(id)) {
 		t.Fatal("failed delete did not fail closed")
 	}
-	mr.Del(signupCapacityKey)
 	if err := mr.Set(lockoutKey(testPhone), "1"); err != nil {
 		t.Fatal(err)
 	}

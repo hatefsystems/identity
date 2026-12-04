@@ -28,7 +28,7 @@ var (
 	ErrDisabled = errors.New("smsotp: delivery disabled")
 	// ErrUnavailable indicates a required dependency failed or is missing.
 	ErrUnavailable = errors.New("smsotp: dependency unavailable")
-	// ErrOutcomeUnknown is an unconfirmed delivery or Redis mutation result.
+	// ErrOutcomeUnknown is an unconfirmed delivery or storage mutation result.
 	// Do not retry the mutation or treat it as earned authentication evidence.
 	ErrOutcomeUnknown = errors.New("smsotp: outcome unknown")
 	// ErrStaleSession indicates the captured account authorization is no longer current.

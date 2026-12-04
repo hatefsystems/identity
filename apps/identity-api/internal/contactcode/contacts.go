@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 )
@@ -289,38 +291,73 @@ func validContactRecord(rec Record) bool {
 	return contactAction(rec.Purpose) && rec.Action == rec.Purpose && rec.DestinationMAC == "" && err == nil && len(mac) == 32 && hex.EncodeToString(mac) == rec.ContactBinding && (rec.Channel != ChannelSMS || smsotp.ContactDestinationSupported(rec.Destination))
 }
 
-// VerifyContactAction retains finite readers independently of send switches.
-func (s *Service) VerifyContactAction(ctx context.Context, binding DeletionBinding, handle, code, action string) (Record, error) {
+// VerifiedContact is a committed SQL claim, not yet maintenance authority.
+type VerifiedContact struct {
+	Record
+	verifiedAt time.Time
+	spend      func(context.Context, pgx.Tx) error
+}
+
+// VerifiedAt is the original primary-SQL verification instant.
+func (v VerifiedContact) VerifiedAt() time.Time { return v.verifiedAt }
+
+// SpendTx finalizes the claim in the caller's locked deciding transaction.
+func (v VerifiedContact) SpendTx(ctx context.Context, tx pgx.Tx) error {
+	if v.spend == nil || missing(tx) {
+		return ErrUnavailable
+	}
+	return v.spend(ctx, tx)
+}
+
+type claimStore interface {
+	Claim(context.Context, Record, string, string) (VerifiedContact, error)
+}
+
+// HasDurableClaims reports whether the configured store supports maintenance claims.
+func (s *Service) HasDurableClaims() bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.store.(claimStore)
+	return ok
+}
+
+// VerifyContactAction claims a code independently of send switches.
+func (s *Service) VerifyContactAction(ctx context.Context, binding DeletionBinding, handle, code, action string) (VerifiedContact, error) {
 	if !contactAction(action) {
-		return Record{}, ErrInvalid
+		return VerifiedContact{}, ErrInvalid
 	}
 	return s.verifyContact(ctx, binding, handle, code, action, "", "")
 }
 
 // VerifyOwnership compares exact frozen subject/destination bindings before attempts.
-func (s *Service) VerifyOwnership(ctx context.Context, binding OwnershipBinding, handle, code string) (Record, error) {
+func (s *Service) VerifyOwnership(ctx context.Context, binding OwnershipBinding, handle, code string) (VerifiedContact, error) {
 	if !OwnershipDestinationSupported(binding.Target, binding.Destination) {
-		return Record{}, ErrNoActiveCode
+		return VerifiedContact{}, ErrNoActiveCode
 	}
 	return s.verifyContact(ctx, binding.DeletionBinding, handle, code, PurposeContactOwnership, binding.Target, binding.Destination)
 }
 
-func (s *Service) verifyContact(ctx context.Context, binding DeletionBinding, handle, code, purpose, target, destination string) (Record, error) {
+func (s *Service) verifyContact(ctx context.Context, binding DeletionBinding, handle, code, purpose, target, destination string) (VerifiedContact, error) {
 	if s == nil {
-		return Record{}, ErrUnavailable
+		return VerifiedContact{}, ErrUnavailable
 	}
 	if !validCode(code) {
-		return Record{}, ErrInvalid
+		return VerifiedContact{}, ErrInvalid
 	}
 	if !validDeletionBinding(binding) || !validCapability(handle) {
-		return Record{}, ErrNoActiveCode
+		return VerifiedContact{}, ErrNoActiveCode
+	}
+	store, ok := s.store.(claimStore)
+	if !ok {
+		return VerifiedContact{}, ErrUnavailable
 	}
 	rec, err := s.store.Get(ctx, handle)
 	if err != nil {
-		return Record{}, safeError(err)
+		return VerifiedContact{}, safeError(err)
 	}
 	if !validRecord(rec) || rec.Operation != handle || rec.Purpose != purpose || rec.AccountID != binding.AccountID || rec.AuthVersion != binding.AuthVersion || rec.SessionID != binding.SessionID || rec.JKT != binding.JKT || target != "" && (rec.Target != target || !hmac.Equal([]byte(rec.DestinationMAC), []byte(s.digest("ownership:destination", rec.Channel, destination)))) {
-		return Record{}, ErrNoActiveCode
+		return VerifiedContact{}, ErrNoActiveCode
 	}
 	if rec.Purpose != PurposeContactOwnership {
 		destination = rec.Destination
@@ -329,8 +366,9 @@ func (s *Service) verifyContact(ctx context.Context, binding DeletionBinding, ha
 	if rec.Channel == ChannelSMS {
 		lockKey = smsotp.ContactLockoutKey(destination)
 	}
-	if err := s.store.Consume(ctx, rec, s.hashCode(rec, code), lockKey); err != nil {
-		return Record{}, safeError(err)
+	verified, err := store.Claim(ctx, rec, s.hashCode(rec, code), lockKey)
+	if err != nil {
+		return VerifiedContact{}, safeError(err)
 	}
-	return rec, nil
+	return verified, nil
 }
