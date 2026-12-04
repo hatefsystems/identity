@@ -332,6 +332,13 @@ were corrected and the focused integration-tagged lint passed. The task fault
 runner now resolves the Go module from its own file so the documented command
 works from the Nx schemas project.
 
+The [PR run on `609c03b`](https://github.com/hatefsystems/identity/actions/runs/47292273875)
+passed quality, the bilingual portal suite, both admin locales, registration
+browser acceptance and Compose. The shared portal job failed in its later SQL
+session handoff step while reading the Persian cold-tab response. The harness
+now reads the live-subject response on arrival, before waiting for portal
+readiness, and retains the subject, request order and activity assertions.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

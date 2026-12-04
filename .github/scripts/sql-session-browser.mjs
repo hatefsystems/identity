@@ -173,18 +173,17 @@ async function journey(browser, harness, locale, { first, second }) {
     methods.length = 0;
     await exercisePreferenceSwitch(page);
     assert.equal(methods.length, 0, 'Preferences repeated bootstrap');
-    const cold = page.waitForResponse(
+    // Observe the real cold response at the owned ingress while Chromium reloads.
+    const cold = harness.captureJSON(sessionRoute, 'GET', 200);
+    const received = page.waitForResponse(
       (r) =>
         r.request().method() === 'GET' &&
         new URL(r.url()).pathname === sessionRoute &&
         r.status() === 200
     );
-    await page.reload();
+    const [coldSubject] = await Promise.all([cold, received, page.reload()]);
     await ready(page);
-    assert(
-      (await (await cold).json()).id === first.user_id,
-      'Cold tab did not display the live subject'
-    );
+    assert(coldSubject.id === first.user_id, 'Cold tab did not display the live subject');
     await clean(page, observed);
     assert(
       methods.indexOf('HEAD') >= 0 && methods.indexOf('HEAD') < methods.indexOf('GET'),
