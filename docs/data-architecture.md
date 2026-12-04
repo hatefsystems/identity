@@ -52,17 +52,18 @@ enforce the primary/factor generation, policy, revocation and replay rules.
 | Actual stored record or reader                        | T16 treatment                                                                                                                                                                                                                                                            |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 13-field Redis session hash                           | Historical reader retains unknown evidence. Creation time is never projected as authentication time.                                                                                                                                                                     |
-| 18-field Redis session hash                           | Historical reader preserves stored method, UV, TOTP and time. It cannot synthesize a typed profile, credential reference or factor step. The existing opt-in contact login uses this shape pending T20.                                                                  |
+| 18-field Redis session hash                           | Historical reader preserves stored method, UV, TOTP and time. It cannot synthesize a typed profile, credential reference or factor step. T20 denies historical `contact_code` at issuance and use without rewriting storage.                                            |
 | Tagged 19-field Redis session hash                    | The kind includes an earned shape marker and requires the exact evidence payload. A missing payload fails closed. Session list, logout, recovery claim and idle renewal share the existing Redis store and indexes. Mixed-version readers require a coordinated rollout. |
-| Redis preauthentication                               | Password and passkey writers use the typed preauth profile. Old in-flight handles need a fresh sign-in when the stored shape is incomplete. Current contact preauth remains purpose-bound under the existing opt-in flow pending T20.                                    |
+| Redis preauthentication                               | Password and passkey writers use the typed preauth profile. Old in-flight handles need a fresh sign-in when the stored shape is incomplete. Historical pending contact bindings and `contact_code` cannot complete MFA.                                                  |
 | Browser middleware, portal bootstrap, recovery routes | Read the existing kind, account version, JKT and deadlines. Bootstrap exposes only its existing session projection.                                                                                                                                                      |
 | OIDC token issue, refresh and access validation       | Require the existing live normal parent session and applicable policy. ID-token `auth_time` reads the original stored primary time. It is omitted where unknown.                                                                                                         |
 | Admin admission, step-up, account mutations           | Admin eligibility reads current session evidence and role authorization. Step-up and action grants retain their own purpose and freshness rules. Existing grant/SQL records acquire no new factor claims.                                                                |
 
 This review records the shape and reader boundaries. [T16A](../.github/tasks/registration-single-contract-tasks.md#t16a)
 owns primary SQL issuance and persistent authority. [T20](../.github/tasks/registration-single-contract-tasks.md#t20)
-owns removing the current opt-in contact-login authority. No PostgreSQL schema,
-existing signed token or persisted account is rewritten by T16.
+retires contact-login authority without backfilling evidence. No PostgreSQL
+schema, existing signed token or persisted account is rewritten by either task's
+evidence-reader changes.
 
 ## 1. PostgreSQL Relational Schema (DDL)
 

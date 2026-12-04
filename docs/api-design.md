@@ -42,9 +42,8 @@ an active draft. Interactive login/consent/code issuance is incomplete
 Discoverable-passkey sign-in issues normal browser sessions. Current, separately enabled new-account registration verifies both contacts and a resident UV passkey and returns an unauthenticated completion receipt. It allocates no mailbox. The planned fresh-session handoff is defined separately. See [registration](#15-new-account-registration).
 
 - `POST /api/v1/auth/login`: Current `{username,password}` sign-in when `LOGIN_ENABLED` and admitted username authority are configured. Supported password and admitted immutable username are required; populated fields alone are not authority. Returns normal `204` cookie only when full current policy permits, otherwise `{status:"mfa_required",preauthentication,expires_at}` without normal cookie.
-- `POST /api/v1/auth/login/code/request`: Current `{username,channel}` (`email`/`sms`) conditional contact-code request; returns opaque `202 {status:"code_requested",challenge,expires_at}`. Server selects the protected current contact; acceptance is not receipt.
-- `POST /api/v1/auth/login/code/verify`: Current `{challenge,code}` may issue normal contact-code authority if MFA is disabled, otherwise only preauth. This conflicts with planned SEC02: contacts are never eligible normal primaries.
-- `POST /api/v1/auth/login/mfa`: Current `{preauthentication,code}` with original JKT completes enabled TOTP, not a normal session/grant lookup or MFA Backup Code. Fixed-lifetime three-attempt Redis preauth is current; SQL preauth/replay and truthful backup evidence are planned SEC03/SEC09. Source: `apps/identity-api/internal/server/login.go:18-48,82-141`.
+- `POST /api/v1/auth/login/code/request` and `POST /api/v1/auth/login/code/verify` are retired and not mounted (`404`), for both email and SMS, regardless of provider or password-login configuration. Clients must not retry, switch methods automatically or interpret an ownership-verification response as sign-in.
+- `POST /api/v1/auth/login/mfa`: Current `{preauthentication,code}` with original JKT completes enabled TOTP only after a typed eligible primary. It rejects historical `contact_code` pending records before factor verification. Fixed-lifetime three-attempt Redis preauth is current in legacy mode; the staged SQL foundation does not mount public MFA completion. Independent SQL MFA/replay and backup evidence are separately owned under SEC03/SEC09.
 - `POST /api/v1/auth/logout`: Revokes the current live bound session and clears its cookie. Requires browser proof and matching session intent while a live session exists. Missing/expired-cookie logout remains an idempotent `204`, with exact Origin still required. Dependency failure is not successful revocation.
 
 #### First-Party Browser Boundary (Task 7.3)
@@ -566,6 +565,23 @@ Redis-backed browser login/session proof checks outside the contact OTP state
 remain separate. T19A neither enables contact-only login nor claims migration
 of session management, Step-up grants, recovery or token replay authority.
 
+#### Contact Ownership Without Login (T20)
+
+Email/SMS codes and signup email links verify only their selected ownership
+purpose. They cannot earn password/passkey evidence, independent MFA, a normal
+session, preauthentication, a human OAuth grant/token, administrative access or
+general Step-up. No mobile login identifier or silent primary fallback is added.
+The exact binding, original server verification time, quota, attempt and
+one-use rules of T14/T19/T19A still apply. A known transport or proof result is
+not a login result, and an unknown result grants no usable binding.
+
+Legacy contact-login OTPs and pending handles are not converted. A historical
+`contact_code` session, even with TOTP recorded, is not live authority at cookie
+resolution, owner/SID lookup or the human-token parent check. Consumers must use
+an eligible primary and current MFA policy for a fresh sign-in. Workload OAuth
+and the separately restricted saved-code and deletion-reclaim contracts are
+unchanged. [Cutover obligations](devops-operations.md#contact-login-retirement-t20)
+
 #### Planned Registration Requests and Responses
 
 The [target request table](registration-contract.md#deferred-final-requests)
@@ -594,8 +610,7 @@ provider secrets. Enabled sending uses SMS.ir VERIFY's fixed HTTPS POST endpoint
 Iranian destinations and explicit live/sandbox key mode (production live-only).
 Sandbox success-shaped responses send nothing; neither message ID/cost nor ACK
 proves handset delivery. No SMS login, password reset or provider-switch fallback
-is added by registration. Current optional contact-code login is documented
-separately above and conflicts with the target. Phone/backup data stays encrypted.
+is added by registration. Phone/backup data stays encrypted.
 The current email/phone routes and their exact authorization are owned by
 [T27 maintenance](#primary-contact-maintenance-t27), not a second implementation.
 Backup-email maintenance routes are **planned/unmounted**, not implemented by T27.

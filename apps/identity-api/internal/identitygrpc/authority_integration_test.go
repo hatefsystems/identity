@@ -401,6 +401,45 @@ func TestTokenAuthorityCrossReplicaExchangeIntegration(t *testing.T) {
 	}
 }
 
+func TestRetiredContactParentDeniesRealTokenAndGRPCAuthorityIntegration(t *testing.T) {
+	f := newAuthorityFixture(t, largeAuthVersion)
+	response := httptest.NewRecorder()
+	browser, err := f.sessions[0].IssueContext(f.ctx, response, session.IssueParams{
+		UserID: f.userID.String(), AuthVersion: largeAuthVersion, AuthVersionSet: true,
+		Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, TOTPSet: true, TOTP: true, AuthenticatedAt: time.Now().UTC()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := f.exchange(f.ctx, t, 1, f.code(t, 0, browser))
+	outstanding := f.code(t, 1, browser)
+	f.active(t, 0, issued, identityv1.PrincipalType_PRINCIPAL_TYPE_USER, browser.UserID)
+	// Emulate the retired evidence shape on a fixture-owned parent. None of
+	// the production writers may be used to issue from that historical method.
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("missing test browser session")
+	}
+	key := "identity:session:v1:token:" + session.HashToken(cookies[0].Value)
+	if err := f.redis[0].HSet(f.ctx, key, "primary_method", session.MethodContactCode).Err(); err != nil {
+		t.Fatal(err)
+	}
+	for replica := range f.clients {
+		if code, err := f.tokens[replica].IssueCodeContext(f.ctx, f.codeData(browser)); code != "" || !errors.Is(err, session.ErrAccountIneligible) {
+			t.Fatalf("historical parent issued a new code: %v", err)
+		}
+		f.inactive(t, replica, issued.AccessToken)
+		rotated, err := f.tokens[replica].Exchange(f.ctx, refreshForm(issued))
+		assertInvalidGrant(t, rotated, err)
+	}
+	completed, err := f.tokens[1].Exchange(f.ctx, outstanding)
+	assertInvalidGrant(t, completed, err)
+	stored, err := f.refresh[1].Get(f.ctx, token.HashSecret(issued.RefreshToken))
+	if err != nil || stored.Status != token.StatusActive || f.revocations.Load() != 0 {
+		t.Fatalf("denied refresh changed an existing grant: %v", err)
+	}
+}
+
 func TestTokenAuthorityBrowserRevocationIntegration(t *testing.T) {
 	f := newAuthorityFixture(t, 0)
 	first, second := f.browser(t, 0, 0), f.browser(t, 1, 0)

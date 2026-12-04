@@ -13,8 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
@@ -43,11 +41,6 @@ type Users interface {
 	GetUserByID(context.Context, uuid.UUID) (db.User, error)
 }
 
-// Contacts authenticates proof for the account's exact current destination.
-type Contacts interface {
-	Contact(context.Context, uuid.UUID, string) (*contactproof.Evidence, error)
-}
-
 // Result never contains both session issuance parameters and preauthentication.
 type Result struct {
 	Issue             *session.IssueParams
@@ -55,12 +48,10 @@ type Result struct {
 	ExpiresAt         time.Time
 }
 
-// Deps reuses the existing account, contact, factor and session infrastructure.
+// Deps reuses the existing account, factor and session infrastructure.
 type Deps struct {
 	Usernames UsernameLookup
 	Users     Users
-	Contacts  Contacts
-	Codes     *contactcode.Service
 	Pending   PendingStore
 	TOTP      interface {
 		VerifyEnabledEvidence(context.Context, uuid.UUID, string) (time.Time, int64, error)
@@ -154,118 +145,12 @@ func opaque() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-// RequestCode has the same response for absent/ineligible destinations and delivery
-// uncertainty. A decoy is not recorded and can never yield authentication authority.
-func (s *Service) RequestCode(ctx context.Context, name, channel, jkt, ip string) (string, time.Time, error) {
-	if s.deps.Codes == nil || s.deps.Usernames == nil || s.deps.Contacts == nil {
-		return "", time.Time{}, ErrUnavailable
-	}
-	if channel != contactcode.ChannelEmail && channel != contactcode.ChannelSMS {
-		return "", time.Time{}, ErrInvalidCredentials
-	}
-	if err := s.limit(ctx, name, ip); err != nil {
-		return "", time.Time{}, err
-	}
-	handle, err := opaque()
-	ttl := s.deps.Codes.ChallengeTTL(channel)
-	if ttl == 0 {
-		ttl = 3 * time.Minute
-	}
-	deadline := s.now().UTC().Add(ttl).Truncate(time.Millisecond)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	id, err := s.deps.Usernames.Lookup(ctx, name)
-	if err != nil {
-		return handle, deadline, nil
-	}
-	user, err := s.deps.Users.GetUserByID(ctx, id)
-	if err != nil || user.Status != "active" || user.DeletedAt.Valid {
-		return handle, deadline, nil
-	}
-	proofChannel := contactproof.Email
-	if channel == contactcode.ChannelSMS {
-		proofChannel = contactproof.Phone
-	}
-	proof, err := s.deps.Contacts.Contact(ctx, id, proofChannel)
-	if err != nil || proof == nil {
-		return handle, deadline, nil
-	}
-	issuedHandle, _, err := s.deps.Codes.Request(ctx, id, user.AuthVersion, jkt, channel, proof.Destination, ip)
-	if err != nil {
-		return handle, deadline, nil
-	}
-	// A common, conservative deadline prevents stricter channel policy or lookup
-	// latency from exposing account existence. Storage keeps its own original expiry.
-	return issuedHandle, deadline, nil
-}
-
-// VerifyCode consumes a purpose-bound proof and rechecks its current account/contact.
-func (s *Service) VerifyCode(ctx context.Context, handle, jkt, code string) (Result, error) {
-	if s.deps.Codes == nil || s.deps.Contacts == nil {
-		return Result{}, ErrUnavailable
-	}
-	verified, err := s.deps.Codes.Verify(ctx, handle, jkt, code)
-	if err != nil {
-		if errors.Is(err, contactcode.ErrOutcomeUnknown) {
-			return Result{}, ErrOutcomeUnknown
-		}
-		if errors.Is(err, contactcode.ErrInvalidCode) {
-			return Result{}, ErrInvalidCredentials
-		}
-		if errors.Is(err, contactcode.ErrUnavailable) {
-			return Result{}, ErrUnavailable
-		}
-		return Result{}, ErrChallengeExpired
-	}
-	channel := contactproof.Email
-	if verified.Channel == contactcode.ChannelSMS {
-		channel = contactproof.Phone
-	}
-	proof, err := s.deps.Contacts.Contact(ctx, verified.AccountID, channel)
-	if err != nil || proof == nil || proof.Destination != verified.Destination {
-		return Result{}, ErrInvalidCredentials
-	}
-	return s.prepare(ctx, session.IssueParams{UserID: verified.AccountID.String(), AuthVersion: verified.AuthVersion, AuthVersionSet: true, DPoPJKT: jkt,
-		Evidence: session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: s.now().UTC()}},
-		&ContactBinding{Channel: channel, Destination: verified.Destination})
-}
-
 // Prepare rechecks captured authority. It never stamps a previously earned proof
 // with a newer version, nor turns enrollment into authentication evidence.
 func (s *Service) Prepare(ctx context.Context, p session.IssueParams) (Result, error) {
-	if !p.Evidence.Admits(session.ProfilePreauth, true, false) {
-		return Result{}, ErrInvalidCredentials
-	}
-	return s.prepare(ctx, p, nil)
-}
-
-func (s *Service) contactCheck(id uuid.UUID, binding *ContactBinding) func(context.Context) error {
-	return func(ctx context.Context) error {
-		if s.deps.Contacts == nil || binding == nil || binding.Destination == "" || binding.Channel != contactproof.Email && binding.Channel != contactproof.Phone {
-			return session.ErrAccountIneligible
-		}
-		proof, err := s.deps.Contacts.Contact(ctx, id, binding.Channel)
-		if err != nil {
-			return session.ErrStoreUnavailable
-		}
-		if proof == nil || proof.Destination != binding.Destination {
-			return session.ErrAccountIneligible
-		}
-		return nil
-	}
-}
-
-func (s *Service) prepare(ctx context.Context, p session.IssueParams, binding *ContactBinding) (Result, error) {
 	id, err := uuid.Parse(p.UserID)
-	if err != nil || p.DPoPJKT == "" || !p.AuthVersionSet || p.Evidence.AuthenticatedAt.IsZero() {
+	if err != nil || p.DPoPJKT == "" || !p.AuthVersionSet || !p.Evidence.Admits(session.ProfilePreauth, true, false) {
 		return Result{}, ErrInvalidCredentials
-	}
-	if p.Evidence.PrimaryMethod == session.MethodContactCode {
-		if binding == nil {
-			return Result{}, ErrInvalidCredentials
-		}
-		p.CheckPrimaryFactor = s.contactCheck(id, binding)
 	}
 	user, err := s.deps.Users.GetUserByID(ctx, id)
 	if err != nil {
@@ -275,10 +160,8 @@ func (s *Service) prepare(ctx context.Context, p session.IssueParams, binding *C
 		return Result{}, ErrInvalidCredentials
 	}
 	if !user.IsMfaEnabled {
-		if binding == nil {
-			p.Evidence.Earned.Profile = session.ProfileNormal
-			p.Evidence.Earned.CompletedAt = s.now().UTC()
-		}
+		p.Evidence.Earned.Profile = session.ProfileNormal
+		p.Evidence.Earned.CompletedAt = s.now().UTC()
 		return Result{Issue: &p}, nil
 	}
 	handle, err := opaque()
@@ -290,7 +173,7 @@ func (s *Service) prepare(ctx context.Context, p session.IssueParams, binding *C
 		if !s.now().Before(deadline) {
 			return ErrChallengeExpired
 		}
-		return s.deps.Pending.Create(ctx, handle, Pending{Issue: p, ExpiresAt: deadline, Contact: binding})
+		return s.deps.Pending.Create(ctx, handle, Pending{Issue: p, ExpiresAt: deadline})
 	})
 	if err != nil {
 		return Result{}, ErrOutcomeUnknown
@@ -315,15 +198,6 @@ func (s *Service) CompleteMFA(ctx context.Context, handle, jkt, code string) (Re
 	if err := s.deps.Accounts.Validate(ctx, pending.Issue.UserID, pending.Issue.AuthVersion); err != nil {
 		return Result{}, ErrInvalidCredentials
 	}
-	if pending.Issue.Evidence.PrimaryMethod == session.MethodContactCode {
-		pending.Issue.CheckPrimaryFactor = s.contactCheck(id, pending.Contact)
-		if err := pending.Issue.CheckPrimaryFactor(ctx); err != nil {
-			if errors.Is(err, session.ErrAccountIneligible) {
-				return Result{}, ErrInvalidCredentials
-			}
-			return Result{}, ErrOutcomeUnknown
-		}
-	}
 	var verifiedAt time.Time
 	var step int64
 	verify := func(ctx context.Context, id uuid.UUID, code string) error {
@@ -346,26 +220,13 @@ func (s *Service) CompleteMFA(ctx context.Context, handle, jkt, code string) (Re
 	}
 	pending.Issue.Evidence.TOTP, pending.Issue.Evidence.TOTPSet = true, true
 	pending.Issue.PreauthDeadline = pending.ExpiresAt
-	if pending.Contact == nil {
-		facts := &pending.Issue.Evidence.Earned
-		facts.Profile = session.ProfileNormal
-		facts.TOTPVerifiedAt = verifiedAt
-		facts.TOTPStep = step
-		facts.CompletedAt = s.now().UTC()
-	}
+	facts := &pending.Issue.Evidence.Earned
+	facts.Profile = session.ProfileNormal
+	facts.TOTPVerifiedAt = verifiedAt
+	facts.TOTPStep = step
+	facts.CompletedAt = s.now().UTC()
 	if err := session.ValidateAuthority(ctx, s.deps.Accounts, pending.Issue.UserID, pending.Issue.AuthVersion, session.KindAuthenticated, pending.Issue.Evidence); err != nil {
 		return Result{}, ErrInvalidCredentials
 	}
 	return Result{Issue: &pending.Issue}, nil
-}
-
-// DBContacts reads authenticated contact evidence through the existing envelope.
-type DBContacts struct {
-	Queries *db.Queries
-	Cipher  contactproof.Cipher
-}
-
-// Contact returns proof only when it matches the current destination.
-func (c DBContacts) Contact(ctx context.Context, id uuid.UUID, channel string) (*contactproof.Evidence, error) {
-	return contactproof.Read(ctx, c.Queries, c.Cipher, id, channel)
 }

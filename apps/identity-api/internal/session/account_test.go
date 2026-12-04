@@ -122,7 +122,7 @@ func (a *testEvidenceAccountState) WithActiveEvidence(ctx context.Context, id st
 }
 
 func TestCurrentMFAPolicyAtIssuanceUseAndRenewal(t *testing.T) {
-	for _, method := range []string{MethodPassword, MethodContactCode, MethodPasskey, ""} {
+	for _, method := range []string{MethodPassword, MethodPasskey, ""} {
 		t.Run(method, func(t *testing.T) {
 			now := time.Now().UTC()
 			manager := newTestManager(t, &now)
@@ -136,12 +136,6 @@ func TestCurrentMFAPolicyAtIssuanceUseAndRenewal(t *testing.T) {
 				}
 			}
 			params := IssueParams{UserID: "subject", AuthVersionSet: true, Evidence: evidence}
-			if method == MethodContactCode {
-				if _, err := manager.Issue(httptest.NewRecorder(), params); !errors.Is(err, ErrAccountIneligible) {
-					t.Fatal("contact context was optional")
-				}
-				params.CheckPrimaryFactor = func(ctx context.Context) error { return ctx.Err() }
-			}
 			w := httptest.NewRecorder()
 			issued, err := manager.Issue(w, params)
 			if err != nil || issued.Evidence != evidence {

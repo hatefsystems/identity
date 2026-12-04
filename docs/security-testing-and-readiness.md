@@ -364,6 +364,39 @@ checksum-bound API image
 `sha256:279c92437992164b161c77f4ae6d570af21b092041ffe80854da180de3538347`.
 Compose, frontend and quality checks passed.
 
+## T20 Contact Ownership Without Login
+
+**T20-C01 remains open.** The implementation base is `faee40ed5b07bc315470b291132d0e5dec6a6647`.
+T14, T19 and T19A were merged via PRs #13, #14 and #15; the verified T16A
+foundation came from PR #12 under approved CP02 revision 1. T19A's verified PR
+run passed. The [latest main run](https://github.com/hatefsystems/identity/actions/runs/47301334562)
+passed 32 jobs, failed exact-image registration browser acceptance in
+`flow-desktop-light` before an observed API reply, and did not publish. That
+failure is baseline evidence, not a T20 result or a waiver.
+
+| Baseline finding | Surface | T20 boundary |
+| --- | --- | --- |
+| High: contact proof as primary | [Legacy HTTP login](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/server/login.go#L18-L106) mounted request/verify and the [coordinator](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/login/service.go#L203-L299) returned a cookie issue or `mfa_required` from `contact_code`. | Retire both routes and the internal contact login purpose. Keep only admitted ownership writers and consumers. |
+| High: historical MFA promotion | The [pending reader](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/login/pending.go#L114-L132) accepted the historical contact binding. [MFA completion](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/login/service.go#L301-L359) could complete it with TOTP even after new login was disabled. | Reject the historical shape and untyped contact evidence before independent factor or replay work. Keep typed primary-bound TOTP. |
+| High: historical normal authority | [Session issuance and cookie lookup](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/session/manager.go#L172-L237), [owner/SID lookup](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/session/manager.go#L288-L302) and [token parent lookup](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/oidc/token/service.go#L622-L637) accepted live contact-origin parents. Admin separately denied their factor eligibility. | Reject contact-primary issuance, cookie and owner/SID resolution, activity, human token parent admission and Step-up. The Redis record's evidence is not upgraded. |
+| Medium: misleading login client | The [login view](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/web/app/_components/login.tsx#L21-L84) and [coordinator](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/web/app/_lib/portal/login-coordinator.ts#L61-L86) offered delivered code and treated its response as sign-in or MFA. | Remove the branch in both catalogs and client. Keep explicit primary choices, and no unavailable reset or ARC handoff. |
+
+The private protobuf service has no contact-login method. Named passkey and the
+alternate WebAuthn session issuer require a passkey assertion; the shared
+session guard is still decisive. OAuth authorization redirects do not by
+themselves issue a code; user-code exchange, refresh, and private gRPC token
+validation must all reject retired parents. Tested contact-record restoration is
+not a claim that arbitrary compromise of the trusted legacy Redis session store
+cannot fabricate unrelated primary evidence. The primary SQL authority and
+independent restore acceptance remain T16A/T21A/T42D work, not enabled here.
+
+Retain the exact login and ownership fault results on the implementation SHA.
+In particular GATE03's automated layouts, keyboard and privacy evidence cannot
+stand in for independent Persian wording, native assistive technology/zoom or
+physical-device observations. Deployed ingress and actual provider receipts are
+not implied by disposable captured delivery. Do not close T20-C01 on prior
+T14/T19/T19A results or on a green shared workflow alone.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

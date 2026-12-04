@@ -54,9 +54,6 @@ type IssueParams struct {
 	Evidence       Evidence
 	// PreauthDeadline is the original deadline for MFA completion, when used.
 	PreauthDeadline time.Time
-	// CheckPrimaryFactor revalidates mutable first-factor context under the same
-	// account lock as creation. It is not persisted as authentication evidence.
-	CheckPrimaryFactor func(context.Context) error `json:"-"`
 	// UserID is the authenticated subject the session belongs to (required).
 	UserID string
 	// IP is the client source address at authentication time.
@@ -126,17 +123,19 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 		return Session{}, ErrMissingUserID
 	}
 
-	token, hash, err := NewToken()
-	if err != nil {
-		return Session{}, err
-	}
-
 	kind := p.Kind
 	if kind == "" {
 		kind = KindAuthenticated
 	}
 	if kind != KindAuthenticated && kind != KindRecoveryEnrollment {
 		return Session{}, fmt.Errorf("session: unsupported kind %q", kind)
+	}
+	if !p.Evidence.admitsSession(kind) {
+		return Session{}, ErrAccountIneligible
+	}
+	token, hash, err := NewToken()
+	if err != nil {
+		return Session{}, err
 	}
 
 	now := m.now()
@@ -177,14 +176,6 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 		if !p.PreauthDeadline.IsZero() && !m.now().Before(p.PreauthDeadline) {
 			return ErrAccountIneligible
 		}
-		if p.Evidence.PrimaryMethod == MethodContactCode && p.CheckPrimaryFactor == nil {
-			return ErrAccountIneligible
-		}
-		if p.CheckPrimaryFactor != nil {
-			if err := p.CheckPrimaryFactor(ctx); err != nil {
-				return err
-			}
-		}
 		return m.store.Create(ctx, hash, s)
 	}
 	if m.accounts != nil {
@@ -222,7 +213,7 @@ func (m *Manager) Resolve(r *http.Request) (Session, error) {
 	if !validSession(s) {
 		return Session{}, ErrStoreUnavailable
 	}
-	if expired(s, m.now()) {
+	if !s.Evidence.admitsSession(s.Kind) || expired(s, m.now()) {
 		return Session{}, ErrSessionNotFound
 	}
 	if m.accounts != nil {
@@ -296,7 +287,7 @@ func (m *Manager) LookupByID(ctx context.Context, userID, sessionID string) (Ses
 	if !validSession(s) || s.UserID != userID || s.ID != sessionID {
 		return Session{}, ErrStoreUnavailable
 	}
-	if expired(s, m.now()) {
+	if !s.Evidence.admitsSession(s.Kind) || expired(s, m.now()) {
 		return Session{}, ErrSessionNotFound
 	}
 	return s, nil

@@ -76,7 +76,7 @@ func contactSQLFixture(t *testing.T) (*pgxpool.Pool, *contactadmission.Store) {
 }
 
 func TestContactSMSSharesSignupSpendAndStrictSQLPolicyIntegration(t *testing.T) {
-	for _, purpose := range []string{PurposeLogin, PurposeAccountDeletion} {
+	for _, purpose := range []string{PurposePasswordChange, PurposeAccountDeletion} {
 		for _, signupFirst := range []bool{false, true} {
 			order := "contact-first"
 			if signupFirst {
@@ -84,7 +84,8 @@ func TestContactSMSSharesSignupSpendAndStrictSQLPolicyIntegration(t *testing.T) 
 			}
 			t.Run(purpose+"/"+order, func(t *testing.T) {
 				pool, admission := contactSQLFixture(t)
-				f := newDeletionFixture(t, Config{}, &smsotp.Config{CodeTTL: time.Minute, MaxAttempts: 1, LockoutTTL: 30 * time.Minute, SignupEnabled: true, SignupStore: admission, GlobalPerDay: 2, MaxPendingSignup: 2})
+				password := &captureSender{}
+				f := newDeletionFixture(t, Config{}, &smsotp.Config{CodeTTL: time.Minute, MaxAttempts: 1, LockoutTTL: 30 * time.Minute, SignupEnabled: true, SignupStore: admission, GlobalPerDay: 2, MaxPendingSignup: 2, PasswordChangeSender: smsSender{password}})
 				store, err := NewSQLStore(admission)
 				if err != nil {
 					t.Fatal(err)
@@ -94,14 +95,14 @@ func TestContactSMSSharesSignupSpendAndStrictSQLPolicyIntegration(t *testing.T) 
 					if purpose == PurposeAccountDeletion {
 						return f.svc.RequestDeletion(t.Context(), f.binding, channel, destination, f.evidence, "198.51.100.8")
 					}
-					return f.svc.Request(t.Context(), f.id, 9, f.jkt, channel, destination, "198.51.100.8")
+					return f.requestPassword(channel, destination, "198.51.100.8")
 				}
 				verify := func(handle, code string) error {
 					if purpose == PurposeAccountDeletion {
 						_, err := f.svc.VerifyDeletion(t.Context(), f.binding, handle, code)
 						return err
 					}
-					_, err := f.svc.Verify(t.Context(), handle, f.jkt, code)
+					_, err := f.verifyPassword(handle, code)
 					return err
 				}
 				const phone = "+989123456789"
@@ -139,8 +140,12 @@ func TestContactSMSSharesSignupSpendAndStrictSQLPolicyIntegration(t *testing.T) 
 				if err != nil || rec.MaxAttempts != 1 || rec.LockoutTTL != 30*time.Minute || time.Until(expires) > time.Minute {
 					t.Fatal("contact issuance loosened its frozen SMS policy", err)
 				}
-				if purpose == PurposeAccountDeletion && (f.sms.calls() != 0 || f.text.calls() != 1) {
-					t.Fatal("deletion used the sign-in sender")
+				wantDeletion, wantPassword := 1, 0
+				if purpose == PurposePasswordChange {
+					wantDeletion, wantPassword = 0, 1
+				}
+				if f.sms.calls() != 0 || f.text.calls() != wantDeletion || password.calls() != wantPassword {
+					t.Fatal("contact proof used another purpose's sender")
 				}
 				if _, err := signup(); err != smsotp.ErrRateLimited {
 					t.Fatal("signup did not share contact destination spend", err)
@@ -152,8 +157,11 @@ func TestContactSMSSharesSignupSpendAndStrictSQLPolicyIntegration(t *testing.T) 
 				if err := pool.QueryRow(t.Context(), `SELECT extract(epoch FROM expires-charged)::int FROM session_auth.admission_charge WHERE budget='contact-lockout'`).Scan(&seconds); err != nil || seconds != 1800 {
 					t.Fatal("shared SQL lockout lost the captured duration", err)
 				}
-				if _, _, err := f.svc.Request(t.Context(), f.id, 9, f.jkt, ChannelSMS, phone, "198.51.100.8"); err != ErrLockedOut {
-					t.Fatal("login did not share the lockout", err)
+				if _, _, err := f.requestPassword(ChannelSMS, phone, "198.51.100.8"); err != ErrLockedOut {
+					t.Fatal("password change did not share the lockout", err)
+				}
+				if _, _, err := f.svc.RequestDeletion(t.Context(), f.binding, ChannelSMS, phone, f.evidence, "198.51.100.8"); err != ErrLockedOut {
+					t.Fatal("deletion did not share the lockout", err)
 				}
 				if _, err := signup(); err != smsotp.ErrLockedOut {
 					t.Fatal("signup did not share the lockout", err)
@@ -232,15 +240,16 @@ func realRedisFixture(t *testing.T, cfg Config) (fixture, string) {
 	}
 	store.client = namespacedRedis{client, prefix}
 	email := &captureSender{}
+	cfg.PasswordChangeEmail = email
 	cfg.HashKey = []byte(strings.Repeat("k", 32))
-	svc, err := New(cfg, store, nil, email)
+	svc, err := New(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return fixture{ctx: ctx, client: client, store: store, svc: svc, email: email, id: uuid.New(), jkt: capability(1)}, prefix
 }
 
-func TestContactLoginRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T) {
+func TestContactPasswordChangeRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T) {
 	f, prefix := realRedisFixture(t, Config{})
 	handle, expires := f.request(t, ChannelEmail, "owner@example.test")
 	code := f.email.last().code
@@ -248,7 +257,9 @@ func TestContactLoginRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T)
 	if err != nil || !rec.ExpiresAt.Equal(expires) {
 		t.Fatal("stored expiry differs from original response")
 	}
-	if _, err := f.svc.Verify(f.ctx, handle, capability(2), code); err != ErrNoActiveCode {
+	foreign := f.passwordBinding()
+	foreign.JKT = capability(2)
+	if _, err := f.svc.VerifyPasswordChange(f.ctx, foreign, handle, code); err != ErrNoActiveCode {
 		t.Fatal("foreign browser accepted")
 	}
 	for _, purpose := range []string{"signup", "enrollment"} {
@@ -257,7 +268,7 @@ func TestContactLoginRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T)
 		if err := f.client.HSet(f.ctx, prefix+challengePrefix+handle, "payload", recordPayload(other)).Err(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.svc.Verify(f.ctx, handle, f.jkt, code); err != ErrNoActiveCode {
+		if _, err := f.verifyPassword(handle, code); err != ErrNoActiveCode {
 			t.Fatal("foreign proof purpose accepted")
 		}
 	}
@@ -276,8 +287,8 @@ func TestContactLoginRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T)
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
-			result, err := f.svc.Verify(f.ctx, handle, f.jkt, code)
-			if err == nil && result != rec.Result {
+			result, err := f.verifyPassword(handle, code)
+			if err == nil && result != rec {
 				err = ErrInvalid
 			}
 			results <- err
@@ -298,14 +309,14 @@ func TestContactLoginRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T)
 	}
 }
 
-func TestContactLoginRealRedisOriginalExpiryAndAttemptLimitIntegration(t *testing.T) {
+func TestContactPasswordChangeRealRedisOriginalExpiryAndAttemptLimitIntegration(t *testing.T) {
 	f, prefix := realRedisFixture(t, Config{CodeTTL: time.Second})
 	handle, expires := f.request(t, ChannelEmail, "owner@example.test")
 	if err := f.client.PExpire(f.ctx, prefix+challengePrefix+handle, 3*time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Until(expires) + 10*time.Millisecond)
-	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, f.email.last().code); err != ErrNoActiveCode {
+	if _, err := f.verifyPassword(handle, f.email.last().code); err != ErrNoActiveCode {
 		t.Fatal("extended Redis TTL bypassed original deadline")
 	}
 	f, prefix = realRedisFixture(t, Config{})
@@ -316,25 +327,25 @@ func TestContactLoginRealRedisOriginalExpiryAndAttemptLimitIntegration(t *testin
 		if i == 2 {
 			want = ErrLockedOut
 		}
-		if _, err := f.svc.Verify(f.ctx, handle, f.jkt, "invalid"); err != want {
+		if _, err := f.verifyPassword(handle, "invalid"); err != want {
 			t.Fatal("real Redis failed bounded attempt accounting")
 		}
 		if i < 2 && f.client.PTTL(f.ctx, prefix+challengePrefix+handle).Val() > before {
 			t.Fatal("failed attempt extended expiry")
 		}
 	}
-	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, f.email.last().code); err != ErrNoActiveCode {
+	if _, err := f.verifyPassword(handle, f.email.last().code); err != ErrNoActiveCode {
 		t.Fatal("exhausted challenge authenticated")
 	}
 }
 
-func TestContactLoginRealRedisAtomicQuotasAndCapacityIntegration(t *testing.T) {
+func TestContactPasswordChangeRealRedisAtomicQuotasAndCapacityIntegration(t *testing.T) {
 	f, prefix := realRedisFixture(t, Config{MaxPending: 2, PerDestinationPerMinute: 2, PerSourcePerHour: 100})
 	results := make(chan error, 15)
 	var wg sync.WaitGroup
 	for range 15 {
 		wg.Go(func() {
-			_, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8")
+			_, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "203.0.113.8")
 			results <- err
 		})
 	}
@@ -353,13 +364,13 @@ func TestContactLoginRealRedisAtomicQuotasAndCapacityIntegration(t *testing.T) {
 	}
 }
 
-func TestContactLoginRealRedisUnknownCommittedConsumeIntegration(t *testing.T) {
+func TestContactPasswordChangeRealRedisUnknownCommittedConsumeIntegration(t *testing.T) {
 	f, prefix := realRedisFixture(t, Config{})
 	handle, _ := f.request(t, ChannelEmail, "owner@example.test")
 	client := &uncertainRedis{Cmdable: f.store.client, script: consumeScript}
 	f.store.client = client
-	result, err := f.svc.Verify(f.ctx, handle, f.jkt, f.email.last().code)
-	if err != ErrOutcomeUnknown || result.AccountID != uuid.Nil || client.calls != 1 || f.client.Exists(f.ctx, prefix+challengePrefix+handle).Val() != 0 {
+	result, err := f.verifyPassword(handle, f.email.last().code)
+	if err != ErrOutcomeUnknown || result != (Record{}) || client.calls != 1 || f.client.Exists(f.ctx, prefix+challengePrefix+handle).Val() != 0 {
 		t.Fatal("unknown committed consume retried, restored proof or granted authority")
 	}
 }
@@ -374,19 +385,20 @@ func realDeletionFixture(t *testing.T, cfg Config) (deletionFixture, string) {
 
 func TestContactDeletionRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing.T) {
 	f, prefix := realDeletionFixture(t, Config{PerDestinationPerMinute: 2})
-	login, _ := f.request(t, ChannelEmail, "owner@example.test")
-	loginCode := f.email.last().code
+	f.binding = f.passwordBinding()
+	password, _ := f.request(t, ChannelEmail, "owner@example.test")
+	passwordCode := f.email.last().code
 	handle, expires := f.requestDeletion(t, ChannelEmail, "owner@example.test")
 	code := f.mail.last().code
 	rec, err := f.store.Get(f.ctx, handle)
 	if err != nil || !rec.ExpiresAt.Equal(expires) || rec.ContactBinding != f.evidence || rec.SessionID != f.binding.SessionID {
 		t.Fatal("deletion record did not freeze exact original bindings/deadline")
 	}
-	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, code); err != ErrNoActiveCode {
-		t.Fatal("deletion record authorized login")
+	if _, err := f.verifyPassword(handle, code); err != ErrNoActiveCode {
+		t.Fatal("deletion record authorized password change")
 	}
-	if _, err := f.svc.VerifyDeletion(f.ctx, f.binding, login, loginCode); err != ErrNoActiveCode {
-		t.Fatal("login record authorized deletion")
+	if _, err := f.svc.VerifyDeletion(f.ctx, f.binding, password, passwordCode); err != ErrNoActiveCode {
+		t.Fatal("password-change record authorized deletion")
 	}
 	for _, field := range []string{"account", "version", "session", "jkt"} {
 		binding := f.binding
@@ -428,7 +440,7 @@ func TestContactDeletionRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing
 	if err := f.client.HSet(f.ctx, prefix+challengePrefix+handle, "payload", recordPayload(rec)).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if f.client.HGet(f.ctx, prefix+challengePrefix+handle, "attempts").Val() != "0" || f.client.HGet(f.ctx, prefix+challengePrefix+login, "attempts").Val() != "0" {
+	if f.client.HGet(f.ctx, prefix+challengePrefix+handle, "attempts").Val() != "0" || f.client.HGet(f.ctx, prefix+challengePrefix+password, "attempts").Val() != "0" {
 		t.Fatal("foreign binding/purpose spent an attempt")
 	}
 	results := make(chan error, 20)
@@ -452,8 +464,8 @@ func TestContactDeletionRealRedisBoundSnapshotAndOneWinnerIntegration(t *testing
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.svc.Verify(f.ctx, login, f.jkt, loginCode); err != nil {
-		t.Fatal("deletion consumption affected independent login")
+	if _, err := f.verifyPassword(password, passwordCode); err != nil {
+		t.Fatal("deletion consumption affected independent password change")
 	}
 	if winners != 1 || f.client.Exists(f.ctx, prefix+challengePrefix+handle).Val() != 0 || f.client.ZCard(f.ctx, prefix+capacityKey).Val() != 0 {
 		t.Fatal("real Redis deletion completion did not have one atomic winner")
@@ -488,8 +500,8 @@ func TestContactDeletionRealRedisConcurrentAttemptsAndSharedLockoutIntegration(t
 	if wrong != 2 || exhausted != 1 || f.client.Exists(f.ctx, prefix+challengePrefix+handle).Val() != 0 || f.client.ZCard(f.ctx, prefix+capacityKey).Val() != 0 {
 		t.Fatal("real Redis deletion concurrent attempts exceeded captured limit")
 	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
-		t.Fatal("login bypassed deletion lockout")
+	if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
+		t.Fatal("password change bypassed deletion lockout")
 	}
 	if _, _, err := f.svc.RequestDeletion(f.ctx, f.binding, ChannelEmail, "owner@example.test", f.evidence, "198.51.100.8"); err != ErrLockedOut {
 		t.Fatal("deletion bypassed shared destination lockout")
@@ -504,7 +516,7 @@ func TestContactDeletionRealRedisMixedPurposeQuotasAndCapacityIntegration(t *tes
 		wg.Go(func() {
 			var err error
 			if i%2 == 0 {
-				_, _, err = f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8")
+				_, _, err = f.requestPassword(ChannelEmail, "owner@example.test", "203.0.113.8")
 			} else {
 				_, _, err = f.svc.RequestDeletion(f.ctx, f.binding, ChannelEmail, "owner@example.test", f.evidence, "203.0.113.8")
 			}

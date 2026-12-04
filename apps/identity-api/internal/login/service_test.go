@@ -16,8 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
@@ -128,24 +126,6 @@ func (v *loginTOTP) VerifyEnabledCode(_ context.Context, _ uuid.UUID, code strin
 	return nil
 }
 
-type loginContacts struct{ proof *contactproof.Evidence }
-
-func (c *loginContacts) Contact(_ context.Context, _ uuid.UUID, _ string) (*contactproof.Evidence, error) {
-	return c.proof, nil
-}
-
-type loginSender struct {
-	code  string
-	calls int
-	err   error
-}
-
-func (s *loginSender) SendCode(_ context.Context, _, code string, _ time.Time) error {
-	s.code = code
-	s.calls++
-	return s.err
-}
-
 type loginFixture struct {
 	svc      *Service
 	users    *loginUsers
@@ -252,18 +232,13 @@ func TestPasswordCredentialConfigurationsAndGenericFailures(t *testing.T) {
 }
 
 func TestPrepareRequiresCapturedAuthorityAndPreservesPrimaryMethod(t *testing.T) {
-	for _, method := range []string{session.MethodPassword, session.MethodContactCode, session.MethodPasskey} {
+	for _, method := range []string{session.MethodPassword, session.MethodPasskey} {
 		t.Run(method, func(t *testing.T) {
 			f := newLoginFixture(t)
 			f.users.user.IsMfaEnabled = true
 			authenticatedAt := time.Now().UTC().Truncate(time.Millisecond)
 			f.svc.now = func() time.Time { return authenticatedAt }
-			var first Result
-			if method == session.MethodContactCode {
-				first, _ = f.verifyContact(t)
-			} else {
-				first = f.prepare(t, method)
-			}
+			first := f.prepare(t, method)
 			if first.Issue != nil || first.Preauthentication == "" || first.ExpiresAt.After(time.Now().Add(5*time.Minute)) {
 				t.Fatal("MFA first factor issued session or extended deadline")
 			}
@@ -272,17 +247,15 @@ func TestPrepareRequiresCapturedAuthorityAndPreservesPrimaryMethod(t *testing.T)
 			if err != nil || result.Issue == nil || result.Preauthentication != "" {
 				t.Fatalf("MFA completion: %v", err)
 			}
-			if e := result.Issue.Evidence; e.PrimaryMethod != method || !e.TOTP || !e.TOTPSet || !e.AuthenticatedAt.Equal(authenticatedAt) || method == session.MethodContactCode && e.AdminEligible() {
-				t.Fatal("MFA rewrote first factor or fabricated administrative evidence")
+			e := result.Issue.Evidence
+			if e.PrimaryMethod != method || !e.TOTP || !e.TOTPSet || !e.AuthenticatedAt.Equal(authenticatedAt) {
+				t.Fatal("MFA rewrote the first factor or lost TOTP evidence")
 			}
-			if method != session.MethodContactCode {
-				e := result.Issue.Evidence
-				if !e.Admits(session.ProfileNormal, true, false) || e.Earned.TOTPVerifiedAt.Before(authenticatedAt) ||
-					e.Earned.TOTPStep != e.Earned.TOTPVerifiedAt.Unix()/30 ||
-					!e.Earned.CompletedAt.Equal(authenticatedAt.Add(30*time.Second)) ||
-					!result.Issue.PreauthDeadline.Equal(first.ExpiresAt) {
-					t.Fatal("typed completion did not preserve primary, actual TOTP, completion and deadline")
-				}
+			if !e.Admits(session.ProfileNormal, true, false) || e.Earned.TOTPVerifiedAt.Before(authenticatedAt) ||
+				e.Earned.TOTPStep != e.Earned.TOTPVerifiedAt.Unix()/30 ||
+				!e.Earned.CompletedAt.Equal(authenticatedAt.Add(30*time.Second)) ||
+				!result.Issue.PreauthDeadline.Equal(first.ExpiresAt) {
+				t.Fatal("typed completion did not preserve primary, actual TOTP, completion and deadline")
 			}
 			result, err = f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
 			if !errors.Is(err, ErrChallengeExpired) {
@@ -418,68 +391,6 @@ func TestMFAConcurrentCompletionHasSingleWinner(t *testing.T) {
 	}
 }
 
-func TestContactCodeDecoysAndCurrentDestinationRecheck(t *testing.T) {
-	for _, scenario := range []string{"password_only", "passkey_only", "dual", "missing", "unverified", "disabled_sms", "unknown_delivery", "changed_contact", "changed_version"} {
-		t.Run(scenario, func(t *testing.T) {
-			f := newLoginFixture(t)
-			store, err := contactcode.NewRedisStore(f.client)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sender := &loginSender{}
-			codes, err := contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("k", 32))}, store, nil, sender)
-			if err != nil {
-				t.Fatal(err)
-			}
-			contacts := &loginContacts{proof: &contactproof.Evidence{AccountID: f.users.user.ID, Channel: contactproof.Email, Destination: "owned@example.invalid"}}
-			f.svc.deps.Codes, f.svc.deps.Contacts = codes, contacts
-			name, channel := "fixture_user", contactcode.ChannelEmail
-			if scenario == "missing" {
-				name = "absent_user"
-			}
-			if scenario == "unverified" {
-				contacts.proof = nil
-			}
-			if scenario == "disabled_sms" {
-				channel = contactcode.ChannelSMS
-			}
-			if scenario == "unknown_delivery" {
-				sender.err = errors.New("transport result unknown")
-			}
-			handle, deadline, err := f.svc.RequestCode(t.Context(), name, channel, testCapability('b'), "203.0.113.8")
-			if err != nil || len(handle) != 43 || deadline.IsZero() {
-				t.Fatalf("nonuniform request response: %v", err)
-			}
-			if scenario == "changed_contact" {
-				contacts.proof.Destination = "new@example.invalid"
-			}
-			if scenario == "changed_version" {
-				f.users.user.AuthVersion++
-			}
-			result, err := f.svc.VerifyCode(t.Context(), handle, testCapability('b'), sender.code)
-			switch scenario {
-			case "password_only", "passkey_only", "dual":
-				if err != nil || result.Issue == nil || result.Issue.UserID != f.users.user.ID.String() || result.Issue.Evidence.PrimaryMethod != session.MethodContactCode || result.Issue.Evidence.AdminEligible() {
-					t.Fatalf("contact account/method binding: %v", err)
-				}
-			case "changed_contact", "changed_version":
-				if !errors.Is(err, ErrInvalidCredentials) {
-					t.Fatalf("changed contact/authority accepted: %v", err)
-				}
-				requireNoAuthority(t, result)
-			default:
-				if !errors.Is(err, ErrChallengeExpired) {
-					t.Fatalf("decoy created authority: %v", err)
-				}
-				requireNoAuthority(t, result)
-			}
-			if scenario == "unknown_delivery" && sender.calls != 1 {
-				t.Fatal("unknown delivery retried")
-			}
-		})
-	}
-}
-
 func TestLoginRateLimitFailsClosedBeforeLookup(t *testing.T) {
 	for _, fault := range []string{"denied", "unknown"} {
 		t.Run(fault, func(t *testing.T) {
@@ -496,114 +407,6 @@ func TestLoginRateLimitFailsClosedBeforeLookup(t *testing.T) {
 				t.Fatalf("rate-limit admission: %v", err)
 			}
 			requireNoAuthority(t, result)
-		})
-	}
-}
-
-func (f *loginFixture) verifyContact(t *testing.T) (Result, *loginContacts) {
-	t.Helper()
-	store, err := contactcode.NewRedisStore(f.client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sender := &loginSender{}
-	codes, err := contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("k", 32))}, store, nil, sender)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contacts := &loginContacts{proof: &contactproof.Evidence{AccountID: f.users.user.ID, Channel: contactproof.Email, Destination: "original@example.invalid"}}
-	f.svc.deps.Codes, f.svc.deps.Contacts = codes, contacts
-	handle, _, err := f.svc.RequestCode(t.Context(), "fixture_user", contactcode.ChannelEmail, testCapability('b'), "203.0.113.8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := f.svc.VerifyCode(t.Context(), handle, testCapability('b'), sender.code)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return result, contacts
-}
-
-func TestContactCodeOriginalBindingSurvivesPendingAndMFA(t *testing.T) {
-	f := newLoginFixture(t)
-	f.users.user.IsMfaEnabled = true
-	first, contacts := f.verifyContact(t)
-	if first.Issue != nil || first.Preauthentication == "" {
-		t.Fatal("contact first factor did not require MFA")
-	}
-	key, err := pendingKey(first.Preauthentication)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stored Pending
-	if err := json.Unmarshal([]byte(f.redis.HGet(key, "payload")), &stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored.Contact == nil || stored.Contact.Channel != contactproof.Email || stored.Contact.Destination != contacts.proof.Destination || stored.Issue.CheckPrimaryFactor != nil {
-		t.Fatal("private pending state lost original contact binding or serialized an issuance callback")
-	}
-	result, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
-	if err != nil || result.Issue == nil || result.Issue.CheckPrimaryFactor == nil {
-		t.Fatalf("MFA did not reconstruct final primary-factor check: %v", err)
-	}
-	if result.Issue.Evidence.PrimaryMethod != session.MethodContactCode || !result.Issue.Evidence.TOTP {
-		t.Fatal("MFA changed the contact authentication method")
-	}
-	if err := result.Issue.CheckPrimaryFactor(t.Context()); err != nil {
-		t.Fatalf("unchanged contact failed final check: %v", err)
-	}
-	contacts.proof.Destination = "replacement@example.invalid"
-	if err := result.Issue.CheckPrimaryFactor(t.Context()); err == nil {
-		t.Fatal("MFA restamped the original contact binding with a replacement destination")
-	}
-}
-
-func TestContactCodeChangedOrRevokedBeforeMFACompletion(t *testing.T) {
-	for _, change := range []string{"destination_changed", "evidence_revoked"} {
-		t.Run(change, func(t *testing.T) {
-			f := newLoginFixture(t)
-			f.users.user.IsMfaEnabled = true
-			first, contacts := f.verifyContact(t)
-			if change == "destination_changed" {
-				contacts.proof.Destination = "replacement@example.invalid"
-			} else {
-				contacts.proof = nil
-			}
-			result, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
-			if !errors.Is(err, ErrInvalidCredentials) {
-				t.Fatalf("invalidated contact still completed MFA: %v", err)
-			}
-			requireNoAuthority(t, result)
-			if f.users.user.AuthVersion != 7 {
-				t.Fatal("test invalidation advanced account authority instead of checking the contact")
-			}
-		})
-	}
-}
-
-func TestContactCodeReturnedIssueRechecksCurrentProofAndExcludesCallbackFromJSON(t *testing.T) {
-	for _, change := range []string{"destination_changed", "evidence_revoked"} {
-		t.Run(change, func(t *testing.T) {
-			f := newLoginFixture(t)
-			result, contacts := f.verifyContact(t)
-			if result.Issue == nil || result.Issue.CheckPrimaryFactor == nil {
-				t.Fatal("normal contact verification omitted final issuance check")
-			}
-			encoded, err := json.Marshal(result.Issue)
-			if err != nil || strings.Contains(string(encoded), "CheckPrimaryFactor") {
-				t.Fatalf("process-local final check leaked into serialized state: %v", err)
-			}
-			if err := result.Issue.CheckPrimaryFactor(t.Context()); err != nil {
-				t.Fatalf("unchanged proof rejected: %v", err)
-			}
-			if change == "destination_changed" {
-				contacts.proof.Destination = "replacement@example.invalid"
-			} else {
-				contacts.proof = nil
-			}
-			if err := result.Issue.CheckPrimaryFactor(t.Context()); err == nil {
-				t.Fatal("returned issuance parameters retained revoked contact authority")
-			}
 		})
 	}
 }
@@ -650,36 +453,68 @@ func TestLoginEquivalentUsernameSpellingsShareTenPerMinuteBudget(t *testing.T) {
 	}
 }
 
-func TestContactCodePrepareRejectsMissingOriginalBinding(t *testing.T) {
-	f := newLoginFixture(t)
-	result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: time.Now().UTC()}})
-	if !errors.Is(err, ErrInvalidCredentials) {
-		t.Fatalf("synthetic contact evidence without a consumed binding accepted: %v", err)
+func TestPrepareRejectsIneligiblePrimaryEvidence(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name     string
+		evidence session.Evidence
+	}{
+		{"historical_contact_code", session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: now}},
+		{"typed_contact_code", session.PrimaryEvidence(session.MethodContactCode, session.UVNotApplicable, "fixture-credential", now)},
+		{"passkey_without_uv", session.PrimaryEvidence(session.MethodPasskey, session.UVNotVerified, "fixture-credential", now)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoginFixture(t)
+			f.users.user.IsMfaEnabled = true
+			result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: tc.evidence})
+			if !errors.Is(err, ErrInvalidCredentials) || len(f.redis.Keys()) != 0 {
+				t.Fatalf("ineligible evidence admitted to preauthentication: %v", err)
+			}
+			requireNoAuthority(t, result)
+		})
 	}
-	requireNoAuthority(t, result)
 }
 
-func TestContactCodePendingWithoutOriginalBindingCannotCompleteMFA(t *testing.T) {
-	f := newLoginFixture(t)
-	f.users.user.IsMfaEnabled = true
-	first, _ := f.verifyContact(t)
-	key, err := pendingKey(first.Preauthentication)
-	if err != nil {
-		t.Fatal(err)
+func TestCompleteMFARejectsHistoricalContactPendingBeforeTOTP(t *testing.T) {
+	const binding = `{"channel":"email","destination":"original@example.invalid"}`
+	for _, tc := range []struct {
+		name       string
+		contact    json.RawMessage
+		historical bool
+	}{
+		{"historical_with_binding", json.RawMessage(binding), true},
+		{"historical_without_binding", nil, true},
+		{"typed_with_binding_field", json.RawMessage(binding), false},
+		{"typed_with_null_binding_field", json.RawMessage(`null`), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoginFixture(t)
+			f.users.user.IsMfaEnabled = true
+			first := f.prepare(t, session.MethodPassword)
+			key, err := pendingKey(first.Preauthentication)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored Pending
+			if err := json.Unmarshal([]byte(f.redis.HGet(key, "payload")), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if tc.historical {
+				stored.Issue.Evidence = session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: stored.Issue.Evidence.AuthenticatedAt}
+			}
+			encoded, err := json.Marshal(struct {
+				Pending
+				Contact json.RawMessage `json:"contact,omitempty"`
+			}{stored, tc.contact})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.redis.HSet(key, "payload", string(encoded))
+			result, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
+			if !errors.Is(err, ErrChallengeExpired) || f.factor.calls.Load() != 0 {
+				t.Fatalf("retired preauthentication reached TOTP or session authority: %v", err)
+			}
+			requireNoAuthority(t, result)
+		})
 	}
-	var stored Pending
-	if err := json.Unmarshal([]byte(f.redis.HGet(key, "payload")), &stored); err != nil {
-		t.Fatal(err)
-	}
-	stored.Contact = nil
-	encoded, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.redis.HSet(key, "payload", string(encoded))
-	result, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
-	if !errors.Is(err, ErrChallengeExpired) || f.factor.calls.Load() != 0 {
-		t.Fatalf("missing original binding reached TOTP or session authority: %v", err)
-	}
-	requireNoAuthority(t, result)
 }

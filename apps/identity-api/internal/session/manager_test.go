@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -93,6 +94,52 @@ func TestManagerNeverSynthesizesOrRefreshesAuthenticationEvidence(t *testing.T) 
 		if _, err := manager.Issue(future, IssueParams{UserID: "subject", Evidence: Evidence{PrimaryMethod: MethodPasskey, UV: UVVerified, AuthenticatedAt: now.Add(time.Nanosecond)}}); !errors.Is(err, ErrAccountIneligible) || len(future.Result().Cookies()) != 0 {
 			t.Fatalf("future evidence admitted: %v", err)
 		}
+	}
+}
+
+func TestRetiredContactEvidenceCannotIssueOrResolveSession(t *testing.T) {
+	for _, totp := range []bool{false, true} {
+		t.Run("totp="+strconv.FormatBool(totp), func(t *testing.T) {
+			now := time.Now().UTC()
+			manager := newTestManager(t, &now)
+			evidence := Evidence{PrimaryMethod: MethodContactCode, UV: UVNotApplicable, TOTPSet: true, TOTP: totp, AuthenticatedAt: now}
+			for _, accounts := range []AccountState{nil, &testEvidenceAccountState{testAccountState: &testAccountState{active: true}, required: true}} {
+				manager.accounts = accounts
+				response := httptest.NewRecorder()
+				params := IssueParams{UserID: "subject", AuthVersionSet: true, Evidence: evidence}
+				if _, err := manager.Issue(response, params); !errors.Is(err, ErrAccountIneligible) || len(response.Result().Cookies()) != 0 {
+					t.Fatalf("retired evidence issued a session: %v", err)
+				}
+				if records, err := manager.List(t.Context(), params.UserID); err != nil || len(records) != 0 {
+					t.Fatalf("rejected evidence persisted authority: count=%d err=%v", len(records), err)
+				}
+			}
+
+			old := liveSession(now, "subject", "old-session")
+			old.Evidence, old.AuthVersionSet = evidence, true
+			token, hash, err := NewToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.store.Create(t.Context(), hash, old); err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			manager.cookie.Write(response, token)
+			request := requestWithCookies(response)
+			if _, err := manager.Authenticate(request); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("retired cookie resolved: %v", err)
+			}
+			if _, err := manager.LookupByID(t.Context(), old.UserID, old.ID); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("retired owner/SID resolved: %v", err)
+			}
+			if _, err := manager.renew(request, old); !errors.Is(err, ErrAccountIneligible) {
+				t.Fatalf("retired activity renewed: %v", err)
+			}
+			if stored, err := manager.store.Get(t.Context(), hash); err != nil || stored != old {
+				t.Fatalf("retired evidence or lifetime rewritten: %v", err)
+			}
+		})
 	}
 }
 

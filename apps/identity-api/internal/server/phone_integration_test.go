@@ -172,7 +172,7 @@ func contactIntegrationManager(t *testing.T, f *realPasswordFixture, cipher cont
 		if err != nil {
 			t.Fatal(err)
 		}
-		codes, err = contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("c", 32)), ContactChangeEmail: loginEmailCapture{f.delivery}, ContactRemovalEmail: loginEmailCapture{f.delivery}, ContactOwnershipEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, codeStore, sms, nil)
+		codes, err = contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("c", 32)), ContactChangeEmail: loginEmailCapture{f.delivery}, ContactRemovalEmail: loginEmailCapture{f.delivery}, ContactOwnershipEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, codeStore, sms)
 		if err != nil {
 			t.Fatal(err)
 		}

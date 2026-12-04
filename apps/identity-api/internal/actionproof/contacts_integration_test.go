@@ -169,7 +169,7 @@ func TestContactProofSQLTruthfulEmailOTPAndReaderShutdown(t *testing.T) {
 	}
 	store, _ := realContactProofStore(t, f)
 	deps := f.service.deps
-	deps.Codes, err = contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{3}, 32)}, store, nil, nil)
+	deps.Codes, err = contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{3}, 32)}, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

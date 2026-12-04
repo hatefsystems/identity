@@ -13,22 +13,19 @@ import (
 func TestPasswordChangePurposeChannelsBindingsAndSharedQuota(t *testing.T) {
 	for _, channel := range []string{ChannelEmail, ChannelSMS} {
 		t.Run(channel, func(t *testing.T) {
-			mail, text := &captureSender{}, &captureSender{}
-			f := newFixture(t, Config{PasswordChangeEmail: mail, PerDestinationPerMinute: 3}, &smsotp.Config{PasswordChangeSender: smsSender{text}}, true)
+			mail, text, deletion := &captureSender{}, &captureSender{}, &captureSender{}
+			f := newFixture(t, Config{PasswordChangeEmail: mail, DeletionEmail: deletion, PerDestinationPerMinute: 3}, &smsotp.Config{PasswordChangeSender: smsSender{text}, DeletionSender: smsSender{deletion}}, false)
 			binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
 			destination, sender := "owner@example.test", mail
 			if channel == ChannelSMS {
 				destination, sender = "+989123456789", text
 			}
-			if f.svc.DeletionChannelEnabled(channel) || !f.svc.PasswordChangeChannelEnabled(channel) {
-				t.Fatal("purpose-specific delivery enabled deletion or disabled password change")
+			if !f.svc.DeletionChannelEnabled(channel) || !f.svc.PasswordChangeChannelEnabled(channel) || f.svc.FirstPasskeyChannelEnabled(channel) {
+				t.Fatal("purpose-specific delivery channels were not isolated")
 			}
 			handle, expires, err := f.svc.RequestPasswordChange(f.ctx, binding, channel, destination, strings.Repeat("a", 64), "203.0.113.8")
-			if err != nil || sender.calls() != 1 || f.email.calls() != 0 || f.sms.calls() != 0 {
-				t.Fatal("password change used login delivery", err)
-			}
-			if _, err := f.svc.Verify(f.ctx, handle, f.jkt, sender.last().code); err != ErrNoActiveCode {
-				t.Fatal("password change authorized login")
+			if err != nil || sender.calls() != 1 || deletion.calls() != 0 || f.sms.calls() != 0 {
+				t.Fatal("password change used another purpose's delivery", err)
 			}
 			if _, err := f.svc.VerifyDeletion(f.ctx, binding, handle, sender.last().code); err != ErrNoActiveCode {
 				t.Fatal("password change authorized deletion")
@@ -59,26 +56,22 @@ func TestPasswordChangePurposeChannelsBindingsAndSharedQuota(t *testing.T) {
 			if _, err := f.svc.VerifyPasswordChange(f.ctx, binding, handle, sender.last().code); err != ErrNoActiveCode {
 				t.Fatal("password change replayed")
 			}
-			if channel == ChannelSMS {
-				if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, channel, destination, "198.51.100.8"); err != ErrRateLimited {
-					t.Fatal("login bypassed shared phone spend")
-				}
-			} else {
+			if channel == ChannelEmail {
 				f.svc.cfg.PerDestinationPerMinute = 1
-				if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, channel, destination, "198.51.100.8"); err != ErrRateLimited {
-					t.Fatal("login bypassed shared email spend")
-				}
+			}
+			if _, _, err := f.svc.RequestDeletion(f.ctx, binding, channel, destination, strings.Repeat("a", 64), "198.51.100.8"); err != ErrRateLimited || deletion.calls() != 0 {
+				t.Fatal("deletion bypassed shared password-change spend")
 			}
 		})
 	}
 }
 
 func TestPasswordChangeDisabledChannelsAndUnknownDelivery(t *testing.T) {
-	f := newFixture(t, Config{}, &smsotp.Config{}, true)
+	f := newFixture(t, Config{DeletionEmail: &captureSender{}}, &smsotp.Config{DeletionSender: smsSender{&captureSender{}}}, false)
 	binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
 	for _, channel := range []string{ChannelEmail, ChannelSMS, "unknown"} {
 		if f.svc.PasswordChangeChannelEnabled(channel) || f.svc.PasswordChangeChallengeTTL(channel) != 0 {
-			t.Fatal("login enabled password-change channel")
+			t.Fatal("another purpose enabled password-change channel")
 		}
 		if _, _, err := f.svc.RequestPasswordChange(f.ctx, binding, channel, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8"); err != ErrDisabled {
 			t.Fatal("disabled password-change channel issued authority")
@@ -107,7 +100,7 @@ func TestPasswordChangeOriginalDeadlineAndSharedLockout(t *testing.T) {
 	if _, err := f.svc.VerifyPasswordChange(f.ctx, binding, handle, mail.last().code); err != ErrNoActiveCode {
 		t.Fatal("Redis TTL extended original password-change deadline")
 	}
-	f = newFixture(t, Config{PasswordChangeEmail: mail}, nil, true)
+	f = newFixture(t, Config{PasswordChangeEmail: mail, DeletionEmail: &captureSender{}}, nil, false)
 	binding = DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
 	handle, _, err = f.svc.RequestPasswordChange(f.ctx, binding, ChannelEmail, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8")
 	if err != nil {
@@ -119,7 +112,7 @@ func TestPasswordChangeOriginalDeadlineAndSharedLockout(t *testing.T) {
 			t.Fatal("password change did not enforce shared attempt limit")
 		}
 	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
-		t.Fatal("login bypassed password-change lockout")
+	if _, _, err := f.svc.RequestDeletion(f.ctx, binding, ChannelEmail, "owner@example.test", strings.Repeat("a", 64), "198.51.100.8"); err != ErrLockedOut {
+		t.Fatal("deletion bypassed password-change lockout")
 	}
 }

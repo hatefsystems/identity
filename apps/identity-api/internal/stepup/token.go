@@ -75,6 +75,9 @@ func (s *Service) Mint(p MintParams) (string, time.Time, error) {
 
 // MintContext binds a grant to the version earned by authentication.
 func (s *Service) MintContext(ctx context.Context, p MintParams) (string, time.Time, error) {
+	if current, ok := session.FromContext(ctx); ok && current.Evidence.PrimaryMethod == session.MethodContactCode {
+		return "", time.Time{}, ErrAccountNotActive
+	}
 	if s.accounts == nil {
 		return s.mint(p)
 	}
@@ -228,7 +231,7 @@ func (s *Service) Validate(ctx context.Context, compact string, sess session.Ses
 	// Session binding: both halves matter. Matching only sub would let a grant
 	// earned in one session authorise an operation in another (e.g. a stale tab
 	// or a second device), which defeats the per-operation nature of the grant.
-	if sub != sess.UserID || sid != sess.ID {
+	if sub != sess.UserID || sid != sess.ID || sess.Evidence.PrimaryMethod == session.MethodContactCode {
 		return nil, ErrGrantNotForSession
 	}
 	var jkt string

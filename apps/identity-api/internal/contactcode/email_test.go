@@ -24,7 +24,7 @@ func (m *captureMail) Send(ctx context.Context, recipient string, message []byte
 
 func TestEmailReusesTransportAndExactRecipientWithoutSignupCapability(t *testing.T) {
 	transport := &captureMail{}
-	email, err := NewEmail("security@example.test", transport)
+	email, err := NewContactOwnershipEmail("security@example.test", transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +46,17 @@ func TestEmailReusesTransportAndExactRecipientWithoutSignupCapability(t *testing
 func TestEmailValidationDoesNotSubmit(t *testing.T) {
 	transport := &captureMail{}
 	for _, from := range []string{"", "bad", "security@example.test\r\nBcc: owner@example.test", "\u0645\u0627\u0644\u06a9@example.test"} {
-		if _, err := NewEmail(from, transport); err != ErrInvalid {
+		if _, err := NewContactOwnershipEmail(from, transport); err != ErrInvalid {
 			t.Fatal("unsafe system sender accepted")
 		}
 	}
-	if _, err := NewEmail("security@example.test", nil); err != ErrInvalid {
+	if _, err := NewContactOwnershipEmail("security@example.test", nil); err != ErrInvalid {
 		t.Fatal("missing SMTP transport accepted")
 	}
-	email, _ := NewEmail("security@example.test", transport)
+	if err := (&Email{from: "security@example.test", transport: transport, purpose: PurposeLogin}).SendCode(t.Context(), "owner@example.test", "000042", time.Now().Add(time.Minute)); err != ErrInvalid {
+		t.Fatal("retired purpose submitted to SMTP")
+	}
+	email, _ := NewContactOwnershipEmail("security@example.test", transport)
 	for _, code := range []string{"", "12345", "1234567", "12 456", "\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6"} {
 		if err := email.SendCode(context.Background(), "owner@example.test", code, time.Now().Add(time.Minute)); err != ErrInvalid {
 			t.Fatal("invalid code submitted to SMTP")

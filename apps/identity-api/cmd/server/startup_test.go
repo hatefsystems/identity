@@ -248,6 +248,22 @@ func TestEnabledRegistrationRequiresCleanupConfigurationBeforeDial(t *testing.T)
 	}
 }
 
+func TestPasswordLoginStartupDoesNotRequireContactAdmission(t *testing.T) {
+	enabledRegistrationEnvironment(t) // Reuse the admitted username policy.
+	t.Setenv("REGISTRATION_ENABLED", "false")
+	t.Setenv("SMS_ENABLED", "false")
+	t.Setenv("SMS_OTP_HASH_PEPPER", "")
+	t.Setenv(contactAdmissionKeyEnv, "")
+	t.Setenv("LOGIN_ENABLED", "true")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, err := validateStartupInputs(cfg); key != nil || err != nil {
+		t.Fatalf("password login required shared contact-code admission: %v", err)
+	}
+}
+
 func TestEnabledRegistrationCompositionNeverFallsBackToMemory(t *testing.T) {
 	enabledRegistrationEnvironment(t)
 	service, ready, err := buildRegistrationService("production", nil, nil, nil, nil, nil, nil)

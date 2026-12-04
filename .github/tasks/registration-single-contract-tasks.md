@@ -72,7 +72,7 @@ recorded documentation evidence.
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
 | T18        | T18, T18A                         | No explicit status recorded                         | Planned primary login and deliberate identifiers      |
 | T19        | T19, T19A                         | No explicit status recorded                         | T19-C01 and T19A-C01 complete                        |
-| T20        | T20                               | No explicit status recorded                         | Planned contact proof; normal login denied            |
+| T20        | T20                               | No explicit status recorded                         | Contact-login retirement; T20-C01 verification open   |
 | T21        | T21, T21A                         | No explicit status recorded                         | Planned primary-bound MFA and durable replay          |
 | T22        | T22, T22A                         | No explicit status recorded                         | Planned scoped proof and deciding checks              |
 | T23        | T23, T23A                         | No explicit status recorded                         | Planned resulting-state and repair barrier            |
@@ -1160,7 +1160,7 @@ lifecycle authorization. T41C stays blocked.
 
 | Section                         | Requirement                                                                                                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T20 - Verify Contact Ownership Without Normal Login. Status: Planned; original contact-login definition superseded.                                              |
+| ID/title                        | T20 - Verify Contact Ownership Without Normal Login. Status: implementation recorded; T20-C01 open pending mandatory acceptance.                                |
 | Objective                       | Remove contact-code-only normal authority while preserving explicit purpose-isolated ownership flows.                                                            |
 | Scope                           | Existing contact-login issuance/completion/use boundaries and clients; deny normal/preauth by OTP alone and guide users to primary login or admitted ARC repair. |
 | Explicit out of scope           | OTP-to-primary conversion, mobile identifier, implicit password/passkey fallback, bypassing MFA or automatic recovery.                                           |
@@ -1175,6 +1175,13 @@ lifecycle authorization. T41C stays blocked.
 | Browser/accessibility tests     | T20-B01: GATE03 no contact-sign-in success or silent fallback; present explicit primary-login/lost-factor actions with no portal bootstrap.                      |
 | Documentation updates           | T20-D01: supersede historical T20/T21 contact-login wording; label current conflict and approved target denial in API/client/UI.                                 |
 | Completion criteria             | T20-C01: GATE01/GATE02/GATE03 and all former/alternate issuance boundary denials observed; documentation alone does not remove runtime behavior.                 |
+
+The original T20 contact login and the original T21 contact-to-TOTP entry are
+superseded. TOTP completion remains primary-bound; preserving an admitted
+contact purpose does not admit it as a login factor. See [current API](../../docs/api-design.md#contact-ownership-without-login-t20),
+[client contract](../../docs/client-integration.md#contact-ownership-is-not-sign-in),
+and [verification and outstanding evidence](../../docs/security-testing-and-readiness.md#t20-contact-ownership-without-login).
+T16A-C01 remains open pending T21A; T27 remains enforced and T41C blocked.
 
 ### T21
 

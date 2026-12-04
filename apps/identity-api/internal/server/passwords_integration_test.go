@@ -80,7 +80,7 @@ func newRealPasswordFixture(t *testing.T, enabled bool) *realPasswordFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), PasswordChangeEmail: loginEmailCapture{f.delivery}, DeletionEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, nil, nil)
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), PasswordChangeEmail: loginEmailCapture{f.delivery}, DeletionEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

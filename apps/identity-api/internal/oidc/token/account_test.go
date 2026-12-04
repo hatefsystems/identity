@@ -65,7 +65,6 @@ func TestTokenBoundariesRequireCurrentMFAEvidence(t *testing.T) {
 	for _, evidence := range []session.Evidence{
 		{},
 		{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: time.Now().UTC()},
-		{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: time.Now().UTC()},
 		{PrimaryMethod: session.MethodPasskey, UV: session.UVVerified, TOTPSet: true, AuthenticatedAt: time.Now().UTC()},
 	} {
 		svc, store := newTestService(t, nil, nil)
@@ -114,6 +113,56 @@ func TestTokenBoundariesRequireCurrentMFAEvidence(t *testing.T) {
 		if got, err := sessions.LookupByID(t.Context(), userID, parent.ID); err != nil || got.Evidence != evidence {
 			t.Fatalf("token boundary fabricated evidence: %+v %v", got.Evidence, err)
 		}
+	}
+}
+
+func TestRetiredContactParentCannotAuthorizeCodeRefreshOrAccess(t *testing.T) {
+	for _, totp := range []bool{false, true} {
+		t.Run("totp="+strconv.FormatBool(totp), func(t *testing.T) {
+			svc, store := newTestService(t, nil, nil)
+			userID := uuid.NewString()
+			seedTestSession(svc, userID, "historical-session", 0)
+			sessions := svc.cfg.Sessions.(*testSessions)
+			parent := sessions.values["historical-session"]
+			verifier := strings.Repeat("v", 50)
+			data := AuthorizationCodeData{UserID: userID, SessionID: parent.ID, AuthVersionSet: true,
+				ClientID: testPublicID, RedirectURI: testRedirectURI, Scope: "openid", CodeChallenge: challengeFor(verifier)}
+			// Leave already-issued artifacts in their normal stores, then present
+			// a historical contact-only parent to all current validators.
+			code, err := svc.IssueCode(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			issued, err := svc.Exchange(t.Context(), authCodeForm(code, verifier))
+			if err != nil {
+				t.Fatal(err)
+			}
+			outstanding, err := svc.IssueCode(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent.Evidence = session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, TOTP: totp, AuthenticatedAt: time.Now().UTC()}
+			sessions.values[parent.ID] = parent
+			if newCode, err := svc.IssueCode(data); newCode != "" || !errors.Is(err, session.ErrAccountIneligible) {
+				t.Fatalf("contact parent issued code: %v", err)
+			}
+			for _, request := range []url.Values{
+				authCodeForm(outstanding, verifier),
+				{"grant_type": {GrantRefreshToken}, "client_id": {testPublicID}, "refresh_token": {issued.RefreshToken}},
+			} {
+				if response, err := svc.Exchange(t.Context(), request); response != nil || wantTokenError(t, err, ErrCodeInvalidGrant) != 400 {
+					t.Fatal("contact parent returned tokens")
+				}
+			}
+			validator, err := NewAccessValidator(AccessValidatorConfig{Issuer: testIssuer, Keys: svc.keys.(VerificationKeys), Clients: svc.registry,
+				Grants: store, Sessions: sessions, Accounts: &tokenAccountState{active: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := validator.Validate(t.Context(), issued.AccessToken, testIssuer); !errors.Is(err, ErrInactiveToken) {
+				t.Fatalf("access with contact parent was not inactive: %v", err)
+			}
+		})
 	}
 }
 

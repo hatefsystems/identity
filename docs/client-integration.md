@@ -258,13 +258,23 @@ exclusion until the original deadline. Cancellation, refusal, response loss or
 uncertainty do not refund it or release the slot early. No new portal UI, password/
 OTP dialog, provider, preference, dashboard or login journey is implemented here.
 
+### Contact Ownership Is Not Sign-In
+
+Do not call the retired `/api/v1/auth/login/code/request` or `/api/v1/auth/login/code/verify`
+routes. Do not retry these calls with a different channel or silently switch to
+password, passkey or recovery. The client handles password (where enabled) and
+explicit passkey sign-in as distinct primary actions. The authenticator step is
+bound to the eligible primary and the original browser key. Registration and
+contact maintenance responses remain purpose-bound; they never update login state,
+start private bootstrap, or enter the portal. A retired pending handle or cookie
+requires a new explicit sign-in; there is no compatibility exchange.
+
 ### Planned Authentication and Restricted Repair
 
 SEC01 identification uses immutable mandatory username, or explicitly selected
 current verified uniquely associated primary email. Mobile is a recovery contact,
-not an identifier; discoverable passkey login remains available. Current
-contact-code login can issue ordinary authority without a primary and is not
-target-compliant. Every target passkey assertion requires server-verified UV;
+not an identifier; discoverable passkey login remains available.
+Every target passkey assertion requires server-verified UV;
 enabled/required independent MFA remains mandatory even after UV (SEC02-SEC03).
 
 MFA Backup Codes complete only the original eligible-primary-bound MFA challenge;

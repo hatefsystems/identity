@@ -18,14 +18,6 @@ import (
 type Pending struct {
 	Issue     session.IssueParams `json:"issue"`
 	ExpiresAt time.Time           `json:"expires_at"`
-	Contact   *ContactBinding     `json:"contact,omitempty"`
-}
-
-// ContactBinding retains the exact consumed proof until final session issuance.
-// It stays in private preauthentication state and never enters a normal session.
-type ContactBinding struct {
-	Channel     string `json:"channel"`
-	Destination string `json:"destination"`
 }
 
 func (p Pending) valid(jkt string) bool {
@@ -34,12 +26,6 @@ func (p Pending) valid(jkt string) bool {
 		issue.Kind != "" || !issue.PreauthDeadline.IsZero() ||
 		!p.ExpiresAt.After(issue.Evidence.AuthenticatedAt) {
 		return false
-	}
-	if p.Contact != nil {
-		// The existing opt-in contact flow is separately superseded by T20.
-		e := issue.Evidence
-		return e.Earned == (session.Earned{}) && e.PrimaryMethod == session.MethodContactCode &&
-			e.UV == session.UVNotApplicable && e.TOTPSet && !e.TOTP && !e.AuthenticatedAt.IsZero()
 	}
 	return issue.Evidence.Admits(session.ProfilePreauth, true, false)
 }
@@ -125,6 +111,7 @@ func (s *RedisPending) Claim(ctx context.Context, handle, jkt, claim string) (Pe
 		return Pending{}, ErrOutcomeUnknown
 	}
 	var p Pending
+	// Reject historical contact-bound payloads rather than dropping their unknown field.
 	if len(values) != 2 || !session.DecodeCanonicalEvidenceJSON(values[0], &p) ||
 		!p.valid(jkt) || values[1] != strconv.FormatInt(p.ExpiresAt.UnixMilli(), 10) {
 		return Pending{}, ErrChallengeExpired

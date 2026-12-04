@@ -531,6 +531,24 @@ func TestValidateDoesNotConsumeOnMismatchedSession(t *testing.T) {
 	}
 }
 
+func TestRetiredContactSessionCannotMintOrSpendStepUpGrant(t *testing.T) {
+	svc, _ := newTestService(t)
+	current := testSession()
+	retired := current
+	retired.Evidence = session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, TOTP: true, AuthenticatedAt: testNow}
+	ctx := session.WithSession(t.Context(), retired)
+	if raw, expiry, err := svc.MintContext(ctx, MintParams{UserID: retired.UserID, SessionID: retired.ID, AMR: amrWebAuthnUV}); raw != "" || !expiry.IsZero() || !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("retired session minted a grant: %v", err)
+	}
+	compact := mint(t, svc)
+	if grant, err := svc.Validate(ctx, compact, retired); grant != nil || !errors.Is(err, ErrGrantNotForSession) {
+		t.Fatalf("retired session authorized an action: %v", err)
+	}
+	if _, err := svc.Validate(t.Context(), compact, current); err != nil {
+		t.Fatalf("denied request burned the grant: %v", err)
+	}
+}
+
 // --- Config -----------------------------------------------------------------
 
 func TestNewRejectsAnOverlongTTL(t *testing.T) {

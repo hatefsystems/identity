@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"sync"
@@ -44,6 +45,40 @@ func TestRedisStoreIntegration(t *testing.T) {
 		stores = append(stores, store)
 	}
 	first, second := stores[0], stores[1]
+	t.Run("retired_contact_normal_authority", func(t *testing.T) {
+		old := liveSession(time.Now().UTC(), uuid.NewString(), uuid.NewString())
+		old.AuthVersionSet = true
+		old.Evidence = Evidence{PrimaryMethod: MethodContactCode, UV: UVNotApplicable, TOTPSet: true, TOTP: true, AuthenticatedAt: old.CreatedAt}
+		token, hash, err := NewToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := first.Create(ctx, hash, old); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = first.DeleteAllForUser(context.Background(), old.UserID) })
+		codec, err := NewCookieCodec(CookieConfig{Name: "__Host-session", Secure: true, TTL: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		codec.Write(response, token)
+		for _, store := range stores {
+			manager, err := NewManager(store, codec, ManagerConfig{IdleTTL: time.Hour, AbsoluteTTL: time.Hour})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := manager.Authenticate(requestWithCookies(response)); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("historical cookie was not denied: %v", err)
+			}
+			if _, err := manager.LookupByID(ctx, old.UserID, old.ID); !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("historical parent was not denied: %v", err)
+			}
+		}
+		if current, err := second.Get(ctx, hash); err != nil || !reflect.DeepEqual(current, old) {
+			t.Fatalf("denied request modified historical state: %v", err)
+		}
+	})
 	s := liveSession(time.Now().UTC(), uuid.NewString(), uuid.NewString())
 	s.Kind, s.AuthVersion, s.AuthVersionSet = KindRecoveryEnrollment, math.MaxInt64, true
 	s.Evidence = Evidence{Earned: Earned{Profile: ProfileRepair, PolicyVersion: EvidencePolicyVersion}}

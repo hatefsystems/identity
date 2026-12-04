@@ -16,13 +16,13 @@ The routing is logically divided using Next.js Route Groups (e.g., `(auth)`, `(d
 
 ## 1. Authentication & Public Pages: `(auth)`
 
-These pages are accessible to unauthenticated users. Discoverable passkey login
-and opt-in username/password/contact-code login are current capabilities; contact-only
-normal login conflicts with SEC02 and must not be treated as target acceptance.
+These pages are accessible to unauthenticated users. The sign-in choices are
+discoverable passkey and, when enabled, username and password. There is no
+email/SMS sign-in option or ownership-to-login handoff (SEC02).
 Separately enabled signup has the conditional contract below. Password reset and
 neutral TOTP previews remain disconnected. No UI description asserts deployed enablement.
 
-- `/login` : Localized login screen. `NEXT_PUBLIC_LOGIN_ENABLED` selects the current opt-in login composition; discoverable passkey sign-in remains available. Target named identification is mandatory username or explicitly selected current verified unique primary email, never mobile or implicit fallback (SEC01).
+- `/login` : Localized login screen. `NEXT_PUBLIC_LOGIN_ENABLED` selects whether username-and-password sign-in is offered. Passkey sign-in remains explicit. The screen does not offer an unavailable lost-factor flow or repurpose deletion cancellation. Target named identification is mandatory username or explicitly selected current verified unique primary email, never mobile or implicit fallback (SEC01).
 - `/login/webauthn` : Live discoverable-passkey sign-in, started only by the explicit "Use a passkey" button. The device chooses an existing account; the portal does not ask for an email first.
 - `/register` : Current owned Unicode email, Iranian mobile and username input, explicit ownership proofs, then resident UV-passkey creation. No password, new mailbox, role or session is created; completion links to normal login. T31-T37 extend this same route, not a second registration implementation.
 - `/verify-totp` : Localized availability notice, not an active login challenge, enrollment confirmation or Step-up session. Neutral form components remain test-only previews; active login MFA uses its own bound client flow.

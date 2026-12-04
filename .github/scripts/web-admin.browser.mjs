@@ -1397,7 +1397,7 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
   try {
     checkpoint = 'integrated-login';
     evidence.login = await validateIntegratedLogin(browser, harness, { artifactDirectory });
-    evidence.checks.push('real integrated username/password, verified-contact code and passkey MFA on mobile/desktop; earned session evidence and post-grant authority; contact-code plus TOTP denied administrative access');
+    evidence.checks.push('real username/password and passkey with bound MFA on mobile/desktop; earned session evidence and post-grant authority; retired code routes return 404 without cookies, bootstrap, fallback or private content; localized primary controls and unavailable reset guidance remain keyboard accessible');
     // These independent matrices share the real 30/minute subnet admission
     // budget, including nonce denials. Let it age naturally; never reset counters.
     await delay(60_000);

@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,10 +43,10 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
@@ -155,7 +157,9 @@ type realLoginFixture struct {
 	index         int
 }
 
-func newRealLoginFixture(t *testing.T, emailEnabled, smsEnabled bool) *realLoginFixture {
+// The former provider switches are ignored; shared fixtures configure their
+// purpose-specific delivery separately.
+func newRealLoginFixture(t *testing.T, _, _ bool) *realLoginFixture {
 	t.Helper()
 	ctx, pool, _ := phoneIntegrationServices(t)
 	provider, err := kms.NewMockProvider(bytes.Repeat([]byte{0x79}, 32), 1)
@@ -246,48 +250,14 @@ func newRealLoginFixture(t *testing.T, emailEnabled, smsEnabled bool) *realLogin
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := session.NewRedisStore(cleanupClient)
-	if err != nil {
-		t.Fatal(err)
-	}
-	codec, err := session.NewCookieCodec(session.CookieConfig{Name: "__Host-session", Secure: true, TTL: time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager, err := session.NewManager(store, codec, session.ManagerConfig{AbsoluteTTL: time.Hour, IdleTTL: 30 * time.Minute, AccountState: accounts})
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager := newLoginSessionManager(t, cleanupClient, accounts)
 	delivery := &loginDeliveryCapture{}
-	var sms *smsotp.Service
-	if smsEnabled {
-		users, err := smsotp.NewUserStore(pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		otps, err := smsotp.NewRedisOTPStore(client)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sms, err = smsotp.New(smsotp.Config{HashPepper: bytes.Repeat([]byte{0x23}, 32), PerPhonePerMinute: 5, PerPhonePerHour: 20, PerSubnetPerHour: 100}, users, cipher, phoneFakeIndexer{}, limiter, otps, loginSMSCapture{delivery})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	var email contactcode.Sender
-	if emailEnabled {
-		email = loginEmailCapture{delivery}
-	}
 	redisCodes, err := contactcode.NewRedisStore(client)
 	if err != nil {
 		t.Fatal(err)
 	}
 	codeStore := &loginCodeCaptureStore{Store: redisCodes}
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x33}, 32), PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, codeStore, sms, email)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := login.New(login.Deps{Usernames: names, Users: db.New(pool), Contacts: login.DBContacts{Queries: db.New(pool), Cipher: cipher}, Codes: codes, Pending: pending, TOTP: factor, Replay: replay, Accounts: accounts, Limiter: limiter})
+	service, err := login.New(login.Deps{Usernames: names, Users: db.New(pool), Pending: pending, TOTP: factor, Replay: replay, Accounts: accounts, Limiter: limiter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,8 +440,8 @@ func (f *realLoginFixture) complete(t *testing.T, handle, code string, want int)
 	return f.request(t, f.browser, "/api/v1/auth/login/mfa", map[string]string{"preauthentication": handle, "code": code}, want)
 }
 
-func TestLoginRealServicesCredentialAndContactMatrixIntegration(t *testing.T) {
-	f := newRealLoginFixture(t, true, true)
+func TestLoginRealServicesPasswordCredentialMatrixIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
 	var accounts []realLoginAccount
 	for _, credential := range []string{"password_only", "passkey_only", "dual"} {
 		t.Run(credential, func(t *testing.T) {
@@ -488,22 +458,6 @@ func TestLoginRealServicesCredentialAndContactMatrixIntegration(t *testing.T) {
 				current := f.session(t, response)
 				if current.UserID != a.user.ID.String() || current.Evidence.PrimaryMethod != session.MethodPassword || current.Evidence.TOTP || current.Evidence.AdminEligible() {
 					t.Fatal("password configuration acquired wrong authority")
-				}
-			}
-			for _, channel := range []string{contactcode.ChannelEmail, contactcode.ChannelSMS} {
-				requested := f.request(t, f.browser, "/api/v1/auth/login/code/request", map[string]string{"username": a.name, "channel": channel}, 202)
-				requireLoginNoCookie(t, requested)
-				var challenge struct {
-					Challenge string    `json:"challenge"`
-					ExpiresAt time.Time `json:"expires_at"`
-				}
-				if json.Unmarshal(requested.Body.Bytes(), &challenge) != nil || challenge.Challenge == "" || challenge.ExpiresAt.IsZero() {
-					t.Fatal("real code request omitted opaque challenge")
-				}
-				completed := f.request(t, f.browser, "/api/v1/auth/login/code/verify", map[string]string{"challenge": challenge.Challenge, "code": f.delivery.last()}, 204)
-				current := f.session(t, completed)
-				if current.UserID != a.user.ID.String() || current.Evidence.PrimaryMethod != session.MethodContactCode || current.Evidence.UV != session.UVNotApplicable || current.Evidence.AdminEligible() {
-					t.Fatal("contact sign-in changed account or gained administrative eligibility")
 				}
 			}
 		})
@@ -529,65 +483,9 @@ func TestLoginRealServicesCredentialAndContactMatrixIntegration(t *testing.T) {
 	}
 }
 
-func TestLoginRealServicesAccountBindingAndIndependentChannelsIntegration(t *testing.T) {
-	for _, channel := range []string{contactcode.ChannelEmail, contactcode.ChannelSMS} {
-		t.Run(channel, func(t *testing.T) {
-			f := newRealLoginFixture(t, channel == contactcode.ChannelEmail, channel == contactcode.ChannelSMS)
-			a, b := f.account(t, "passkey_only", false), f.account(t, "password_only", false)
-			if a.phone == b.phone {
-				t.Fatal("owned accounts must have distinct phones")
-			}
-			requested := f.request(t, f.browser, "/api/v1/auth/login/code/request", map[string]string{"username": a.name, "channel": channel}, 202)
-			requireLoginNoCookie(t, requested)
-			rec := f.codeStore.record
-			if rec.AccountID != a.user.ID {
-				t.Fatal("contact challenge selected another account")
-			}
-			other := newPortalTestClient(t, testPortalOrigin)
-			other.validator = f.browser.validator
-			wrong := f.request(t, other, "/api/v1/auth/login/code/verify", map[string]string{"challenge": rec.Operation, "code": f.delivery.last()}, 401)
-			requireLoginNoCookie(t, wrong)
-			foreign := rec
-			foreign.Purpose = "signup"
-			payload, err := json.Marshal(foreign)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.client.HSet(f.ctx, "contact:login:challenge:"+rec.Operation, "payload", string(payload)).Err(); err != nil {
-				t.Fatal(err)
-			}
-			requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login/code/verify", map[string]string{"challenge": rec.Operation, "code": f.delivery.last()}, 401))
-			if f.client.HGet(f.ctx, "contact:login:challenge:"+rec.Operation, "attempts").Val() != "0" {
-				t.Fatal("purpose/browser mismatch consumed login-code attempt")
-			}
-			payload, err = json.Marshal(rec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.client.HSet(f.ctx, "contact:login:challenge:"+rec.Operation, "payload", string(payload)).Err(); err != nil {
-				t.Fatal(err)
-			}
-			current := f.session(t, f.request(t, f.browser, "/api/v1/auth/login/code/verify", map[string]string{"challenge": rec.Operation, "code": f.delivery.last()}, 204))
-			if current.UserID != a.user.ID.String() {
-				t.Fatal("challenge authenticated another account")
-			}
-			disabled := contactcode.ChannelSMS
-			if channel == contactcode.ChannelSMS {
-				disabled = contactcode.ChannelEmail
-			}
-			before := f.delivery.calls
-			decoy := f.request(t, f.browser, "/api/v1/auth/login/code/request", map[string]string{"username": b.name, "channel": disabled}, 202)
-			requireLoginNoCookie(t, decoy)
-			if f.delivery.calls != before {
-				t.Fatal("disabled alternate channel delivered")
-			}
-		})
-	}
-}
-
 func TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration(t *testing.T) {
-	f := newRealLoginFixture(t, true, false)
-	for _, method := range []string{session.MethodPassword, session.MethodContactCode, session.MethodPasskey} {
+	f := newRealLoginFixture(t, false, false)
+	for _, method := range []string{session.MethodPassword, session.MethodPasskey} {
 		t.Run(method, func(t *testing.T) {
 			a := f.account(t, "dual", true)
 			var first login.Result
@@ -601,16 +499,6 @@ func TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration(t *testing
 				}{&first.Preauthentication, &first.ExpiresAt}) != nil {
 					t.Fatal("invalid MFA response")
 				}
-			case session.MethodContactCode:
-				requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login/code/request", map[string]string{"username": a.name, "channel": "email"}, 202))
-				response := f.request(t, f.browser, "/api/v1/auth/login/code/verify", map[string]string{"challenge": f.codeStore.record.Operation, "code": f.delivery.last()}, 200)
-				requireLoginNoCookie(t, response)
-				if json.Unmarshal(response.Body.Bytes(), &struct {
-					Preauthentication *string    `json:"preauthentication"`
-					ExpiresAt         *time.Time `json:"expires_at"`
-				}{&first.Preauthentication, &first.ExpiresAt}) != nil {
-					t.Fatal("invalid contact MFA response")
-				}
 			default:
 				first = f.preauth(t, a, method)
 			}
@@ -619,13 +507,12 @@ func TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration(t *testing
 			}
 			code := realLoginCode(t, a)
 			current := f.session(t, f.complete(t, first.Preauthentication, code, 204))
-			if !current.Evidence.TOTP || current.Evidence.PrimaryMethod != method || method == session.MethodContactCode && current.Evidence.AdminEligible() {
+			if !current.Evidence.TOTP || current.Evidence.PrimaryMethod != method {
 				t.Fatal("MFA changed primary authentication evidence")
 			}
-			if method != session.MethodContactCode &&
-				(!current.Evidence.Admits(session.ProfileNormal, true, false) ||
-					current.Evidence.Earned.TOTPVerifiedAt.Before(current.Evidence.AuthenticatedAt) ||
-					current.Evidence.Earned.TOTPVerifiedAt.After(current.Evidence.Earned.CompletedAt)) {
+			if !current.Evidence.Admits(session.ProfileNormal, true, false) ||
+				current.Evidence.Earned.TOTPVerifiedAt.Before(current.Evidence.AuthenticatedAt) ||
+				current.Evidence.Earned.TOTPVerifiedAt.After(current.Evidence.Earned.CompletedAt) {
 				t.Fatal("stored normal profile lost the primary, matched TOTP or policy completion time")
 			}
 			_, keyStore := newTestStepUpService(t, db.New(f.pool), nil, f.factor)
@@ -665,6 +552,530 @@ func loginPendingRedisKey(t *testing.T, handle string) string {
 	}
 	digest := sha256.Sum256(raw)
 	return "login:preauth:v1:" + hex.EncodeToString(digest[:])
+}
+
+const (
+	retiredCodeRequest = "/api/v1/auth/login/code/request"
+	retiredCodeVerify  = "/api/v1/auth/login/code/verify"
+	loginMFAPath       = "/api/v1/auth/login/mfa"
+	fixtureContactOTP  = "654321"
+)
+
+// Import the former wire/storage shapes directly. Neither fixture invokes an
+// issuer or verifier for the retired login purpose.
+func (f *realLoginFixture) historicalContactCode(t *testing.T, a realLoginAccount, channel, destination, purpose string) (string, map[string]string) {
+	t.Helper()
+	handle, _, err := session.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := contactcode.Record{
+		Result:  contactcode.Result{AccountID: a.user.ID, AuthVersion: a.user.AuthVersion, Channel: channel, Destination: destination},
+		Purpose: purpose, JKT: f.browser.jkt, Operation: handle,
+		ExpiresAt: time.Now().UTC().Add(3 * time.Minute).Truncate(time.Millisecond), MaxAttempts: 3, LockoutTTL: 15 * time.Minute,
+	}
+	bound, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x33}, 32))
+	_, _ = mac.Write([]byte("contactcode:v1:code\x00"))
+	_, _ = mac.Write(bound)
+	_, _ = mac.Write([]byte("\x00" + fixtureContactOTP))
+	record.CodeHash = hex.EncodeToString(mac.Sum(nil))
+	payload, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]string{"payload": string(payload), "expires_at": strconv.FormatInt(record.ExpiresAt.UnixMilli(), 10), "attempts": "0", "active": "1"}
+	f.putHistoricalLoginHash(t, "contact:login:challenge:"+handle, fields, record.ExpiresAt)
+	return handle, fields
+}
+
+func (f *realLoginFixture) historicalContactPending(t *testing.T, a realLoginAccount, channel, destination string, withBinding bool) string {
+	t.Helper()
+	handle, _, err := session.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	record := struct {
+		login.Pending
+		Contact map[string]string `json:"contact,omitempty"`
+	}{Pending: login.Pending{
+		Issue: session.IssueParams{UserID: a.user.ID.String(), AuthVersion: a.user.AuthVersion, AuthVersionSet: true, DPoPJKT: f.browser.jkt,
+			Evidence: session.Evidence{PrimaryMethod: "contact_code", UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: now}},
+		ExpiresAt: now.Add(5 * time.Minute),
+	}}
+	if withBinding {
+		record.Contact = map[string]string{"channel": channel, "destination": destination}
+	}
+	payload, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.putHistoricalLoginHash(t, loginPendingRedisKey(t, handle), map[string]string{
+		"purpose": "login_mfa", "jkt": f.browser.jkt, "payload": string(payload),
+		"deadline": strconv.FormatInt(record.ExpiresAt.UnixMilli(), 10), "attempts": "0", "claim": "",
+	}, record.ExpiresAt)
+	return handle
+}
+
+func (f *realLoginFixture) putHistoricalLoginHash(t *testing.T, key string, fields map[string]string, expires time.Time) {
+	t.Helper()
+	if err := f.client.HSet(f.ctx, key, fields).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.sessionClient.PExpireAt(f.ctx, f.hook.prefix+key, expires).Result(); err != nil || !ok {
+		t.Fatal("could not set the historical login deadline", err)
+	}
+}
+
+func requireLoginHTTPDenial(t *testing.T, r *httptest.ResponseRecorder, status int) {
+	t.Helper()
+	if r.Code != status {
+		t.Fatalf("login/authority denial status=%d, want %d", r.Code, status)
+	}
+	requireLoginNoCookie(t, r)
+	for _, header := range []string{portalSessionHeader, "X-Portal-Subject", "Authorization"} {
+		if len(r.Header().Values(header)) != 0 {
+			t.Fatalf("login denial returned authority header %s", header)
+		}
+	}
+	if r.Body.Len() == 0 {
+		return // HEAD responses may have no body.
+	}
+	if status == http.StatusNotFound && r.Body.String() == "404 page not found\n" {
+		return
+	}
+	var body map[string]string
+	if err := json.Unmarshal(r.Body.Bytes(), &body); err != nil || len(body) != 1 || body["error"] == "" {
+		t.Fatal("login denial returned more than an error envelope")
+	}
+}
+
+func (f *realLoginFixture) requireNoRedisLoginAuthority(t *testing.T, accounts []realLoginAccount, expected ...string) {
+	t.Helper()
+	subjects := make(map[string]bool, len(accounts))
+	for _, account := range accounts {
+		id := account.user.ID.String()
+		subjects[id] = true
+		owner := "identity:session:v1:user:" + strconv.Itoa(len(id)) + ":" + id
+		if n, err := f.sessionClient.Exists(f.ctx, owner).Result(); err != nil || n != 0 {
+			t.Fatal("denied contact path committed a Redis session owner index", err)
+		}
+		ids := f.sessionClient.Scan(f.ctx, 0, "identity:session:v1:id:"+strconv.Itoa(len(id))+":"+id+":*", 100).Iterator()
+		if ids.Next(f.ctx) || ids.Err() != nil {
+			t.Fatal("denied contact path committed a Redis session ID", ids.Err())
+		}
+	}
+	tokens := f.sessionClient.Scan(f.ctx, 0, "identity:session:v1:token:*", 100).Iterator()
+	for tokens.Next(f.ctx) {
+		id, err := f.sessionClient.HGet(f.ctx, tokens.Val(), "user_id").Result()
+		if err != nil && !errors.Is(err, redis.Nil) || subjects[id] {
+			t.Fatal("denied contact path committed a Redis session token or could not inventory it", err)
+		}
+	}
+	if err := tokens.Err(); err != nil {
+		t.Fatal("could not inventory Redis session tokens", err)
+	}
+	// Ignore transport rate limits. The exact historical keys are the only
+	// admitted artifacts; new preauth/capacity, code, and TOTP replay are forbidden.
+	want := make(map[string]bool, len(expected))
+	for _, key := range expected {
+		want[f.hook.prefix+key] = false
+	}
+	keys := f.sessionClient.Scan(f.ctx, 0, f.hook.prefix+"*", 100).Iterator()
+	for keys.Next(f.ctx) {
+		key := keys.Val()
+		if strings.HasPrefix(key, f.hook.prefix+"rate:") {
+			continue
+		}
+		if _, ok := want[key]; !ok {
+			t.Fatal("denied contact path committed an unexpected Redis artifact")
+		}
+		want[key] = true
+	}
+	if err := keys.Err(); err != nil {
+		t.Fatal("could not inventory historical Redis fixtures", err)
+	}
+	for _, seen := range want {
+		if !seen {
+			t.Fatal("Redis inventory could not account for a historical fixture key")
+		}
+	}
+}
+
+type loginTOTPProbe struct {
+	*mfa.Service
+	calls atomic.Int32
+}
+
+func (p *loginTOTPProbe) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
+	p.calls.Add(1)
+	return p.Service.VerifyEnabledEvidence(ctx, id, code)
+}
+
+func loginContactReplica(t *testing.T, f *realLoginFixture, pool *pgxpool.Pool, client *redis.Client, browser *portalTestClient, pending login.PendingStore) (*Server, *loginTOTPProbe) {
+	t.Helper()
+	names, err := username.NewStore(pool, f.cipher, f.names.Normalizer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := db.New(pool)
+	factor, err := mfa.New(mfa.Config{}, q, f.cipher, mfa.WithTransacter(pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &loginTOTPProbe{Service: factor}
+	accounts := session.NewDBAccountState(pool)
+	replay, err := stepup.NewRedisReplayGuard(client, bytes.Repeat([]byte{0x32}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limiter, err := ratelimit.NewRedisLimiter(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := login.New(login.Deps{Usernames: names, Users: q, Pending: pending, TOTP: probe, Replay: replay, Accounts: accounts, Limiter: limiter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileService, err := profile.New(pool, f.cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := *client.Options()
+	opts.MaxRetries = -1
+	sessionClient := redis.NewClient(&opts)
+	t.Cleanup(func() { _ = sessionClient.Close() })
+	manager := newLoginSessionManager(t, sessionClient, accounts)
+	return New(f.server.cfg, f.server.logger, Deps{Login: service, PasswordLoginEnabled: true, SessionManager: manager, DPoPValidator: browser.validator, WebAuthnLimiter: limiter, Profile: profileService}), probe
+}
+
+func newLoginSessionManager(t *testing.T, client *redis.Client, accounts session.AccountState) *session.Manager {
+	t.Helper()
+	store, err := session.NewRedisStore(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := session.NewCookieCodec(session.CookieConfig{Name: session.DefaultCookieName, Secure: true, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := session.NewManager(store, codec, session.ManagerConfig{AbsoluteTTL: time.Hour, IdleTTL: 30 * time.Minute, AccountState: accounts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager
+}
+
+func requireNoPrivateBootstrap(t *testing.T, srv *Server, browser *portalTestClient, handle string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil)
+	req.AddCookie(&http.Cookie{Name: session.DefaultCookieName, Value: handle})
+	req.Header.Set("X-Portal-Bootstrap", "1")
+	browser.sign(t, req)
+	r := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(r, req)
+	requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+}
+
+func TestLoginRealServicesRetiredContactMatrixIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	server, probe := loginContactReplica(t, f, f.pool, f.client, f.browser, f.pending)
+	f.server = server
+	var accounts []realLoginAccount
+	var historicalKeys []string
+	for _, spec := range []struct {
+		name, credential string
+		mfa              bool
+	}{
+		{"password_only", "password_only", false},
+		{"passkey_only", "passkey_only", false},
+		{"both", "dual", false},
+		{"mfa_required", "dual", true},
+		{"privileged", "dual", true},
+		{"absent_email", "dual", true},
+		{"missing_evidence", "dual", true},
+		{"mismatched_evidence", "dual", true},
+		{"unknown_origin", "dual", true},
+		{"suspended", "dual", true},
+		{"banned", "dual", true},
+		{"pending_deletion", "dual", true},
+		{"deleted", "dual", true},
+		{"unknown_account", "dual", true},
+		{"archived_shared_mobile", "dual", true},
+	} {
+		// Keep the account and any accidentally issued sessions intact until
+		// the inventory runs, rather than cleaning them up after each subtest.
+		a := f.account(t, spec.credential, spec.mfa)
+		t.Run(spec.name, func(t *testing.T) {
+			email := *a.user.Email
+			q := db.New(f.pool)
+			switch spec.name {
+			case "privileged":
+				if _, err := f.pool.Exec(f.ctx, `INSERT INTO roles(id,description) VALUES('t20_contact_operator','fixture')`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.pool.Exec(f.ctx, `INSERT INTO user_roles(user_id,role_id) VALUES($1,'t20_contact_operator')`, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "absent_email":
+				if _, err := f.pool.Exec(f.ctx, `UPDATE users SET email=NULL WHERE id=$1`, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "missing_evidence":
+				if _, err := f.pool.Exec(f.ctx, `DELETE FROM contact_verification_evidence WHERE user_id=$1`, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "mismatched_evidence", "unknown_origin":
+				at := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+				var blob []byte
+				var err error
+				if spec.name == "mismatched_evidence" {
+					blob, err = contactproof.Seal(f.ctx, f.cipher, a.user.ID, contactproof.Email, "different@login.invalid", contactproof.EmailLink, at, contactproof.OriginRegistration)
+				} else {
+					plain, marshalErr := json.Marshal(contactproof.Evidence{Purpose: "contact_verification_evidence:v1", AccountID: a.user.ID, Channel: contactproof.Email, Destination: email, Method: contactproof.EmailLink, VerifiedAt: at})
+					if marshalErr != nil {
+						t.Fatal(marshalErr)
+					}
+					blob, err = f.cipher.Encrypt(f.ctx, plain)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := q.PutContactVerificationEvidence(f.ctx, db.PutContactVerificationEvidenceParams{UserID: a.user.ID, Channel: contactproof.Email, EvidenceEncrypted: blob}); err != nil {
+					t.Fatal(err)
+				}
+			case "suspended", "banned", "pending_deletion":
+				if _, err := f.pool.Exec(f.ctx, `UPDATE users SET status=$2 WHERE id=$1`, a.user.ID, spec.name); err != nil {
+					t.Fatal(err)
+				}
+			case "deleted":
+				if _, err := f.pool.Exec(f.ctx, `UPDATE users SET status='suspended',deleted_at=clock_timestamp() WHERE id=$1`, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "unknown_account":
+				a.user.ID, a.name = uuid.New(), "unassigneduser"
+				if _, err := q.GetUserByID(f.ctx, a.user.ID); !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal("fixture did not select an unassigned account")
+				}
+			case "archived_shared_mobile":
+				// The live phone index is unique. An archived former holder can
+				// share the current holder's actual destination and index.
+				if _, err := f.pool.Exec(f.ctx, `UPDATE users SET status='suspended',deleted_at=clock_timestamp() WHERE id=$1`, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+				a.phone = accounts[0].phone
+				f.contact(t, a.user.ID, contactproof.Phone, a.phone)
+				var count int
+				if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM users WHERE phone_blind_index=$1`, phoneFakeIndexer{}.Compute(a.phone)).Scan(&count); err != nil || count != 2 {
+					t.Fatal("shared-mobile fixture does not contain two holders", err)
+				}
+				other := accounts[0]
+				handle, _ := f.historicalContactCode(t, other, "sms", a.phone, "login")
+				historicalKeys = append(historicalKeys, "contact:login:challenge:"+handle)
+				requireLoginHTTPDenial(t, f.request(t, f.browser, retiredCodeRequest, map[string]string{"username": other.name, "channel": "sms"}, 404), http.StatusNotFound)
+				requireLoginHTTPDenial(t, f.request(t, f.browser, retiredCodeVerify, map[string]string{"challenge": handle, "code": fixtureContactOTP}, 404), http.StatusNotFound)
+			}
+			if spec.name != "archived_shared_mobile" && spec.name != "deleted" && spec.name != "unknown_account" {
+				proof, err := contactproof.Read(f.ctx, q, f.cipher, a.user.ID, contactproof.Email)
+				switch spec.name {
+				case "absent_email", "missing_evidence":
+					if err != nil || proof != nil {
+						t.Fatal("fixture did not remove evidence")
+					}
+				case "mismatched_evidence":
+					if !errors.Is(err, contactproof.ErrInvalid) || proof != nil {
+						t.Fatal("fixture evidence did not mismatch the current destination")
+					}
+				case "unknown_origin":
+					if err != nil || proof == nil || proof.Origin != contactproof.OriginUnknown {
+						t.Fatal("fixture evidence did not retain unknown origin")
+					}
+				default:
+					if err != nil || proof == nil || proof.Origin != contactproof.OriginRegistration {
+						t.Fatal("fixture has no verified current email")
+					}
+				}
+				live, err := q.GetUserByID(f.ctx, a.user.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if spec.name == "absent_email" && live.Email != nil {
+					t.Fatal("fixture retained a current email")
+				}
+				a.user = live
+			}
+			accounts = append(accounts, a)
+			for _, contact := range []struct{ channel, proofChannel, destination string }{{"email", contactproof.Email, email}, {"sms", contactproof.Phone, a.phone}} {
+				t.Run(contact.channel, func(t *testing.T) {
+					handle, fields := f.historicalContactCode(t, a, contact.channel, contact.destination, "login")
+					key := "contact:login:challenge:" + handle
+					historicalKeys = append(historicalKeys, key)
+					requireLoginHTTPDenial(t, f.request(t, f.browser, retiredCodeRequest, map[string]string{"username": a.name, "channel": contact.channel}, 404), http.StatusNotFound)
+					requireLoginHTTPDenial(t, f.request(t, f.browser, retiredCodeVerify, map[string]string{"challenge": handle, "code": fixtureContactOTP}, 404), http.StatusNotFound)
+					requireNoPrivateBootstrap(t, f.server, f.browser, handle)
+					got, err := f.client.HGetAll(f.ctx, key).Result()
+					if err != nil || !maps.Equal(got, fields) {
+						t.Fatal("removed route changed an existing contact code, attempts, or deadline", err)
+					}
+					pending := f.historicalContactPending(t, a, contact.proofChannel, contact.destination, true)
+					historicalKeys = append(historicalKeys, loginPendingRedisKey(t, pending))
+					r := f.complete(t, pending, realLoginCode(t, a), 401)
+					requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+					if strings.TrimSpace(r.Body.String()) != `{"error":"challenge_expired"}` {
+						t.Fatal("retired preauthentication did not get the generic challenge rejection")
+					}
+					requireNoPrivateBootstrap(t, f.server, f.browser, pending)
+				})
+			}
+		})
+	}
+	if probe.calls.Load() != 0 || f.delivery.calls != 0 {
+		t.Fatal("contact denial reached TOTP or delivery")
+	}
+	f.requireNoRedisLoginAuthority(t, accounts, historicalKeys...)
+}
+
+type loginPendingClaimBarrier struct {
+	login.PendingStore
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (b loginPendingClaimBarrier) Claim(ctx context.Context, handle, jkt, claim string) (login.Pending, error) {
+	select {
+	case b.entered <- struct{}{}:
+	case <-ctx.Done():
+		return login.Pending{}, ctx.Err()
+	}
+	select {
+	case <-b.release:
+		return b.PendingStore.Claim(ctx, handle, jkt, claim)
+	case <-ctx.Done():
+		return login.Pending{}, ctx.Err()
+	}
+}
+
+func TestLoginRealServicesRetiredContactConcurrentReplicasIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	a := f.account(t, "dual", true)
+	email := *a.user.Email
+	handle, original := f.historicalContactCode(t, a, "email", email, "login")
+	foreign, originalForeign := f.historicalContactCode(t, a, "email", email, "signup")
+	// Without the old binding field, the exact same primary must still be denied
+	// by the evidence policy, not merely by strict JSON decoding.
+	pending := f.historicalContactPending(t, a, contactproof.Email, email, false)
+	pendingKey := loginPendingRedisKey(t, pending)
+	deadline, err := f.client.HGet(f.ctx, pendingKey, "deadline").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := realLoginCode(t, a)
+	if _, _, err := f.factor.VerifyEnabledEvidence(f.ctx, a.user.ID, code); err != nil {
+		t.Fatal("fixture TOTP does not verify", err)
+	}
+	newReplica := func(entered chan<- struct{}, release <-chan struct{}) (*Server, *portalTestClient, *loginTOTPProbe) {
+		pool, err := pgxpool.NewWithConfig(f.ctx, f.pool.Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		opts := *f.client.Options()
+		opts.MaxRetries = -1
+		client := redis.NewClient(&opts)
+		client.AddHook(&loginRedisNamespace{prefix: f.hook.prefix})
+		t.Cleanup(func() { _ = client.Close() })
+		store, err := login.NewRedisPending(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pendingStore login.PendingStore = store
+		if entered != nil {
+			pendingStore = loginPendingClaimBarrier{PendingStore: store, entered: entered, release: release}
+		}
+		browser := *f.browser
+		browser.validator = newPortalTestClient(t, testPortalOrigin).validator
+		srv, probe := loginContactReplica(t, f, pool, client, &browser, pendingStore)
+		return srv, &browser, probe
+	}
+	verify := func(browser *portalTestClient, challenge string) *http.Request {
+		return loginHTTPRequest(t, browser, retiredCodeVerify, loginHTTPBody(t, map[string]string{"challenge": challenge, "code": fixtureContactOTP}))
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	responses := make(chan *httptest.ResponseRecorder, 4)
+	var servers []*Server
+	var browsers []*portalTestClient
+	var probes []*loginTOTPProbe
+	for range 2 {
+		srv, browser, probe := newReplica(entered, release)
+		servers = append(servers, srv)
+		browsers = append(browsers, browser)
+		probes = append(probes, probe)
+	}
+	for i, srv := range servers {
+		browser := browsers[i]
+		mfa := loginHTTPRequest(t, browser, loginMFAPath, loginHTTPBody(t, map[string]string{"preauthentication": pending, "code": code}))
+		verifyReq := verify(browser, handle)
+		go func() {
+			for _, req := range []*http.Request{verifyReq, mfa} {
+				r := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(r, req.WithContext(ctx))
+				responses <- r
+			}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("independent HTTP replicas did not reach the shared Redis claim")
+		}
+	}
+	// Both replicas are now at the same claim before either can mutate Redis.
+	close(release)
+	for range 2 {
+		requireLoginHTTPDenial(t, <-responses, http.StatusNotFound)
+	}
+	for range 2 {
+		select {
+		case r := <-responses:
+			requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+		case <-ctx.Done():
+			t.Fatal("independent HTTP replicas did not finish the claim")
+		}
+	}
+	restarted, browser, probe := newReplica(nil, nil)
+	probes = append(probes, probe)
+	requireLoginHTTPDenial(t, boundaryServe(t, restarted, verify(browser, handle), http.StatusNotFound), http.StatusNotFound)
+	other := newPortalTestClient(t, testPortalOrigin)
+	other.validator = browser.validator
+	for _, req := range []*http.Request{verify(other, handle), verify(browser, foreign)} {
+		requireLoginHTTPDenial(t, boundaryServe(t, restarted, req, http.StatusNotFound), http.StatusNotFound)
+	}
+	r := boundaryServe(t, restarted, loginHTTPRequest(t, browser, loginMFAPath, loginHTTPBody(t, map[string]string{"preauthentication": pending, "code": code})), http.StatusUnauthorized)
+	requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+	requireNoPrivateBootstrap(t, restarted, browser, pending)
+	for _, p := range probes {
+		if p.calls.Load() != 0 {
+			t.Fatal("retired contact preauthentication reached TOTP on a replica")
+		}
+	}
+	for key, want := range map[string]map[string]string{"contact:login:challenge:" + handle: original, "contact:login:challenge:" + foreign: originalForeign} {
+		got, err := f.client.HGetAll(f.ctx, key).Result()
+		if err != nil || !maps.Equal(got, want) {
+			t.Fatal("replicas changed a historical or foreign-purpose code", err)
+		}
+	}
+	got, err := f.client.HGetAll(f.ctx, pendingKey).Result()
+	if err != nil || got["deadline"] != deadline || got["attempts"] != "1" {
+		t.Fatal("historical claim was renewed, reactivated, or charged more than once", err)
+	}
+	f.requireNoRedisLoginAuthority(t, []realLoginAccount{a}, "contact:login:challenge:"+handle, "contact:login:challenge:"+foreign, pendingKey)
 }
 
 func TestLoginRealServicesPendingExpiryAttemptsAndOneWinnerIntegration(t *testing.T) {
@@ -866,29 +1277,23 @@ func TestLoginRealServicesRoleAndStatusBetweenFactorsIntegration(t *testing.T) {
 	}
 }
 
-func TestLoginRealServicesUnknownDeliveryAndCommitNeverIssueCookieIntegration(t *testing.T) {
-	for _, fault := range []string{"delivery", "replay", "consume"} {
+func TestLoginRealServicesUnknownMFACommitNeverIssuesAuthorityIntegration(t *testing.T) {
+	for _, fault := range []string{"replay", "consume"} {
 		t.Run(fault, func(t *testing.T) {
-			f := newRealLoginFixture(t, true, false)
+			f := newRealLoginFixture(t, false, false)
 			a := f.account(t, "dual", true)
-			if fault == "delivery" {
-				f.delivery.err = errors.New("delivery acceptance unknown")
-				requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login/code/request", map[string]string{"username": a.name, "channel": "email"}, 202))
-				if f.delivery.calls != 1 {
-					t.Fatal("unknown delivery retried")
-				}
-				requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login/code/verify", map[string]string{"challenge": f.codeStore.record.Operation, "code": f.delivery.last()}, 401))
-				return
-			}
 			first := f.preauth(t, a, session.MethodPassword)
 			f.hook.fault = fault
 			response := f.complete(t, first.Preauthentication, realLoginCode(t, a), 503)
-			requireLoginNoCookie(t, response)
+			requireLoginHTTPDenial(t, response, http.StatusServiceUnavailable)
 			if !strings.Contains(response.Body.String(), "outcome_unknown") || f.hook.calls.Load() != 1 {
 				t.Fatal("lost commit classified as confirmed success/failure or retried")
 			}
 			f.hook.fault = ""
-			requireLoginNoCookie(t, f.complete(t, first.Preauthentication, realLoginCode(t, a), 401))
+			requireLoginHTTPDenial(t, f.complete(t, first.Preauthentication, realLoginCode(t, a), 401), http.StatusUnauthorized)
+			if current, err := f.manager.List(f.ctx, a.user.ID.String()); err != nil || len(current) != 0 {
+				t.Fatal("unknown login commit persisted Redis session authority", err)
+			}
 		})
 	}
 }
@@ -911,143 +1316,45 @@ func (b *loginDBIssuanceBarrier) WithActiveEvidence(ctx context.Context, id stri
 	return b.EvidenceAccountState.WithActiveEvidence(ctx, id, version, kind, evidence, fn)
 }
 
-func (f *realLoginFixture) invalidateContact(t *testing.T, a realLoginAccount, channel, change string) {
-	t.Helper()
-	if change == "evidence_revoked" {
-		if _, err := f.pool.Exec(f.ctx, `DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel=$2`, a.user.ID, channel); err != nil {
-			t.Fatal(err)
-		}
-	} else if channel == contactproof.Email {
-		destination := uuid.NewString() + "@replacement.invalid"
-		if _, err := f.pool.Exec(f.ctx, `UPDATE users SET email=$2 WHERE id=$1`, a.user.ID, destination); err != nil {
-			t.Fatal(err)
-		}
-		f.contact(t, a.user.ID, channel, destination)
-	} else {
-		f.contact(t, a.user.ID, channel, strings.Replace(a.phone, "+98912", "+98913", 1))
-	}
-	current, err := db.New(f.pool).GetUserByID(f.ctx, a.user.ID)
-	if err != nil || current.AuthVersion != a.user.AuthVersion || current.Status != "active" {
-		t.Fatal("contact invalidation changed account authority instead of exercising the original contact binding")
-	}
-}
-
-func TestLoginRealServicesContactInvalidationBeforeFinalIssuanceIntegration(t *testing.T) {
-	for _, channel := range []string{contactcode.ChannelEmail, contactcode.ChannelSMS} {
-		t.Run(channel, func(t *testing.T) {
-			f := newRealLoginFixture(t, true, true)
-			proofChannel := contactproof.Email
-			if channel == contactcode.ChannelSMS {
-				proofChannel = contactproof.Phone
+func TestLoginRealServicesAccountChangeBeforeFinalIssuanceIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	for _, withMFA := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mfa=%t", withMFA), func(t *testing.T) {
+			a := f.account(t, "dual", withMFA)
+			barrier := &loginDBIssuanceBarrier{EvidenceAccountState: f.accounts, entered: make(chan struct{}), release: make(chan struct{})}
+			deps := f.server.deps
+			deps.SessionManager = newLoginSessionManager(t, f.sessionClient, barrier)
+			srv := New(f.server.cfg, f.server.logger, deps)
+			path, input := "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}
+			if withMFA {
+				first := f.preauth(t, a, session.MethodPasskey)
+				path, input = loginMFAPath, map[string]string{"preauthentication": first.Preauthentication, "code": realLoginCode(t, a)}
 			}
-			for _, mfaEnabled := range []bool{false, true} {
-				phases := []string{"before_issuance", "concurrent_issuance"}
-				if mfaEnabled {
-					phases = append(phases, "before_mfa")
-				}
-				for _, phase := range phases {
-					for _, change := range []string{"destination_changed", "evidence_revoked"} {
-						method := "normal"
-						if mfaEnabled {
-							method = "mfa"
-						}
-						t.Run(method+"_"+phase+"_"+change, func(t *testing.T) {
-							f.server.deps.SessionManager = f.manager
-							defer func() { f.server.deps.SessionManager = f.manager }()
-							a := f.account(t, "dual", mfaEnabled)
-							requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login/code/request", map[string]string{"username": a.name, "channel": channel}, 202))
-							result, err := f.service.VerifyCode(f.ctx, f.codeStore.record.Operation, f.browser.jkt, f.delivery.last())
-							if err != nil {
-								t.Fatal(err)
-							}
-							if mfaEnabled {
-								if result.Issue != nil || result.Preauthentication == "" {
-									t.Fatal("contact verification bypassed MFA")
-								}
-								preauth := httptest.NewRecorder()
-								f.server.finishLogin(preauth, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil), result)
-								if preauth.Code != 200 {
-									t.Fatal("real contact verification omitted MFA response")
-								}
-								requireLoginNoCookie(t, preauth)
-								if phase == "before_mfa" {
-									f.invalidateContact(t, a, proofChannel, change)
-									requireLoginNoCookie(t, f.complete(t, result.Preauthentication, realLoginCode(t, a), 401))
-									current, err := f.manager.List(f.ctx, a.user.ID.String())
-									if err != nil || len(current) != 0 {
-										t.Fatal("revoked contact created a session during MFA")
-									}
-									return
-								}
-								result, err = f.service.CompleteMFA(f.ctx, result.Preauthentication, f.browser.jkt, realLoginCode(t, a))
-								if err != nil {
-									t.Fatal(err)
-								}
-							}
-							if result.Issue == nil || result.Issue.CheckPrimaryFactor == nil {
-								t.Fatal("contact evidence lost final proof check")
-							}
-							response := httptest.NewRecorder()
-							if phase == "concurrent_issuance" {
-								barrier := &loginDBIssuanceBarrier{EvidenceAccountState: f.accounts, entered: make(chan struct{}), release: make(chan struct{})}
-								defer func() {
-									select {
-									case <-barrier.release:
-									default:
-										close(barrier.release)
-									}
-								}()
-								store, err := session.NewRedisStore(f.sessionClient)
-								if err != nil {
-									t.Fatal(err)
-								}
-								codec, err := session.NewCookieCodec(session.CookieConfig{Name: "__Host-session", Secure: true, TTL: time.Hour})
-								if err != nil {
-									t.Fatal(err)
-								}
-								manager, err := session.NewManager(store, codec, session.ManagerConfig{AbsoluteTTL: time.Hour, IdleTTL: 30 * time.Minute, AccountState: barrier})
-								if err != nil {
-									t.Fatal(err)
-								}
-								f.server.deps.SessionManager = manager
-								ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
-								defer cancel()
-								done := make(chan struct{})
-								go func() {
-									defer close(done)
-									f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil).WithContext(ctx), result)
-								}()
-								select {
-								case <-barrier.entered:
-								case <-done:
-									t.Fatal("real issuance bypassed account-lock barrier")
-								case <-ctx.Done():
-									t.Fatal("real issuance barrier timed out")
-								}
-								// Commit contact invalidation before the final PostgreSQL row
-								// lock/read, without changing auth_version or account status.
-								f.invalidateContact(t, a, proofChannel, change)
-								close(barrier.release)
-								select {
-								case <-done:
-								case <-ctx.Done():
-									t.Fatal("real final issuance did not finish")
-								}
-							} else {
-								f.invalidateContact(t, a, proofChannel, change)
-								f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil), result)
-							}
-							if response.Code != 401 {
-								t.Fatal("invalidated primary contact still issued a normal session")
-							}
-							requireLoginNoCookie(t, response)
-							current, err := f.manager.List(f.ctx, a.user.ID.String())
-							if err != nil || len(current) != 0 {
-								t.Fatal("invalidated contact persisted real Redis session authority")
-							}
-						})
-					}
-				}
+			ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+			defer cancel()
+			request := loginHTTPRequest(t, f.browser, path, loginHTTPBody(t, input)).WithContext(ctx)
+			response := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() { defer close(done); srv.Handler().ServeHTTP(response, request) }()
+			select {
+			case <-barrier.entered:
+			case <-done:
+				t.Fatal("real login did not reach the final issuance barrier")
+			case <-ctx.Done():
+				t.Fatal("real issuance barrier timed out")
+			}
+			if _, err := f.pool.Exec(f.ctx, `UPDATE users SET status='suspended',auth_version=auth_version+1 WHERE id=$1`, a.user.ID); err != nil {
+				t.Fatal(err)
+			}
+			close(barrier.release)
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal("real final issuance did not finish")
+			}
+			requireLoginHTTPDenial(t, response, http.StatusUnauthorized)
+			if current, err := f.manager.List(f.ctx, a.user.ID.String()); err != nil || len(current) != 0 {
+				t.Fatal("stale account persisted real Redis session authority", err)
 			}
 		})
 	}

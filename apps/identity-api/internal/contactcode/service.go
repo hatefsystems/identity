@@ -29,7 +29,7 @@ const (
 	ChannelEmail = "email"
 	// ChannelSMS selects delivery using the existing SMS service and spend policy.
 	ChannelSMS = "sms"
-	// PurposeLogin isolates these proofs from signup and contact enrollment.
+	// PurposeLogin identifies historical records only. It is never admitted.
 	PurposeLogin = "login"
 	// PurposeAccountDeletion authorizes only an account-deletion request.
 	PurposeAccountDeletion = "account_deletion"
@@ -143,12 +143,10 @@ type Service struct {
 	cfg   Config
 	store Store
 	sms   *smsotp.Service
-	email Sender
 }
 
-// New configures email and SMS independently. A disabled SMS service does not
-// prevent email operation; SMTP is never required for SMS-only operation.
-func New(cfg Config, store Store, sms *smsotp.Service, email Sender) (*Service, error) {
+// New configures each purpose's email and SMS senders independently.
+func New(cfg Config, store Store, sms *smsotp.Service) (*Service, error) {
 	if missing(store) {
 		return nil, ErrUnavailable
 	}
@@ -173,9 +171,6 @@ func New(cfg Config, store Store, sms *smsotp.Service, email Sender) (*Service, 
 	if len(cfg.HashKey) < 32 || len(cfg.HashKey) > 64 || cfg.CodeTTL < time.Second || cfg.CodeTTL > 3*time.Minute || cfg.MaxAttempts < 1 || cfg.MaxAttempts > 3 || cfg.MaxPending < 1 || cfg.MaxPending > 10000 || cfg.PerDestinationPerMinute < 1 || cfg.PerDestinationPerMinute > 5 || cfg.PerDestinationPerHour < 1 || cfg.PerDestinationPerHour > 20 || cfg.PerSourcePerHour < 1 || cfg.PerSourcePerHour > 100 {
 		return nil, ErrInvalid
 	}
-	if missing(email) {
-		email = nil
-	}
 	if missing(cfg.DeletionEmail) {
 		cfg.DeletionEmail = nil
 	}
@@ -198,7 +193,7 @@ func New(cfg Config, store Store, sms *smsotp.Service, email Sender) (*Service, 
 		cfg.ContactOwnershipEmail = nil
 	}
 	cfg.HashKey = append([]byte(nil), cfg.HashKey...)
-	return &Service{cfg, store, sms, email}, nil
+	return &Service{cfg, store, sms}, nil
 }
 
 func missing(value any) bool {
@@ -212,24 +207,6 @@ func missing(value any) bool {
 	default:
 		return false
 	}
-}
-
-// ChannelEnabled reports public delivery configuration without account lookup.
-func (s *Service) ChannelEnabled(channel string) bool {
-	return s != nil && (channel == ChannelEmail && s.email != nil || channel == ChannelSMS && s.sms != nil && s.sms.DeliveryEnabled())
-}
-
-// ChallengeTTL is public channel policy only. The coordinator can freeze a
-// conservative, uniform real/decoy response deadline before account lookup.
-// Disabled/unknown channels return zero without touching Redis or contacts.
-func (s *Service) ChallengeTTL(channel string) time.Duration {
-	if !s.ChannelEnabled(channel) {
-		return 0
-	}
-	if channel == ChannelSMS {
-		return min(s.cfg.CodeTTL, s.sms.ContactLoginTTL())
-	}
-	return s.cfg.CodeTTL
 }
 
 // DeletionChannelEnabled requires an explicitly configured deletion transport.
@@ -303,20 +280,11 @@ func (s *Service) actionChallengeTTL(purpose, channel string) time.Duration {
 			ttl = min(ttl, s.sms.ContactFirstPasskeyTTL())
 		case PurposePasswordChange:
 			ttl = min(ttl, s.sms.ContactPasswordChangeTTL())
-		default:
+		case PurposeAccountDeletion:
 			ttl = min(ttl, s.sms.ContactDeletionTTL())
 		}
 	}
 	return ttl
-}
-
-// Request reserves spend and capacity, then submits one bound code without retry.
-// The caller must select and authorize the account's current verified destination.
-func (s *Service) Request(ctx context.Context, account uuid.UUID, version int64, jkt, channel, destination, sourceIP string) (string, time.Time, error) {
-	if !s.ChannelEnabled(channel) {
-		return "", time.Time{}, ErrDisabled
-	}
-	return s.request(ctx, DeletionBinding{AccountID: account, AuthVersion: version, JKT: jkt}, PurposeLogin, channel, destination, "", sourceIP)
 }
 
 // RequestDeletion freezes the coordinator's hex HMAC of exact verified contact
@@ -341,25 +309,18 @@ func (s *Service) RequestMFAEnrollment(ctx context.Context, binding DeletionBind
 }
 
 func (s *Service) requestAction(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string) (string, time.Time, error) {
-	if !s.actionChannelEnabled(purpose, channel) {
+	ttl := s.actionChallengeTTL(purpose, channel)
+	if ttl <= 0 {
 		return "", time.Time{}, ErrDisabled
 	}
 	contact, err := hex.DecodeString(contactBinding)
 	if !validDeletionBinding(binding) || err != nil || len(contact) != 32 || hex.EncodeToString(contact) != contactBinding {
 		return "", time.Time{}, ErrInvalid
 	}
-	return s.request(ctx, binding, purpose, channel, destination, contactBinding, sourceIP)
-}
-
-func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string) (string, time.Time, error) {
-	account, version, jkt := binding.AccountID, binding.AuthVersion, binding.JKT
-	if account == uuid.Nil || version < 0 || !validCapability(jkt) || !validDestination(channel, destination) || len(sourceIP) == 0 || len(sourceIP) > 128 || strings.HasPrefix(ratelimit.Subnet(sourceIP), "invalid/") {
+	if !validDestination(channel, destination) || len(sourceIP) == 0 || len(sourceIP) > 128 || strings.HasPrefix(ratelimit.Subnet(sourceIP), "invalid/") {
 		return "", time.Time{}, ErrInvalid
 	}
-	ttl, attempts := s.ChallengeTTL(channel), s.cfg.MaxAttempts
-	if purpose != PurposeLogin {
-		ttl = s.actionChallengeTTL(purpose, channel)
-	}
+	attempts := s.cfg.MaxAttempts
 	lockKey := "contact:login:email:lock:" + s.digest("destination", channel, destination)
 	lockTTL := 15 * time.Minute
 	budgets := []Budget{
@@ -371,20 +332,7 @@ func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose,
 		{Key: "contact:login:global:1d", Limit: 10000, Window: 24 * time.Hour},
 	}
 	if channel == ChannelSMS {
-		var p smsotp.LoginPolicy
-		var err error
-		switch purpose {
-		case PurposeMFAEnrollment:
-			p, err = s.sms.ContactMFAEnrollmentPolicy(destination, sourceIP)
-		case PurposeAccountDeletion:
-			p, err = s.sms.ContactDeletionPolicy(destination, sourceIP)
-		case PurposePasswordChange:
-			p, err = s.sms.ContactPasswordChangePolicy(destination, sourceIP)
-		case PurposeFirstPasskey:
-			p, err = s.sms.ContactFirstPasskeyPolicy(destination, sourceIP)
-		default:
-			p, err = s.sms.ContactLoginPolicy(destination, sourceIP)
-		}
+		p, err := s.actionSMSPolicy(purpose, destination, sourceIP)
 		if err != nil {
 			return "", time.Time{}, ErrDisabled
 		}
@@ -402,11 +350,7 @@ func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose,
 		return "", time.Time{}, ErrUnavailable
 	}
 	code := fmt.Sprintf("%06d", n.Int64())
-	rec := Record{Result: Result{account, version, channel, destination}, Purpose: purpose, JKT: jkt, Operation: handle, ExpiresAt: time.Now().UTC().Add(ttl).Truncate(time.Millisecond), MaxAttempts: attempts, LockoutTTL: lockTTL}
-	if purpose != PurposeLogin {
-		rec.SessionID = binding.SessionID
-		rec.ContactBinding = contactBinding
-	}
+	rec := Record{Result: Result{binding.AccountID, binding.AuthVersion, channel, destination}, Purpose: purpose, JKT: binding.JKT, SessionID: binding.SessionID, ContactBinding: contactBinding, Operation: handle, ExpiresAt: time.Now().UTC().Add(ttl).Truncate(time.Millisecond), MaxAttempts: attempts, LockoutTTL: lockTTL}
 	rec.CodeHash = s.hashCode(rec, code)
 	if err := s.store.Reserve(ctx, rec, budgets, lockKey, s.cfg.MaxPending); err != nil {
 		return "", time.Time{}, safeError(err)
@@ -422,10 +366,10 @@ func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose,
 		case PurposeFirstPasskey:
 			err = s.sms.DeliverContactFirstPasskeyCode(ctx, destination, code, rec.ExpiresAt)
 		default:
-			err = s.sms.DeliverContactLoginCode(ctx, destination, code, rec.ExpiresAt)
+			return "", time.Time{}, ErrDisabled
 		}
 	} else {
-		sender := s.email
+		var sender Sender
 		switch purpose {
 		case PurposeMFAEnrollment:
 			sender = s.cfg.MFAEnrollmentEmail
@@ -435,6 +379,8 @@ func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose,
 			sender = s.cfg.PasswordChangeEmail
 		case PurposeFirstPasskey:
 			sender = s.cfg.FirstPasskeyEmail
+		default:
+			return "", time.Time{}, ErrDisabled
 		}
 		deliveryCtx, cancel := context.WithDeadline(ctx, rec.ExpiresAt)
 		err = sender.SendCode(deliveryCtx, destination, code, rec.ExpiresAt)
@@ -452,28 +398,6 @@ func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose,
 		return "", time.Time{}, ErrOutcomeUnknown
 	}
 	return handle, rec.ExpiresAt, nil
-}
-
-// Verify atomically consumes a browser-bound proof once. Its Result still needs
-// the coordinator's current SQL authority and verified-contact recheck.
-func (s *Service) Verify(ctx context.Context, handle, jkt, code string) (Result, error) {
-	if s == nil {
-		return Result{}, ErrDisabled
-	}
-	if !validCapability(handle) || !validCapability(jkt) {
-		return Result{}, ErrNoActiveCode
-	}
-	rec, err := s.store.Get(ctx, handle)
-	if err != nil {
-		return Result{}, safeError(err)
-	}
-	if !validRecord(rec) || rec.Operation != handle || rec.Purpose != PurposeLogin || rec.JKT != jkt || !s.ChannelEnabled(rec.Channel) {
-		return Result{}, ErrNoActiveCode
-	}
-	if err := s.consume(ctx, rec, code); err != nil {
-		return Result{}, err
-	}
-	return rec.Result, nil
 }
 
 // VerifyDeletion rejects all foreign bindings before spending an attempt. The
@@ -526,20 +450,7 @@ func (s *Service) consume(ctx context.Context, rec Record, code string) error {
 	}
 	lockKey := "contact:login:email:lock:" + s.digest("destination", rec.Channel, rec.Destination)
 	if rec.Channel == ChannelSMS {
-		var p smsotp.LoginPolicy
-		var err error
-		switch rec.Purpose {
-		case PurposeMFAEnrollment:
-			p, err = s.sms.ContactMFAEnrollmentPolicy(rec.Destination, "")
-		case PurposeAccountDeletion:
-			p, err = s.sms.ContactDeletionPolicy(rec.Destination, "")
-		case PurposePasswordChange:
-			p, err = s.sms.ContactPasswordChangePolicy(rec.Destination, "")
-		case PurposeFirstPasskey:
-			p, err = s.sms.ContactFirstPasskeyPolicy(rec.Destination, "")
-		default:
-			p, err = s.sms.ContactLoginPolicy(rec.Destination, "")
-		}
+		p, err := s.actionSMSPolicy(rec.Purpose, rec.Destination, "")
 		if err != nil {
 			return ErrDisabled
 		}
@@ -549,6 +460,21 @@ func (s *Service) consume(ctx context.Context, rec Record, code string) error {
 		return safeError(err)
 	}
 	return nil
+}
+
+func (s *Service) actionSMSPolicy(purpose, destination, sourceIP string) (smsotp.LoginPolicy, error) {
+	switch purpose {
+	case PurposeMFAEnrollment:
+		return s.sms.ContactMFAEnrollmentPolicy(destination, sourceIP)
+	case PurposeAccountDeletion:
+		return s.sms.ContactDeletionPolicy(destination, sourceIP)
+	case PurposePasswordChange:
+		return s.sms.ContactPasswordChangePolicy(destination, sourceIP)
+	case PurposeFirstPasskey:
+		return s.sms.ContactFirstPasskeyPolicy(destination, sourceIP)
+	default:
+		return smsotp.LoginPolicy{}, ErrDisabled
+	}
 }
 
 func safeError(err error) error {
@@ -585,15 +511,15 @@ func validDestination(channel, destination string) bool {
 
 func validRecord(rec Record) bool {
 	raw, err := hex.DecodeString(rec.CodeHash)
-	purposeValid := rec.Purpose == PurposeLogin && rec.SessionID == "" && rec.ContactBinding == ""
-	if rec.Purpose == PurposeAccountDeletion || rec.Purpose == PurposePasswordChange || rec.Purpose == PurposeFirstPasskey || rec.Purpose == PurposeMFAEnrollment {
+	var purposeValid bool
+	switch rec.Purpose {
+	case PurposeAccountDeletion, PurposePasswordChange, PurposeFirstPasskey, PurposeMFAEnrollment:
 		contact, contactErr := hex.DecodeString(rec.ContactBinding)
-		purposeValid = validDeletionBinding(DeletionBinding{rec.AccountID, rec.AuthVersion, rec.SessionID, rec.JKT}) && contactErr == nil && len(contact) == 32 && hex.EncodeToString(contact) == rec.ContactBinding
-	}
-	if rec.Purpose == PurposeContactChange || rec.Purpose == PurposeContactRemove || rec.Purpose == PurposeContactOwnership {
+		purposeValid = rec.Action == "" && rec.Target == "" && rec.DestinationMAC == "" && validDeletionBinding(DeletionBinding{rec.AccountID, rec.AuthVersion, rec.SessionID, rec.JKT}) && contactErr == nil && len(contact) == 32 && hex.EncodeToString(contact) == rec.ContactBinding
+	case PurposeContactChange, PurposeContactRemove, PurposeContactOwnership:
 		purposeValid = validContactRecord(rec)
-	} else if rec.Action != "" || rec.Target != "" || rec.DestinationMAC != "" {
-		purposeValid = false
+	default:
+		return false
 	}
 	destinationValid := validDestination(rec.Channel, rec.Destination) || rec.Purpose == PurposeContactOwnership && rec.Destination == ""
 	return rec.AccountID != uuid.Nil && rec.AuthVersion >= 0 && purposeValid && validCapability(rec.JKT) && validCapability(rec.Operation) && destinationValid && !rec.ExpiresAt.IsZero() && rec.ExpiresAt.Equal(rec.ExpiresAt.Truncate(time.Millisecond)) && rec.MaxAttempts >= 1 && rec.MaxAttempts <= 3 && rec.LockoutTTL >= 15*time.Minute && rec.LockoutTTL <= 24*time.Hour && err == nil && len(raw) == 32 && hex.EncodeToString(raw) == rec.CodeHash

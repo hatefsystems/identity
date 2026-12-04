@@ -3,10 +3,8 @@ import { PortalError, throwIfAborted } from './errors';
 import { emptyResponse } from './json-response';
 import { identifier, record, timestamp } from './validation';
 
-export type LoginChannel = 'email' | 'sms';
 export type LoginState =
   | { stage: 'credentials' | 'session' | 'unconfirmed' | 'expired' | 'closed' }
-  | { stage: 'delivered'; channel: LoginChannel; expiresAt: string }
   | { stage: 'mfa'; expiresAt: string };
 type Authority = { handle: string; wall: number; monotonic: number; attempts: number };
 
@@ -58,26 +56,12 @@ export class LoginCoordinator {
       this.outcome(value, status, requestedAt));
   }
 
-  requestCode(username: string, channel: LoginChannel): Promise<void> {
-    this.credentials(username);
-    if (channel !== 'email' && channel !== 'sms')
-      return Promise.reject(new PortalError('invalid_request'));
-    return this.run('/api/v1/auth/login/code/request', { username, channel }, (value, status, requestedAt) => {
-      const item = exact(value, ['status', 'challenge', 'expires_at']);
-      if (status !== 202 || item.status !== 'code_requested') throw new PortalError('invalid_response');
-      const expiresAt = this.authority(item.challenge, item.expires_at, requestedAt, 180000);
-      this.#state = { stage: 'delivered', channel, expiresAt };
-    });
-  }
-
-  verifyCode(code: string): Promise<void> {
-    const authority = this.verification('delivered', code);
-    return this.run('/api/v1/auth/login/code/verify', { challenge: authority.handle, code },
-      (value, status, requestedAt) => this.outcome(value, status, requestedAt), authority);
-  }
-
   verifyTotp(code: string): Promise<void> {
-    const authority = this.verification('mfa', code);
+    this.checkExpiry();
+    if (this.#state.stage === 'expired') throw new PortalError('login_expired');
+    const authority = this.#authority;
+    if (this.#state.stage !== 'mfa' || !authority || !/^[0-9]{6}$/.test(code))
+      throw new PortalError('invalid_request');
     return this.run('/api/v1/auth/login/mfa', { preauthentication: authority.handle, code }, (value, status) => {
       if (status !== 204) throw new PortalError('invalid_response');
       emptyResponse(value);
@@ -101,26 +85,6 @@ export class LoginCoordinator {
     }
   }
 
-  private verification(stage: 'delivered' | 'mfa', code: string): Authority {
-    this.checkExpiry();
-    if (this.#state.stage === 'expired') throw new PortalError('login_expired');
-    if (this.#state.stage !== stage || !this.#authority || !/^[0-9]{6}$/.test(code))
-      throw new PortalError('invalid_request');
-    return this.#authority;
-  }
-
-  private authority(handle: unknown, expiry: unknown, requestedAt: number, max: number): string {
-    const secret = identifier(handle, 1024);
-    const expiresAt = timestamp(expiry);
-    const serverDeadline = Date.parse(expiresAt);
-    // Allow transport latency, but never retain authority beyond the local maximum.
-    const wall = Math.min(serverDeadline, requestedAt + max);
-    if (wall <= Date.now() || serverDeadline > requestedAt + max + 20000)
-      throw new PortalError('invalid_response');
-    this.#authority = { handle: secret, wall, monotonic: performance.now() + wall - Date.now(), attempts: 0 };
-    return expiresAt;
-  }
-
   private outcome(value: unknown, status: number, requestedAt: number): void {
     if (status === 204) {
       emptyResponse(value);
@@ -129,7 +93,14 @@ export class LoginCoordinator {
     }
     const item = exact(value, ['status', 'preauthentication', 'expires_at']);
     if (status !== 200 || item.status !== 'mfa_required') throw new PortalError('invalid_response');
-    const expiresAt = this.authority(item.preauthentication, item.expires_at, requestedAt, 300000);
+    const handle = identifier(item.preauthentication, 1024);
+    const expiresAt = timestamp(item.expires_at);
+    const serverDeadline = Date.parse(expiresAt);
+    // Allow transport latency, but never retain authority beyond the local maximum.
+    const maxDeadline = requestedAt + 300000;
+    const wall = Math.min(serverDeadline, maxDeadline);
+    if (wall <= Date.now() || serverDeadline > maxDeadline + 20000) throw new PortalError('invalid_response');
+    this.#authority = { handle, wall, monotonic: performance.now() + wall - Date.now(), attempts: 0 };
     this.#state = { stage: 'mfa', expiresAt };
   }
 
