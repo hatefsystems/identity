@@ -324,6 +324,13 @@ passkey click before any API request, and skipped publication as expected.
 Both admin locales and their inventory passed. The browser runner now releases
 the completed browser before opening its independent first-passkey and
 deletion scenarios and records a sanitized button diagnostic on failure.
+The [PR run on `e0115dd`](https://github.com/hatefsystems/identity/actions/runs/47290110668)
+passed the bilingual portal browser suite and the SQL session browser handoff.
+Its quality job failed on two staticcheck selectors in the new connection-loss
+fixture, leaving the dependent registration browser job skipped. The selectors
+were corrected and the focused integration-tagged lint passed. The task fault
+runner now resolves the Go module from its own file so the documented command
+works from the Nx schemas project.
 
 ## T14 Exact Contact Verification Evidence
 

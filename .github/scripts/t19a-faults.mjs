@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
 import { acceptanceLifecycle, startPortalServices } from './portal-harness.mjs';
 
@@ -37,7 +38,8 @@ let cleanup;
 try {
   control.listen(0, '127.0.0.1');
   await once(control, 'listening');
-  const args = ['-C', 'apps/identity-api', 'test', '-race', '-count=1', '-tags=integration,t19a_faults', '-timeout=4m', '-json', '-run', '^TestT19AFaultsAcrossHTTPReplicas$', './internal/server'];
+  const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));
+  const args = ['-C', backend, 'test', '-race', '-count=1', '-tags=integration,t19a_faults', '-timeout=4m', '-json', '-run', '^TestT19AFaultsAcrossHTTPReplicas$', './internal/server'];
   const processUnderTest = spawn('go', args, { env: { ...process.env, ...owned.environment, CGO_ENABLED: '1',
     REQUIRE_PORTAL_INTEGRATION: '1', REQUIRE_SMS_INTEGRATION: '1', REQUIRE_REGISTRATION_INTEGRATION: '1',
     T19A_FAULT_CONTROL: `http://127.0.0.1:${control.address().port}`, T19A_FAULT_TOKEN: token,

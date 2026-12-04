@@ -1201,7 +1201,7 @@ func (c *signupCommitConnection) Write(message []byte) (int, error) {
 	if bytes.Equal(message, c.commitMessage) {
 		switch c.fault.Swap(0) {
 		case disconnectBeforeCommit:
-			_ = c.Conn.Close()
+			_ = c.Close()
 			return 0, net.ErrClosed
 		case disconnectAfterCommit:
 			c.discardCommitResult.Store(true)
@@ -1213,7 +1213,7 @@ func (c *signupCommitConnection) Write(message []byte) (int, error) {
 func (c *signupCommitConnection) Read(message []byte) (int, error) {
 	n, err := c.Conn.Read(message)
 	if n > 0 && c.discardCommitResult.Load() {
-		_ = c.Conn.Close()
+		_ = c.Close()
 		return 0, io.EOF
 	}
 	return n, err
