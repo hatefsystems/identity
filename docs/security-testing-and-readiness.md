@@ -257,12 +257,12 @@ activate the SQL session authority or implement downstream recovery/issuance.
 
 ## T19A Durable Contact Admission
 
-**T19A-C01 remains open.** PR #14 merged at
+**T19A-C01 completed, 2026-12-04.** PR #14 merged at
 `e53a3769531054767646fab264f716cfcec7b9c8`; its [post-merge run](https://github.com/hatefsystems/identity/actions/runs/47261140894)
 passed all 34 jobs, including publication. That is baseline, not T19A evidence.
 The branch contains the verified T16A budget and transaction foundation.
 
-| Boundary | Before | T19A candidate |
+| Boundary | Before | T19A implementation |
 | --- | --- | --- |
 | Signup start and email resend | Redis quotas; SQL pending capacity, token and link spend | SQL quotas plus unchanged SQL link authority |
 | Signup SMS | SQL generation, Redis active verifier/guess counter/lockout and spend | Shared SQL admission and one-use claim; spend with the current signup generation |
@@ -301,7 +301,7 @@ records below.
 | --- | --- |
 | [T19A](../.github/tasks/registration-single-contract-tasks.md#t19a) | Primary SQL charges shared limits, checks exact proof binding and deadline after locks, and commits an irreversible claim. Signup spends that claim with generation verification. Maintenance spends it with the matching proof or mutation. [Budget, verify and spend](../apps/identity-api/internal/contactadmission/store.go#L242) · [Signup finalization](../apps/identity-api/internal/registration/service.go#L486) · [Old-contact proof issuance](../apps/identity-api/internal/actionproof/contacts.go#L232) · [New-contact mutation](../apps/identity-api/internal/contactmanager/service.go#L663) |
 | [T16A](../.github/tasks/registration-single-contract-tasks.md#t16a) | The SQL foundation supplies primary transactions and a durable ledger. Legacy maintenance checks still read the live session while holding the account lock. SQL session issuance, live authority and the combined T21A MFA acceptance remain T16A obligations. [Maintenance live check](../apps/identity-api/internal/contactmanager/service.go#L207) · [Account lock and recheck](../apps/identity-api/internal/contactmanager/service.go#L226) |
-| [T22A](../.github/tasks/registration-single-contract-tasks.md#t22a) | The contact manager checks the prevalidated strong grant's subject, SID, JKT, version, method and deadline. Rechecking the actual earned Step-up evidence and live SQL session within the action transaction is downstream integration. T21A retains shared TOTP replay integration. [Legacy strong grant check](../apps/identity-api/internal/contactmanager/service.go#L251) |
+| [T22A](../.github/tasks/registration-single-contract-tasks.md#t22a) | The contact manager checks the prevalidated strong grant's subject, SID, JKT, version, method and deadline. Rechecking the actual earned Step-up evidence and live SQL session within the action transaction is downstream integration. T21A retains shared TOTP replay integration. [Step-up HTTP validation](../apps/identity-api/internal/server/phone.go#L130) · [Legacy strong grant check](../apps/identity-api/internal/contactmanager/service.go#L251) |
 | [T27](../.github/tasks/registration-single-contract-tasks.md#t27) | A new-contact code proves the bound destination. Contact change additionally requires current policy and separate old-contact or strong authority. Present-email removal remains gated pending T41C. [Contact start authorization](../apps/identity-api/internal/contactmanager/service.go#L273) · [Removal gate](../apps/identity-api/internal/contactmanager/service.go#L719) |
 
 The preserved Redis session and Step-up dependencies limit certification of the
@@ -309,14 +309,18 @@ enclosing route. They are downstream integration requirements under CP02 and
 the current task records. Production activation still requires the applicable
 consumer, cutover and recovery gates, including T23A and T42D.
 
-| Criterion | Reproducible evidence required for closure |
+| Criterion | Result and reproducible evidence |
 | --- | --- |
-| F01, S01, I01 | Task fault runner. Two HTTP servers and separate PostgreSQL pools must retain the same SQL generation, spent state, guess totals and lockout deadline across cache faults. Observe eviction counters, restart with data loss, loss of reachability and promotion of a stale Redis replica. |
-| U01 | Fresh Go unit suite and focused contact admission, signup and contact-code boundary tests. |
-| X01 | Fault runner and portal/security integration. Inspect committed charge counts, one-winner HTTP resend and verification, rejection of an unexpired superseded code, expiry during a real row lock wait, and ambiguous commit acknowledgement on both sides of the final verification commit. Contact manager and actionproof integration cover the preserved maintenance checks and separately bound claims. |
+| F01 | Passed. Two HTTP servers using separate PostgreSQL pools shared the same code state, guess totals and original deadlines across service transitions. |
+| S01 | Passed. Redis flush, corrupted records, actual eviction, restart with data loss, loss of reachability and promotion of a stale replica preserved the committed destination lockout and denied spent proof. Both replicas returned unavailable while PostgreSQL was stopped. |
+| U01 | Passed. Fresh Go unit and race suites covered budgets, proof windows, original deadlines and store unavailability. The focused Go package checks and integration-tagged lint passed. |
+| I01 | Passed. Real PostgreSQL, Redis and HTTP proved cross-replica purpose and generation binding. Contact HTTP integration verified foreign-session non-consumption, exact target binding, separate verified destination ownership and the present-email removal gate. |
+| X01 | Passed. Eight concurrent admission contenders committed three allowed charges. Concurrent HTTP resend produced one delivery and one generation advance. Concurrent verification produced one spend. The old code was rejected before expiry, and an observed row lock wait could not extend a proof deadline. Disconnecting the real PostgreSQL connection before COMMIT or after the server reply produced a bounded unknown response. An independent pool confirmed `claimed` or `spent` respectively, with neither code reusable. Contact manager and actionproof integration confirmed the corresponding maintenance commit and rollback behavior. |
 | B01 | N/A for durable admission. T36/T38B own rate-limited and unavailable feedback. Shared bilingual browser regressions still apply. |
-| D01 | [Primary data and contention](data-architecture.md#32-otp-rate-limiting-structure), [API outcomes](api-design.md#durable-contact-admission-t19a) and [cutover](devops-operations.md#contact-admission-cutover-t19a). |
-| C01 | GATE01/GATE02 remain open until the task fault evidence and all applicable hosted jobs are verified on the final source. |
+| D01 | Passed. [Primary data and contention](data-architecture.md#32-otp-rate-limiting-structure) · [API outcomes](api-design.md#durable-contact-admission-t19a) · [Cutover](devops-operations.md#contact-admission-cutover-t19a) |
+| GATE01 | Passed. The task fault run and the hosted matrix share the source and generated fingerprints below. The full workflow passed 33 applicable jobs and skipped branch publication as expected. |
+| GATE02 | Passed for T19A. Verified original deadlines, exact purpose and generation, bound contact authority, fail-closed unavailable or unknown outcomes, and one-use primary SQL spend. Bilingual browser coverage preserved the existing cookie, origin, privacy and session handoff checks. |
+| C01 | Closed. Every applicable T19A criterion passed. The downstream authority and production activation gates above retain their own evidence requirements. |
 
 On `7e67218346085c87eb23b4fb0326426e1f59ad5b`, the [latest dispatch](https://github.com/hatefsystems/identity/actions/runs/47277321239)
 passed 32 jobs, failed Persian portal acceptance at the first deletion
@@ -338,6 +342,27 @@ browser acceptance and Compose. The shared portal job failed in its later SQL
 session handoff step while reading the Persian cold-tab response. The harness
 now reads the live-subject response on arrival, before waiting for portal
 readiness, and retains the subject, request order and activity assertions.
+
+The verified implementation is `7137482f227f41508b46299d14d587baabdee874`.
+[PR #15 verification](https://github.com/hatefsystems/identity/actions/runs/47294979064)
+checked out `fc5a12327ea54df045a451dcc497583a557208eb`, whose tree
+matched the implementation. Its source digest was
+`0195b13d47b4e5233076b80870c4f66129555f255b38ef9f2834f1467cc0c42a`.
+The local task runner matched that digest and the generated inventories of 34
+sqlc files, 4 Go protobuf files and 3 TypeScript files. It reported one pass, zero failures or
+skips, all eight Redis/PostgreSQL transitions and completed teardown. The
+focused local pass used Node 24.18.0, npm 11.21.0, Go 1.26.5, golangci-lint
+2.12.2 and Nx 23.1.0.
+
+On the same source, the eight hosted integration suites reported 13,726
+passes, and the thirteen required race suites reported 1,534 passes. Both
+aggregates recorded zero failures or skips and completed teardown. Portal
+and SQL-session handoff passed in English and Persian, both admin locales
+and the exact locale inventory passed, and geography acceptance completed.
+Registration reported 36 checks and zero failures or skips on the
+checksum-bound API image
+`sha256:279c92437992164b161c77f4ae6d570af21b092041ffe80854da180de3538347`.
+Compose, frontend and quality checks passed.
 
 ## T14 Exact Contact Verification Evidence
 
