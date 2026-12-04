@@ -162,8 +162,8 @@ npm exec -- nx run web:test-admin-browser --skipNxCache
 The focused HTTP/SQL race run used the repository's owned-service provisioning
 and teardown with eight named `internal/server` test selectors. It passed all
 16 test/subtest events with zero failures, zero skips and verified teardown.
-Local artifact: `/tmp/kilo/t19-evidence/focused-http-race.json` (Go arguments,
-selectors, test inventory and teardown). It binds to source fingerprint
+The local focused HTTP race report captured Go arguments, selectors, test
+inventory and teardown. It binds to source fingerprint
 `b7063e9c5182f03736b66776943472605cbb79f192e4ceb2f617a22785d74dac`
 on the T14 baseline plus the T19 implementation and tests, before this evidence
 text. Generated SQL/Go/TS inventories were 33/4/3 files respectively. This
@@ -277,6 +277,18 @@ transition and teardown. It does not replace the [required gate matrix](#require
 Its startup checks and fault controls only address run-owned resources. A failed
 diagnostic attempt initially hit a Redis OOM when changing directly from eviction
 to restart; the harness now restores the normal memory policy between scenarios.
+
+The first exact implementation revision, `829af7c80ffd55c688ba61db388e97b19b276312`,
+passed the fault gate (one test, zero failures or skips, teardown confirmed).
+It reported source digest
+`88e8554bd769aa23854fe74a3d7c387dd4d6a87557c345afbd430095a8ad7200`
+and SQL/Go/TypeScript generated inventories of 34/4/3. Its first
+[hosted run](https://github.com/hatefsystems/identity/actions/runs/47268983424)
+had 27 passing jobs, six failures and one expected publication skip. Security
+DB (3,603 reported passes, one failed assertion) and retention (354 reported
+passes, one failed assertion) still expected the pre-migration lineage. Both
+admin browser startups and the two corresponding aggregate gates failed.
+These runs are retained as history; passed jobs do not satisfy a later SHA.
 
 The remaining scope boundary is precise: maintenance retains the existing
 legacy live-session/revocation checks, including Redis session reads under the

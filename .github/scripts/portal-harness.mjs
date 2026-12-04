@@ -998,6 +998,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     const storeEnv = {
       ...services.environment,
       AUDIT_STREAM_NAME: `PORTAL_BROWSER_AUDIT_${runID}`,
+      ...(admin ? { AUDIT_SUBJECT: 'identity.audit.logs' } : {}),
       ENVELOPE_MASTER_KEK: randomBytes(32).toString('base64'),
       ENVELOPE_MASTER_KEK_VERSION: '1',
       ENVELOPE_BLIND_INDEX_PEPPER: randomBytes(32).toString('base64'),
@@ -1336,6 +1337,14 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           public.deletion_notifications,public.first_passkey_enrollment_action_proofs TO portal_contact_fixture_api;
         GRANT SELECT,INSERT ON public.event_outbox TO portal_contact_fixture_api;
         GRANT USAGE,SELECT ON SEQUENCE public.account_auth_epoch_seq TO portal_contact_fixture_api;
+        ${admin ? `GRANT SELECT ON public.legal_governance_baseline,public.legal_governance_policies,
+          public.audit_log_chain,public.audit_log_head,public.mvp_audit_logs,public.security_ledger_chain,
+          public.security_ledger_head,public.security_event_ledger,public.security_ledger_erasures TO portal_contact_fixture_api;
+        GRANT INSERT (id,account_ref,applied_by,review_at,request_kind,idempotency_key,details_encrypted),
+          UPDATE (is_active,released_at,released_by) ON public.legal_holds TO portal_contact_fixture_api;
+        GRANT INSERT ON public.admin_action_contexts TO portal_contact_fixture_api;
+        CREATE POLICY portal_api_admin_receipt_append ON public.event_outbox FOR INSERT TO portal_contact_fixture_api
+          WITH CHECK (admin_action AND subject='${storeEnv.AUDIT_SUBJECT}');` : ''}
         ${grants.replaceAll(':"api_role"', 'portal_contact_fixture_api').replaceAll(':"cleanup_role"', 'portal_contact_fixture_cleanup')}`);
       const fixtureDB = new URL(storeEnv.DATABASE_URL);
       fixtureDB.username = 'portal_contact_fixture_api';
@@ -1399,10 +1408,10 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         signer = start('Audit signer', signerBinary, [], { ...auditEnvironment, DATABASE_URL: workers.signer_database_url }, backend);
       }
       start('Admin audit publisher', publisherBinary, [], { ...auditEnvironment, DATABASE_URL: workers.publisher_database_url }, backend);
-      // stdout includes a synthetic identity and fixture ID. Parse in bounded
-      // process-local memory, never send it to child diagnostics or artifacts.
+      // The operator creates and erases its synthetic user on the owned fixture DB;
+      // API replicas only verify the signed marker. Probe output stays in memory.
       lookupFixture = lookupProbeFixture(spawnSync(legalBinary, ['--operation=lookup-probe'], {
-        cwd: backend, env: { ...cleanEnvironment(), ...auditEnvironment }, encoding: 'utf8',
+        cwd: backend, env: { ...cleanEnvironment(), ...auditEnvironment, DATABASE_URL: storeEnv.DATABASE_URL }, encoding: 'utf8',
         timeout: 60_000, maxBuffer: 64 * 1024, windowsHide: true,
       }));
       secrets.push(lookupFixture);

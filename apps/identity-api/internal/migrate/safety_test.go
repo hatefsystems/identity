@@ -666,8 +666,8 @@ func TestCompetingFreshMigratorsSerialize(t *testing.T) {
 		t.Fatal("no competing migrator completed successfully")
 	}
 	var count int
-	// Goose retains its zero-version sentinel alongside all thirteen migrations.
-	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM public.identity_schema_version`).Scan(&count); err != nil || count != 15 {
+	// Goose retains its zero-version sentinel alongside the 15 bundled migrations.
+	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM public.identity_schema_version`).Scan(&count); err != nil || count != 16 {
 		t.Fatalf("approved migrations not installed exactly once: %d, %v", count, err)
 	}
 	database.SetMaxOpenConns(1)

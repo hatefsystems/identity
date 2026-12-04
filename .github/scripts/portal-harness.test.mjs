@@ -378,6 +378,7 @@ test('real lookup probe output is private, unique, bounded and canonical before 
   const verified = source.indexOf("fixture('admin-legal-probe'");
   const assigned = source.indexOf('apiEnvironment.ADMIN_LOOKUP_FIXTURE_ID = lookupFixture');
   assert(signer >= 0 && probe > signer && verified > probe && assigned > verified && source.indexOf('startAPIs();') > assigned);
+  assert.match(source.slice(probe, verified), /\.\.\.auditEnvironment, DATABASE_URL: storeEnv\.DATABASE_URL/);
   assert.doesNotMatch(source, /console\.(?:log|error)\([^\n]*(?:rejected|lookupFixture|result\.stdout)/);
 });
 
