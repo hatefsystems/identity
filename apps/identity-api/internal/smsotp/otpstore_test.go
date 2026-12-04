@@ -72,6 +72,7 @@ func TestOTPStoreWrongBindingDoesNotBurnOrExtend(t *testing.T) {
 		case "purpose":
 			foreign.Purpose = PurposeSignup
 			foreign.BindingID = testVerificationID(12)
+			foreign.ExpiresAtMillis = time.Now().Add(time.Minute).UnixMilli()
 		case "owner":
 			foreign.OwnerID = uuid.New().String()
 		case "binding":
@@ -189,6 +190,7 @@ func TestOTPStoreSignupCapacityAndDelete(t *testing.T) {
 	rec := boundOTPRecord()
 	rec.Purpose = PurposeSignup
 	rec.BindingID = testVerificationID(17)
+	rec.ExpiresAtMillis = time.Now().Add(time.Minute).UnixMilli()
 	id := testVerificationID(18)
 	if err := s.Store(context.Background(), id, rec, time.Minute, 1); err != nil {
 		t.Fatal(err)

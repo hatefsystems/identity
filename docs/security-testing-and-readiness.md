@@ -116,6 +116,145 @@ That evidence is not implied by a green workflow, and this policy does not
 implement those prerequisites or weaken CI. G02–G14 and the localization UX
 audit gates remain explicit until their owners record them.
 
+## T19 Contact Code Purpose Isolation
+
+**T19-C01 completed, 2026-12-03.** The verified implementation is
+`8dccd22ff386bc4f35a83ae36161699a09a3e1c7`. Both [exact-head dispatch 47203547306](https://github.com/hatefsystems/identity/actions/runs/47203547306)
+and [PR run 47203570700](https://github.com/hatefsystems/identity/actions/runs/47203570700)
+passed all 33 applicable jobs. Image publication was the sole skip and is not
+applicable to either event. This evidence revision changes only documentation;
+the artifact fingerprint below identifies the tested implementation tree.
+The baseline is T14 merge
+`5d716a55fcf1b7849ed9c3fab666860f3eebca4c` ([PR #13](https://github.com/hatefsystems/identity/pull/13));
+its [post-merge workflow](https://github.com/hatefsystems/identity/actions/runs/47193058883)
+passed all 34 jobs, independently of T19.
+
+| Criterion | Result | Observed evidence |
+| --- | --- | --- |
+| T19-F01 | Verified | Signup resend committed a new generation without renewing the attempt or changing earned email evidence. Maintenance change, removal and ownership stayed distinct. ARC and issuance consumers remain unmounted. |
+| T19-S01 | Verified | Exact signup attempt/JKT/phone and maintenance account/version/session/channel/destination/purpose, stale generations, oversized/expired codes and replay were checked. The one-minute destination quota and shared attempt/lockout limits remained enforced. |
+| T19-U01 | Verified | `TestSignupVerifierEncodingBindsGenerationAndDeadline`, strict HTTP grammar including leading zeros, provider selection matrices and closed-purpose rejection passed. |
+| T19-I01 | Verified | `TestRegistrationHTTPResendFencesPreviousGenerationIntegration`, `TestRegistrationHTTPNoAuthorityFromUncertainSendIntegration` and `TestRegistrationHTTPCodeExpiryBeforeCeremonyExpiryIntegration` ran against disposable SQL and real HTTP handlers. Existing T14 SQL/HTTP tests confirmed original verification times and provenance. |
+| T19-X01 | Verified | With resend paused during dispatch, the committed SQL row contained only the new generation while verification of the old one failed. Definitive provider rejection, uncertain provider submission, and SQL lost acknowledgement and rollback returned no tentative proof or unsafe retry. |
+| T19-B01 | Not applicable | T36/T38B own explicit delivery gestures, paste and preference behavior. The shared real browser regressions still passed. |
+| T19-D01 | Verified | The [API contract](api-design.md#contact-code-purpose-boundaries-t19) distinguishes each purpose and deadline, transport outcomes, current email-link readers and planned code writers. |
+| T19-C01 | Completed | GATE01/GATE02 passed on the exact implementation source. T19A retains durable critical admission; no Redis-loss or production-provider certification is inferred. |
+
+**Focused local results, 2026-12-03.** Node 24.18.0, npm 11.21.0, Nx 23.1.0,
+Go 1.26.5, golangci-lint 2.12.2 and Linux GCC 15.2.0. Go lint and vet passed
+with and without `integration` tags. The focused unit race run passed six
+packages and 1,702 test/subtest events, zero failed or skipped. CI policy tests
+passed 531 of 531 with certificate checking enabled after an inherited
+`NODE_TLS_REJECT_UNAUTHORIZED=0` caused two TLS assertions to fail.
+
+```sh
+npm exec -- nx run identity-api:lint --skipNxCache
+npm exec -- nx run identity-api:lint --skipNxCache --args='--build-tags=integration'
+npm exec -- nx run identity-api:vet --skipNxCache
+GOFLAGS=-tags=integration npm exec -- nx run identity-api:vet --skipNxCache
+CGO_ENABLED=1 npm exec -- nx exec -p schemas -- go -C "$PWD/apps/identity-api" test -json -race -count=1 ./internal/smsotp ./internal/registration ./internal/contactcode ./internal/contactmanager ./internal/smtptransport ./internal/server
+env -u NODE_TLS_REJECT_UNAUTHORIZED npm exec -- nx exec -p schemas -- node --test "$PWD"/.github/scripts/*.test.mjs
+npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-retention-integration
+npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-target=test-portal-integration
+npm exec -- nx run web:test-admin-browser --skipNxCache
+```
+
+The focused HTTP/SQL race run used the repository's owned-service provisioning
+and teardown with eight named `internal/server` test selectors. It passed all
+16 test/subtest events with zero failures, zero skips and verified teardown.
+Local artifact: `/tmp/kilo/t19-evidence/focused-http-race.json` (Go arguments,
+selectors, test inventory and teardown). It binds to source fingerprint
+`b7063e9c5182f03736b66776943472605cbb79f192e4ceb2f617a22785d74dac`
+on the T14 baseline plus the T19 implementation and tests, before this evidence
+text. Generated SQL/Go/TS inventories were 33/4/3 files respectively. This
+evidence is focused, not a replacement for the hosted integration inventory.
+
+The retention run passed three packages and 355 tests with zero skips and
+confirmed teardown (`integration-test-retention-integration.json`). A parallel
+portal attempt could not acquire the fixed-name disposable integration broker.
+The serial portal run reported 18 passing packages, 4,714 passing tests, five
+failure events and zero skips, with confirmed teardown. The changed registration
+expectation for a spent generation was corrected and passed in the focused run.
+First-passkey, username and account-deletion integration failures from that run
+did not recur in the complete hosted inventory. The local admin browser command
+failed at its build prerequisite (native Linux SWC absent); both hosted locale
+jobs ran browser assertions and verified teardown.
+
+**Hosted commands and results.** Node 24.22.3, npm 11.21.0, Nx 23.1.0,
+Go 1.26.11, golangci-lint 2.12.2 and GCC 13.3.0 (`linux/amd64`, CGO enabled
+for race). The [quality job](https://github.com/hatefsystems/identity/actions/runs/47203547306/job/144601439252)
+ran two matching generation passes and the ordinary/tagged lint and vet
+commands above. Fresh unit and race jobs reported 69 passing packages each;
+they do not emit per-test counts.
+
+```sh
+npm exec -- nx run schemas:generate --skipNxCache
+npm exec -- nx run identity-api:sqlc-generate --skipNxCache
+npm exec -- nx run schemas:lint --skipNxCache
+npm exec -- nx run identity-api:sqlc-vet --skipNxCache
+npm exec -- nx run identity-api:test --skipNxCache
+CGO_ENABLED=1 npm exec -- nx run identity-api:test-race --skipNxCache
+npm exec -- nx exec -p schemas -- node --test "$GITHUB_WORKSPACE"/.github/scripts/*.test.mjs
+npm exec -- nx run web:test-admin-browser --skipNxCache
+npm exec -- nx run web:test-portal-browser --skipNxCache
+npm exec -- nx run web:test-sql-session-browser --skipNxCache
+npm exec -- nx run web:test-geography-browser --skipNxCache
+npm exec -- nx run web:test-registration-browser --skipNxCache
+npm exec -- nx exec -p web -- node "$GITHUB_WORKSPACE/.github/scripts/web-csp.browser.mjs" identity-web:ci
+npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/tools/docker/smoke-compose.mjs"
+npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/tools/docker/smoke-registration-config.mjs"
+```
+
+The integration inventory used `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/portal-harness.mjs" --integration-target=<target>`.
+The exact aggregate reported 63 package executions and 13,682 test/subtest
+results, zero failures or skips, and verified teardown:
+
+| Target | Packages | Results |
+| --- | ---: | ---: |
+| `test-admin-integration` | 7 | 2,096 |
+| `test-geography-integration` | 1 | 68 |
+| `test-grpc-integration` | 4 | 633 |
+| `test-legal-workflow-integration` | 4 | 1,811 |
+| `test-lifecycle-integration` | 1 | 398 |
+| `test-portal-integration` | 21 | 4,722 |
+| `test-retention-integration` | 3 | 355 |
+| `test-security-db` | 22 | 3,599 |
+
+`node .github/scripts/portal-harness.mjs --integration-race-package=<package>`
+passed all 13 required packages and 1,522 test/subtest results, zero failures
+or skips, with teardown confirmed. Affected packages included `smsotp` (136),
+`registration` (161), `contactcode` (105), `contactmanager` (73) and `actionproof`
+(199). The frontend job passed 531 CI policy, 27 shared UI and 1,344 web tests.
+Admin browser acceptance completed teardown for `en` and `fa-IR`, with 29
+checks and 70 layout assertions per locale. Registration (36) and geography
+(22) had zero failures/skips and verified teardown. Portal, SQL session browser,
+CSP, non-root container and both Compose smoke suites passed on hosted CI.
+
+**Source and artifact identity.** The dispatch manifest, integration and race
+aggregates, geography and registration reports, and API image manifest matched
+source SHA-256 `3e8f6636721eda7ecd9c2d781a494df87875f0c26eba8d23242c4fe280b31eee`.
+Generated inputs matched SQLC (33 files)
+`973f5b514e7e6a4c817687839d1cb8bb399a3a06a6b54657f5ae9abf9e0baf65`,
+Go protobuf (4 files)
+`75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`, and
+TypeScript protobuf (3 files)
+`c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`.
+Registration tested API image
+`sha256:41a0c316b6778b9873cdc553cd6b010d3e100d4626f4c6e02bd28470113f2f1c`.
+GitHub archive SHA-256 values:
+
+- [Generated inputs](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15773158423): `a2672f02ebb27e6562628234340395524c54177ecaa4df3deb12c22b7db4818e`.
+- [Integration aggregate](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15774268154): `5c41abc1630e32054c59455c6c78d9cbb0909eb1bcdab5e10bafa1f555086cc7`.
+- [Security race aggregate](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15774497261): `63abf30738e4156561fa4e4c705a18c1a8e9bcba9f0a1a2f4ca52abe868db109`.
+- [Registration browser](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15775235841): `8f67834f6e26c6c5a5676ad3ae8c119d4a5b897230f2067428c95f3f86678fa3`.
+- [API image](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15774496863): `5bdb67a1a78be4cd527a0db36c8198d9f6acf4992c0ff944b09bddfcb1d4c2c8`.
+- [Admin browser aggregate](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15773499485): `f6cad028ba28565391c076ef95146003d308ebdca7e3c6a2b82c9e3a1d6d38c9`.
+- [Geography browser](https://github.com/hatefsystems/identity/actions/runs/47203547306/artifacts/15773088444): `913f10956cdc92761016b66a6606d30ddcf7b7d23cdea18bfbbfd07948caa469`.
+
+No production data or live provider receipt is involved. T27 stays enforced,
+T16A-C01 remains open pending T21A, and T41C stays blocked. This work does not
+activate the SQL session authority or implement downstream recovery/issuance.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

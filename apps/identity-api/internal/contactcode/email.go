@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/smtptransport"
 )
 
 // MessageSender is the existing registration SMTP transport contract. Keeping
@@ -131,7 +132,10 @@ func (e *Email) SendCode(ctx context.Context, destination, code string, expiresA
 	defer clear(message)
 	ctx, cancel := context.WithDeadline(ctx, expiresAt)
 	defer cancel()
-	if e.transport.Send(ctx, destination, message) != nil {
+	if err := e.transport.Send(ctx, destination, message); err != nil {
+		if smtptransport.SubmissionRejected(err) {
+			return ErrSendFailed
+		}
 		return ErrOutcomeUnknown
 	}
 	return nil

@@ -124,6 +124,7 @@ type serviceFixture struct {
 func testVerificationID(seed byte) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(string([]byte{seed}), 32)))
 }
+func admitTestSignup(context.Context, string) error { return nil }
 func fixture(t *testing.T, cfg Config) *serviceFixture {
 	t.Helper()
 	users := &fakeUserStore{id: uuid.New(), version: 7, status: "active"}
@@ -369,26 +370,26 @@ func TestSMSSignupPurposeSharesBudgetsAndDoesNotCreateUser(t *testing.T) {
 	f := fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 2})
 	attempt := uuid.New()
 	jkt := testVerificationID(44)
-	id, err := f.svc.SendSignupCode(context.Background(), attempt, jkt, testPhone, "203.0.113.9", time.Now().Add(time.Minute))
+	id, err := f.svc.SendSignupCode(context.Background(), attempt, jkt, testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.Verify(context.Background(), f.users.id, 7, "session-a", id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("signup usable as enrollment")
 	}
-	if err := f.svc.ConsumeSignupCode(context.Background(), attempt, testVerificationID(45), testPhone, id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
+	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, testVerificationID(45), testPhone, id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("foreign JKT accepted")
 	}
-	if err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, "+989123456780", id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
+	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, "+989123456780", id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("foreign phone accepted")
 	}
-	if err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, testPhone, id, f.sender.code); err != nil {
+	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, testPhone, id, f.sender.code); err != nil {
 		t.Fatal(err)
 	}
 	if f.users.writes != 0 || f.limiter.calls[phoneRateKey(testPhone, "1m")] != 1 || f.limiter.calls[subnetRateKey("203.0.113.0/24")] != 1 || f.limiter.calls["rate:otp:global:1d"] != 1 {
 		t.Fatal("signup used fake account or different budgets")
 	}
-	if err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, testPhone, id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
+	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, testPhone, id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("signup replay")
 	}
 }
@@ -413,6 +414,36 @@ func TestSMSHashBindsPhoneAndPepper(t *testing.T) {
 	f := fixture(t, Config{})
 	if f.svc.hashCode(testPhone, "000042") == f.svc.hashCode("+989123456780", "000042") {
 		t.Fatal("unbound hash")
+	}
+}
+
+func TestSignupVerifierEncodingBindsGenerationAndDeadline(t *testing.T) {
+	f := fixture(t, Config{})
+	rec := OTPRecord{OTPBinding: OTPBinding{PurposeSignup, "00000000-0000-0000-0000-000000000001", testVerificationID(44)}, Phone: testPhone, ExpiresAtMillis: 1893456000042}
+	id := testVerificationID(45)
+	want := "43dc660f29b7bacabf22f011ef39c93a9b0b88779b800a36b6914cb21db154dd"
+	if f.svc.hashSignupCode(id, rec, "000042") != want {
+		t.Fatal("canonical signup verifier vector changed")
+	}
+	for _, edit := range []func(*OTPRecord){
+		func(r *OTPRecord) { r.Purpose = PurposeEnrollment },
+		func(r *OTPRecord) { r.OwnerID = uuid.NewString() },
+		func(r *OTPRecord) { r.BindingID = testVerificationID(46) },
+		func(r *OTPRecord) { r.Phone = "+989123456780" },
+		func(r *OTPRecord) { r.ExpiresAtMillis++ },
+	} {
+		foreign := rec
+		edit(&foreign)
+		if f.svc.hashSignupCode(id, foreign, "000042") == want {
+			t.Fatal("verifier accepted another binding")
+		}
+	}
+	if f.svc.hashSignupCode(testVerificationID(47), rec, "000042") == want || f.svc.hashSignupCode(id, rec, "42") == want {
+		t.Fatal("verifier lost generation or leading zeros")
+	}
+	f.svc.cfg.HashPepper[0] ^= 1
+	if f.svc.hashSignupCode(id, rec, "000042") == want {
+		t.Fatal("verifier did not require the pepper")
 	}
 }
 
@@ -450,21 +481,29 @@ func TestSMSServiceInvalidBindingsPhonesAndStorageFailuresAreSafe(t *testing.T) 
 
 func TestSMSSignupExplicitBudgetsExpiryAndFailureNeverVerify(t *testing.T) {
 	f := fixture(t, Config{})
-	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute)); err != ErrDisabled {
+	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup); err != ErrDisabled {
 		t.Fatal("signup without explicit limits enabled")
 	}
 	f = fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 1})
-	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(-time.Second)); err != ErrNoActiveCode || f.sender.calls != 0 {
+	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(-time.Second), admitTestSignup); err != ErrNoActiveCode || f.sender.calls != 0 {
 		t.Fatal("expired signup sent")
 	}
 	f.limiter.deny = "rate:otp:global:1d"
-	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute)); err != ErrRateLimited || f.sender.calls != 0 {
+	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup); err != ErrRateLimited || f.sender.calls != 0 {
 		t.Fatal("global signup cap bypassed")
 	}
 	f = fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 1})
 	f.sender.err = errPrivate
-	if id, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute)); id != "" || err != ErrSendFailed || f.users.writes != 0 {
-		t.Fatal("failed signup delivery claimed proof")
+	var reserved string
+	id, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), func(_ context.Context, id string) error {
+		reserved = id
+		return nil
+	})
+	if id != "" || err != ErrOutcomeUnknown || f.users.writes != 0 || f.sender.calls != 1 || reserved == "" {
+		t.Fatal("uncertain signup delivery claimed proof or retried")
+	}
+	if _, err := f.otps.Get(t.Context(), reserved); !errors.Is(err, ErrNoActiveCode) || f.otps.client.ZCard(t.Context(), signupCapacityKey).Val() != 1 {
+		t.Fatal("uncertain signup delivery activated or refunded its generation")
 	}
 }
 
@@ -479,7 +518,7 @@ func TestSMSRealLimiterSharesPhoneAndSubnetBudgetsAcrossPurposes(t *testing.T) {
 		if subnet {
 			f.svc.cfg.PerSubnetPerHour = 1
 		}
-		id, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(60), testPhone, "203.0.113.9", time.Now().Add(time.Minute))
+		id, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(60), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup)
 		if err != nil {
 			t.Fatal(err)
 		}

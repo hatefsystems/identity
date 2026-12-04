@@ -71,7 +71,7 @@ recorded documentation evidence.
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
 | T18        | T18, T18A                         | No explicit status recorded                         | Planned primary login and deliberate identifiers      |
-| T19        | T19, T19A                         | No explicit status recorded                         | Planned isolated codes and durable admission          |
+| T19        | T19, T19A                         | No explicit status recorded                         | T19-C01 complete; T19A planned                        |
 | T20        | T20                               | No explicit status recorded                         | Planned contact proof; normal login denied            |
 | T21        | T21, T21A                         | No explicit status recorded                         | Planned primary-bound MFA and durable replay          |
 | T22        | T22, T22A                         | No explicit status recorded                         | Planned scoped proof and deciding checks              |
@@ -1109,7 +1109,7 @@ Implementation consumes the verified T16A foundation. Privileged release and act
 
 | Section                         | Requirement                                                                                                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T19 - Isolate Contact Code Purposes. Status: Planned.                                                                                                            |
+| ID/title                        | T19 - Isolate Contact Code Purposes. T19-C01 completed, 2026-12-03.                                                                                                 |
 | Objective                       | Preserve exact destination/purpose-bound email/SMS ownership proofs, never a primary credential.                                                                 |
 | Scope                           | Keyed code verifiers, selected-channel providers, finite quotas/attempts, one-use generation and original absolute expiry.                                       |
 | Explicit out of scope           | Contact-only login, ARC/MFA Backup delivery, general action proof, provider-accepted-as-delivered or automatic uncertain retry.                                  |
@@ -1124,6 +1124,10 @@ Implementation consumes the verified T16A foundation. Privileged release and act
 | Browser/accessibility tests     | T19-B01: N/A for provider service; T36/T38B test explicit send/resend, paste and no preference-triggered API work.                                               |
 | Documentation updates           | T19-D01: document each purpose/expiry/error/provider status and distinguish current email-link readers from planned code writers.                                |
 | Completion criteria             | T19-C01: GATE01/GATE02 with purpose isolation; durable critical admission separately required by T19A.                                                           |
+
+See [T19 verification evidence](../../docs/security-testing-and-readiness.md#t19-contact-code-purpose-isolation).
+Current email-link readers remain in service; selected-contact email code writing,
+ARC repair, saved-code issuance and durable admission retain their own gates.
 
 ### T19A
 

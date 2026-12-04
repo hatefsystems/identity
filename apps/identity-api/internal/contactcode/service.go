@@ -449,8 +449,8 @@ func (s *Service) request(ctx context.Context, binding DeletionBinding, purpose,
 		// The inactive reservation retains its original finite expiry/capacity.
 		return "", time.Time{}, ErrOutcomeUnknown
 	}
-	if err := s.store.Activate(ctx, rec); err != nil {
-		return "", time.Time{}, safeError(err)
+	if !time.Now().Before(rec.ExpiresAt) || s.store.Activate(ctx, rec) != nil {
+		return "", time.Time{}, ErrOutcomeUnknown
 	}
 	return handle, rec.ExpiresAt, nil
 }

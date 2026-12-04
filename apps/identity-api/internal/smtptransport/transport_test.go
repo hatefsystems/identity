@@ -312,7 +312,8 @@ func TestSendClassifiedRedactedACKAndNoRetry(t *testing.T) {
 			}
 			err = transport.Send(t.Context(), "private-recipient@example.test", []byte("private-token\r\n"))
 			var failure *Error
-			if !errors.As(err, &failure) || failure.Permanent() != tc.permanent || errors.Unwrap(err) != nil {
+			wantRejected := tc.behavior.failCode >= 400 && tc.behavior.failStage != "AUTH"
+			if !errors.As(err, &failure) || failure.Permanent() != tc.permanent || SubmissionRejected(err) != wantRejected || errors.Unwrap(err) != nil {
 				t.Fatal("failure classification or redaction changed")
 			}
 			for _, sentinel := range []string{"private-recipient", "private-token", "private-relay-reply", cfg.Username, cfg.Password} {

@@ -165,12 +165,20 @@ func loadRoots(path string) (*x509.CertPool, error) {
 type Error struct {
 	stage     string
 	permanent bool
+	rejected  bool
 }
 
 func (e *Error) Error() string { return "smtp transport: " + e.stage + " failed" }
 
 // Permanent reports whether retrying this delivery failure is inappropriate.
 func (e *Error) Permanent() bool { return e.permanent }
+
+// SubmissionRejected reports a definitive negative message reply, including 4xx.
+// It is independent of whether an asynchronous delivery worker may retry later.
+func SubmissionRejected(err error) bool {
+	var failure *Error
+	return errors.As(err, &failure) && failure.rejected
+}
 
 // Send submits one exact, already-bound recipient and caller-rendered message.
 // It never canonicalizes/reroutes the recipient, retries, or modifies message
@@ -326,9 +334,9 @@ func safeError(ctx context.Context, stage string, err error) error {
 		return context.DeadlineExceeded
 	}
 	var reply *textproto.Error
-	permanent := (stage == "sender" || stage == "recipient" || stage == "data" || stage == "acknowledgement") &&
-		errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600
-	return &Error{stage: stage, permanent: permanent}
+	rejected := (stage == "sender" || stage == "recipient" || stage == "data" || stage == "acknowledgement") &&
+		errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600
+	return &Error{stage: stage, rejected: rejected, permanent: rejected && reply.Code >= 500}
 }
 
 type limitedConn struct {

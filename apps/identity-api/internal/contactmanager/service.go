@@ -839,6 +839,9 @@ func safeError(err error) error {
 	if errors.Is(err, contactcode.ErrOutcomeUnknown) {
 		return ErrOutcomeUnknown
 	}
+	if errors.Is(err, contactcode.ErrSendFailed) {
+		return contactcode.ErrSendFailed
+	}
 	if errors.Is(err, actionproof.ErrInvalid) || errors.Is(err, actionproof.ErrUnauthorized) {
 		return ErrUnauthorized
 	}
