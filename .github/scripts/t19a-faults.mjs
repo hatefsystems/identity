@@ -63,4 +63,4 @@ try {
   }
 }
 assertIdentity(await acceptanceIdentity(), before);
-console.log(JSON.stringify({ source: before.source, generated: before.generated, outcomes, faults: completed, cleanup }));
+console.log(JSON.stringify({ identity: before, outcomes, faults: completed, cleanup }));

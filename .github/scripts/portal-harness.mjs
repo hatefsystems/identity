@@ -628,6 +628,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
           assert.equal(redisCommand(redis, 'SET', marker, 'before_partition'), 'OK');
           await waitFor(() => redisCommand(redisReplica, 'GET', marker) === 'before_partition', 'owned Redis replication', 20_000, lifecycle);
           operation(['network', 'disconnect', name, redis.containerID]);
+          assert.equal(redisCommand(redis, 'SET', marker, 'isolated_primary_write'), 'OK');
           break;
         case 'failover':
           operation(['stop', '--time', '1', redis.containerID]);

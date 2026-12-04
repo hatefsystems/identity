@@ -237,7 +237,19 @@ async function signIn(page, origin, path = '/login/webauthn', { harness, fixture
   await visit(page, origin, path);
   const completed = operationResponse(page, '/api/v1/auth/webauthn/login/verify', 'POST');
   const pending = mfa ? harness.captureJSON('/api/v1/auth/webauthn/login/verify', 'POST', 200) : null;
-  await page.getByTestId('passkey-login').click();
+  // Report a failed click before a response waiter can fail in the background.
+  completed.catch(() => {});
+  pending?.catch(() => {});
+  try {
+    await page.getByTestId('passkey-login').click();
+  } catch (error) {
+    const state = await page.evaluate(() => {
+      const button = document.querySelector('button[data-testid="passkey-login"]');
+      return { present: Boolean(button), disabled: button?.disabled ?? null };
+    }).catch(() => null);
+    console.error(JSON.stringify({ check: 'passkey-login-button', state }));
+    throw error;
+  }
   const verified = await completed;
   if (mfa) {
     assert.equal(verified.status(), 200, 'MFA account must not receive a first-factor session');
@@ -2235,6 +2247,7 @@ export async function validatePortal(harness) {
     args: [`--ignore-certificate-errors-spki-list=${harness.tlsSPKI}`],
   });
   const contexts = [];
+  const closeBrowser = portalCleanup([() => browser.close()]);
   const evidence = {
     locale: browserLocale(),
     checks: [],
@@ -2254,6 +2267,9 @@ export async function validatePortal(harness) {
     await boundedStage('recovery-lifecycle', () => recoveryLifecycle(browser, harness, evidence, contexts), 120_000);
     progress('uncertain-recovery');
     await uncertainRecovery(browser, harness, evidence, contexts);
+    // The remaining scenarios have their own Chromium and harness. Retire the
+    // original renderer processes before starting another browser.
+    await closeBrowser();
     progress('first-passkey-enrollment');
     const firstHarness = await startPortalHarness({ login: true, firstPasskey: true });
     const firstContexts = [];
@@ -2342,7 +2358,7 @@ export async function validatePortal(harness) {
     return evidence;
   } finally {
     await portalCleanup([
-      () => browser.close(),
+      closeBrowser,
       ...contexts.map((context) => () => context.close()),
     ])();
   }

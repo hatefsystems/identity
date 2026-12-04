@@ -14,8 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +33,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
@@ -1177,6 +1180,121 @@ func TestRegistrationHTTPCodeExpiryBeforeCeremonyExpiryIntegration(t *testing.T)
 	if err != nil || !after.Record.SmsVerificationRef.Valid || after.Record.PhoneVerifiedAt.Valid || !after.Record.EmailVerifiedAt.Valid {
 		t.Fatal("code expiry changed or granted SQL evidence")
 	}
+}
+
+const (
+	disconnectBeforeCommit int32 = iota + 1
+	disconnectAfterCommit
+)
+
+// signupCommitConnection drops the real connection on either side of COMMIT.
+// Only the deciding transaction uses this pool. A separate pool observes the
+// durable proof claim and the resulting registration state.
+type signupCommitConnection struct {
+	net.Conn
+	commitMessage       []byte
+	fault               *atomic.Int32
+	discardCommitResult atomic.Bool
+}
+
+func (c *signupCommitConnection) Write(message []byte) (int, error) {
+	if bytes.Equal(message, c.commitMessage) {
+		switch c.fault.Swap(0) {
+		case disconnectBeforeCommit:
+			_ = c.Conn.Close()
+			return 0, net.ErrClosed
+		case disconnectAfterCommit:
+			c.discardCommitResult.Store(true)
+		}
+	}
+	return c.Conn.Write(message)
+}
+
+func (c *signupCommitConnection) Read(message []byte) (int, error) {
+	n, err := c.Conn.Read(message)
+	if n > 0 && c.discardCommitResult.Load() {
+		_ = c.Conn.Close()
+		return 0, io.EOF
+	}
+	return n, err
+}
+
+func TestRegistrationHTTPUncertainPhoneVerificationKeepsDurableClaimIntegration(t *testing.T) {
+	f := newSignupIntegration(t)
+	witness := f.database.Pool
+	config := witness.Config()
+	commitMessage, err := (&pgproto3.Query{String: "commit"}).Encode(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fault atomic.Int32
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &signupCommitConnection{Conn: conn, commitMessage: commitMessage, fault: &fault}, nil
+	}
+	writer, err := pgxpool.NewWithConfig(f.ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(writer.Close)
+	f.database.Pool = writer
+	for _, scenario := range []struct {
+		name      string
+		committed bool
+		state     string
+		fault     int32
+	}{
+		{name: "not_committed", state: "claimed", fault: disconnectBeforeCommit},
+		{name: "committed", committed: true, state: "spent", fault: disconnectAfterCommit},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			phone := signupRandomPhone(t)
+			a := f.start(t, uuid.NewString()+"@example.com", phone)
+			f.request(t, "email/verify", map[string]string{"attempt_id": a.AttemptID.String(), "token": f.mail.token}, 204)
+			sent := f.request(t, "phone/send", signupAuthorityBody(a), 200)
+			var response struct {
+				ID string `json:"verification_id"`
+			}
+			if err := json.Unmarshal(sent.Body.Bytes(), &response); err != nil || response.ID == "" {
+				t.Fatal("missing delivered code handle", err)
+			}
+			proof := signupAuthorityBody(a)
+			proof["verification_id"], proof["code"] = response.ID, f.sender.code(phone)
+			before, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fault.Store(scenario.fault)
+			verified := f.request(t, "phone/verify", proof, 503)
+			var outcome map[string]string
+			if err := json.Unmarshal(verified.Body.Bytes(), &outcome); err != nil ||
+				len(outcome) != 1 || outcome["error"] != "result_required" ||
+				len(verified.Result().Cookies()) != 0 || fault.Load() != 0 {
+				t.Fatal("uncertain verification exposed authority")
+			}
+			f.request(t, "phone/verify", proof, 409)
+			f.request(t, "result", signupAuthorityBody(a), 200)
+			after, err := f.store.Get(f.ctx, a.AttemptID, a.Capability, a.JKT)
+			if err != nil || after.Record.PhoneVerifiedAt.Valid != scenario.committed ||
+				after.Record.SmsVerificationRef != before.Record.SmsVerificationRef ||
+				!after.Record.ExpiresAt.Time.Equal(before.Record.ExpiresAt.Time) {
+				t.Fatal("unknown outcome or result lookup changed authority", err)
+			}
+			digest := sha256.Sum256([]byte("signup-sms\x00" + response.ID))
+			var state string
+			var attempts int
+			if err := witness.QueryRow(f.ctx, `SELECT state, attempts FROM session_auth.contact_code
+				WHERE domain='signup-sms' AND digest=$1`, digest[:]).Scan(&state, &attempts); err != nil ||
+				state != scenario.state || attempts != 0 {
+				t.Fatalf("unexpected committed code state %q/%d: %v", state, attempts, err)
+			}
+		})
+	}
+	f.assertInventory(t, 0, 0, 0)
 }
 
 func TestRegistrationHTTPPublicProofReplayDoesNotAllocateIntegration(t *testing.T) {

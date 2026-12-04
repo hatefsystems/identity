@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -52,10 +53,13 @@ func TestT19AFaultsAcrossHTTPReplicas(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		res, err := controlClient.Do(req)
-		if err != nil || res.StatusCode != http.StatusNoContent {
-			t.Fatalf("isolated fault did not complete: %s", action)
+		if err != nil {
+			t.Fatalf("isolated fault control unavailable: %s", action)
 		}
 		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNoContent {
+			t.Fatalf("isolated fault did not complete: %s", action)
+		}
 	}
 	f := newSignupIntegration(t)
 	pool, err := pgxpool.NewWithConfig(f.ctx, f.database.Config())
@@ -117,7 +121,7 @@ func TestT19AFaultsAcrossHTTPReplicas(t *testing.T) {
 	secondHTTP := httptest.NewServer(New(f.server.cfg, f.server.logger, deps).Handler())
 	t.Cleanup(firstHTTP.Close)
 	t.Cleanup(secondHTTP.Close)
-	request := func(target *httptest.Server, operation string, body any, want int) map[string]string {
+	call := func(target *httptest.Server, operation string, body any) (int, map[string]string) {
 		t.Helper()
 		encoded, err := json.Marshal(body)
 		if err != nil {
@@ -133,14 +137,47 @@ func TestT19AFaultsAcrossHTTPReplicas(t *testing.T) {
 			t.Fatal("replica request unavailable", err)
 		}
 		defer func() { _ = res.Body.Close() }()
-		if res.StatusCode != want {
-			t.Fatalf("%s status %d, want %d", operation, res.StatusCode, want)
-		}
 		output := map[string]string{}
-		if want == http.StatusOK && json.NewDecoder(res.Body).Decode(&output) != nil {
+		if res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&output) != nil {
 			t.Fatal("missing expected code handle")
 		}
+		return res.StatusCode, output
+	}
+	request := func(target *httptest.Server, operation string, body any, want int) map[string]string {
+		t.Helper()
+		status, output := call(target, operation, body)
+		if status != want {
+			t.Fatalf("%s status %d, want %d", operation, status, want)
+		}
 		return output
+	}
+	race := func(operation string, body any, want []int) map[string]string {
+		t.Helper()
+		type result struct {
+			status int
+			output map[string]string
+		}
+		start := make(chan struct{})
+		results := make(chan result, 2)
+		for _, target := range []*httptest.Server{firstHTTP, secondHTTP} {
+			go func() {
+				answer := result{}
+				defer func() { results <- answer }()
+				<-start
+				answer.status, answer.output = call(target, operation, body)
+			}()
+		}
+		close(start)
+		first, second := <-results, <-results
+		got := []int{first.status, second.status}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("concurrent %s returned %v, want %v", operation, got, want)
+		}
+		if first.status == http.StatusOK {
+			return first.output
+		}
+		return second.output
 	}
 	prepare := func(target *httptest.Server) (registration.Authority, map[string]any) {
 		t.Helper()
@@ -182,15 +219,30 @@ func TestT19AFaultsAcrossHTTPReplicas(t *testing.T) {
 	foreign := signupAuthorityBody(proved)
 	foreign["verification_id"], foreign["code"] = rejected["verification_id"], rejected["code"]
 	request(firstHTTP, "phone/verify", foreign, 401)
-	request(firstHTTP, "phone/verify", spent, 204)
+	race("phone/verify", spent, []int{204, 409})
 	spentAt := assertState(spent, "spent", 0)
+	handle, _ := rejected["verification_id"].(string)
+	exhaustedDigest := sha256.Sum256([]byte("signup-sms\x00" + handle))
+	lockoutExpiry := func() time.Time {
+		t.Helper()
+		var expiry time.Time
+		err := pool.QueryRow(f.ctx, `SELECT charge.expires FROM session_auth.admission_charge AS charge
+			JOIN session_auth.contact_code AS code ON charge.scope_hash = code.lock_tag
+			WHERE code.domain = 'signup-sms' AND code.digest = $1 AND charge.budget = 'contact-lockout'`, exhaustedDigest[:]).Scan(&expiry)
+		if err != nil {
+			t.Fatal("missing committed destination lockout", err)
+		}
+		return expiry
+	}
+	lockedUntil := lockoutExpiry()
 	proveUnchanged := func(target *httptest.Server) {
 		t.Helper()
 		request(target, "phone/verify", rejected, 409)
 		request(target, "phone/send", signupAuthorityBody(locked), 429)
 		request(target, "phone/verify", spent, 409)
-		if !assertState(rejected, "exhausted", 3).Equal(blockedAt) || !assertState(spent, "spent", 0).Equal(spentAt) {
-			t.Fatal("fault extended a proof deadline")
+		if !assertState(rejected, "exhausted", 3).Equal(blockedAt) ||
+			!assertState(spent, "spent", 0).Equal(spentAt) || !lockoutExpiry().Equal(lockedUntil) {
+			t.Fatal("fault changed a proof or lockout deadline")
 		}
 	}
 	for _, action := range []string{"flush", "corrupt", "evict", "restart", "partition", "failover"} {
@@ -201,6 +253,7 @@ func TestT19AFaultsAcrossHTTPReplicas(t *testing.T) {
 		if action == "failover" && promoted.Ping(f.ctx).Err() != nil {
 			t.Fatal("promoted Redis was not reachable")
 		}
+		proveUnchanged(firstHTTP)
 		proveUnchanged(secondHTTP)
 		t.Logf("observed %s with preserved SQL proof and budget state", action)
 	}
@@ -209,8 +262,47 @@ func TestT19AFaultsAcrossHTTPReplicas(t *testing.T) {
 	request(secondHTTP, "phone/send", signupAuthorityBody(locked), 503)
 	apply("database-up")
 	proveUnchanged(firstHTTP)
+	proveUnchanged(secondHTTP)
 	spentHandle, _ := spent["verification_id"].(string)
 	if _, err := admission.Get(f.ctx, "signup-sms", spentHandle); !errors.Is(err, contactadmission.ErrInactive) {
 		t.Fatal("post-recovery store made a spent proof active", err)
 	}
+
+	// Keep the real destination minute budget. Both replicas race after it
+	// clears, while the old proof still has time left on its original deadline.
+	phone := signupRandomPhone(t)
+	resending := f.start(t, uuid.NewString()+"@example.com", phone)
+	request(secondHTTP, "email/verify", map[string]string{"attempt_id": resending.AttemptID.String(), "token": f.mail.token}, 204)
+	oldProof := signupAuthorityBody(resending)
+	oldProof["verification_id"] = request(firstHTTP, "phone/send", signupAuthorityBody(resending), 200)["verification_id"]
+	oldProof["code"] = f.sender.code(phone)
+	originalDeadline := assertState(oldProof, "active", 0)
+	original, err := store.Get(f.ctx, resending.AttemptID, resending.Capability, resending.JKT)
+	if err != nil || !original.Record.SmsVerificationRef.Valid {
+		t.Fatal("missing original committed generation", err)
+	}
+	calls := f.sender.calls
+	time.Sleep(time.Minute)
+	newProof := signupAuthorityBody(resending)
+	newProof["verification_id"] = race("phone/send", signupAuthorityBody(resending), []int{200, 429})["verification_id"]
+	newProof["code"] = f.sender.code(phone)
+	current, err := store.Get(f.ctx, resending.AttemptID, resending.Capability, resending.JKT)
+	if err != nil || !current.Record.SmsVerificationRef.Valid ||
+		current.Record.SmsVerificationRef == original.Record.SmsVerificationRef ||
+		current.Record.ChallengeRevision != original.Record.ChallengeRevision+1 ||
+		!current.Record.ExpiresAt.Time.Equal(original.Record.ExpiresAt.Time) ||
+		current.Record.PhoneVerifiedAt.Valid || f.sender.calls != calls+1 {
+		t.Fatal("concurrent resend did not commit exactly one generation and delivery", err)
+	}
+	if !time.Now().Before(originalDeadline) {
+		t.Fatal("superseded proof expired before its generation fence was tested")
+	}
+	request(firstHTTP, "phone/verify", oldProof, 401)
+	request(secondHTTP, "phone/verify", oldProof, 401)
+	if !assertState(oldProof, "active", 0).Equal(originalDeadline) {
+		t.Fatal("superseded proof attempt changed the original deadline")
+	}
+	race("phone/verify", newProof, []int{204, 409})
+	assertState(newProof, "spent", 0)
+	t.Log("observed one committed resend and one spend across both HTTP replicas")
 }

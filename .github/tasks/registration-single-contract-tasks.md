@@ -1150,8 +1150,11 @@ ARC repair, saved-code issuance and durable admission retain their own gates.
 | Completion criteria             | T19A-C01: GATE01/GATE02 and actual forged/lost Redis plus bounded concurrency evidence; no cache-flush-as-clean-acceptance shortcut.                                            |
 
 See [T19A verification and open boundaries](../../docs/security-testing-and-readiness.md#t19a-durable-contact-admission).
-T16A's verified foundation is an implementation prerequisite, not closure of
-T16A-C01. Existing T27 checks remain in force; T41C stays blocked.
+CP02 permits T19A to consume T16A's verified foundation before T16A-C01
+closes. T19A acceptance covers the SQL contact admission and proof decisions.
+T16A/T21A retain live SQL sessions and shared TOTP replay, T22A retains
+fresh-action decisions in the mutation transaction, and T27 retains contact
+lifecycle authorization. T41C stays blocked.
 
 ### T20
 
