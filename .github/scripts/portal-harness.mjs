@@ -1344,7 +1344,10 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           UPDATE (is_active,released_at,released_by) ON public.legal_holds TO portal_contact_fixture_api;
         GRANT INSERT ON public.admin_action_contexts TO portal_contact_fixture_api;
         CREATE POLICY portal_api_admin_receipt_append ON public.event_outbox FOR INSERT TO portal_contact_fixture_api
-          WITH CHECK (admin_action AND subject='${storeEnv.AUDIT_SUBJECT}');` : ''}
+          WITH CHECK (admin_action AND subject='${storeEnv.AUDIT_SUBJECT}');
+        CREATE POLICY portal_api_moderation_lifecycle_append ON public.event_outbox FOR INSERT TO portal_contact_fixture_api
+          WITH CHECK (NOT admin_action AND lifecycle_user_id IS NOT NULL
+            AND subject IN ('identity.user.suspended','identity.user.updated'));` : ''}
         ${grants.replaceAll(':"api_role"', 'portal_contact_fixture_api').replaceAll(':"cleanup_role"', 'portal_contact_fixture_cleanup')}`);
       const fixtureDB = new URL(storeEnv.DATABASE_URL);
       fixtureDB.username = 'portal_contact_fixture_api';
