@@ -1,9 +1,12 @@
 package smsotp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,12 +14,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 )
 
 const testPhone = "+989123456789"
@@ -125,6 +127,59 @@ func testVerificationID(seed byte) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(string([]byte{seed}), 32)))
 }
 func admitTestSignup(context.Context, string) error { return nil }
+
+type signupSQLFixture struct {
+	code                       contactadmission.Code
+	budgets                    []contactadmission.Budget
+	capacity, reserves, checks int
+	ordered, active, claimed   bool
+	reserveErr, verifyErr      error
+}
+
+func (f *signupSQLFixture) Reserve(_ context.Context, code contactadmission.Code, budgets []contactadmission.Budget, capacity int, ordered bool) error {
+	f.reserves++
+	if f.reserveErr != nil {
+		return f.reserveErr
+	}
+	code.Payload, code.Verifier = bytes.Clone(code.Payload), bytes.Clone(code.Verifier)
+	f.code, f.budgets, f.capacity, f.ordered = code, budgets, capacity, ordered
+	return nil
+}
+
+func (f *signupSQLFixture) ActivateTx(_ context.Context, _ pgx.Tx, domain, id string) error {
+	if domain != f.code.Domain || id != f.code.Handle || f.active {
+		return contactadmission.ErrInactive
+	}
+	f.active = true
+	return nil
+}
+
+func (f *signupSQLFixture) Get(_ context.Context, domain, id string) ([]byte, error) {
+	if domain != f.code.Domain || id != f.code.Handle || !f.active || f.claimed {
+		return nil, contactadmission.ErrInactive
+	}
+	return bytes.Clone(f.code.Payload), nil
+}
+
+func (f *signupSQLFixture) Verify(_ context.Context, domain, id string, payload, candidate []byte) (contactadmission.Claim, error) {
+	f.checks++
+	if f.verifyErr != nil {
+		return contactadmission.Claim{}, f.verifyErr
+	}
+	if domain != f.code.Domain || id != f.code.Handle || !f.active || f.claimed || !bytes.Equal(payload, f.code.Payload) {
+		return contactadmission.Claim{}, contactadmission.ErrInactive
+	}
+	if len(candidate) != 32 || !bytes.Equal(candidate, f.code.Verifier) {
+		return contactadmission.Claim{}, contactadmission.ErrIncorrect
+	}
+	f.claimed = true
+	return contactadmission.Claim{VerifiedAt: time.Now(), Deadline: f.code.Deadline}, nil
+}
+
+func (f *signupSQLFixture) SpendTx(context.Context, pgx.Tx, contactadmission.Claim) error {
+	return nil
+}
+
 func fixture(t *testing.T, cfg Config) *serviceFixture {
 	t.Helper()
 	users := &fakeUserStore{id: uuid.New(), version: 7, status: "active"}
@@ -366,13 +421,39 @@ func TestSMSDisabledRemovalIsFencedAndChangeCountAtomic(t *testing.T) {
 		t.Fatal("stale removal accepted")
 	}
 }
-func TestSMSSignupPurposeSharesBudgetsAndDoesNotCreateUser(t *testing.T) {
-	f := fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 2})
+func TestSMSSignupUsesOnlySQLWithSharedKeysAndBoundProof(t *testing.T) {
+	sql := &signupSQLFixture{}
+	f := fixture(t, Config{SignupEnabled: true, SignupStore: sql, GlobalPerDay: 10, MaxPendingSignup: 2})
+	f.limiter.err = errPrivate
 	attempt := uuid.New()
 	jkt := testVerificationID(44)
-	id, err := f.svc.SendSignupCode(context.Background(), attempt, jkt, testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup)
+	deadline := time.Now().Add(time.Minute).Truncate(time.Millisecond)
+	id, err := f.svc.SendSignupCode(t.Context(), attempt, jkt, testPhone, "203.0.113.9", deadline, func(ctx context.Context, id string) error {
+		if f.sender.calls != 0 || sql.reserves != 1 {
+			t.Fatal("provider submitted before reservation and pre-send fence")
+		}
+		if _, err := sql.Get(ctx, "signup-sms", id); err != contactadmission.ErrInactive {
+			t.Fatal("reservation was already active before provider acceptance")
+		}
+		return nil
+	}, func(ctx context.Context, id string) error {
+		if f.sender.calls != 1 || sql.active {
+			t.Fatal("activation did not follow exactly one provider send")
+		}
+		return f.svc.ActivateSignupCodeTx(ctx, nil, id)
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	want := []contactadmission.Budget{
+		{Key: "rate:otp:subnet:203.0.113.0/24", Limit: 10, Window: time.Hour},
+		{Key: "rate:otp:phone:" + testPhone + ":1m", Limit: 1, Window: time.Minute},
+		{Key: "rate:otp:phone:" + testPhone + ":1h", Limit: 5, Window: time.Hour},
+		{Key: "rate:otp:global:1d", Limit: 10, Window: 24 * time.Hour},
+	}
+	if !sql.ordered || sql.capacity != 2 || sql.code.Domain != "signup-sms" || sql.code.Handle != id || sql.code.LockKey != ContactLockoutKey(testPhone) ||
+		sql.code.Lockout != 15*time.Minute || sql.code.MaxAttempts != 3 || !sql.code.Deadline.Equal(deadline) || len(sql.code.Verifier) != 32 || !slices.Equal(sql.budgets, want) {
+		t.Fatal("signup changed SQL reservation limits, lifetime, or shared keys")
 	}
 	if err := f.svc.Verify(context.Background(), f.users.id, 7, "session-a", id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("signup usable as enrollment")
@@ -383,11 +464,26 @@ func TestSMSSignupPurposeSharesBudgetsAndDoesNotCreateUser(t *testing.T) {
 	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, "+989123456780", id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("foreign phone accepted")
 	}
+	if sql.checks != 0 {
+		t.Fatal("foreign bindings reached the SQL match operation")
+	}
+	wrong := "000001"
+	if f.sender.code == wrong {
+		wrong = "000002"
+	}
+	if _, err := f.svc.ConsumeSignupCode(t.Context(), attempt, jkt, testPhone, id, wrong); err != ErrInvalidCode || sql.checks != 1 {
+		t.Fatal("incorrect code did not delegate its attempt to SQL")
+	}
+	sql.verifyErr = contactadmission.ErrOutcomeUnknown
+	if _, err := f.svc.ConsumeSignupCode(t.Context(), attempt, jkt, testPhone, id, wrong); err != ErrOutcomeUnknown || sql.checks != 2 {
+		t.Fatal("unacknowledged SQL matching operation was retried or accepted")
+	}
+	sql.verifyErr = nil
 	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, testPhone, id, f.sender.code); err != nil {
 		t.Fatal(err)
 	}
-	if f.users.writes != 0 || f.limiter.calls[phoneRateKey(testPhone, "1m")] != 1 || f.limiter.calls[subnetRateKey("203.0.113.0/24")] != 1 || f.limiter.calls["rate:otp:global:1d"] != 1 {
-		t.Fatal("signup used fake account or different budgets")
+	if f.users.writes != 0 || len(f.limiter.calls) != 0 {
+		t.Fatal("signup wrote an account or consulted Redis quota state")
 	}
 	if _, err := f.svc.ConsumeSignupCode(context.Background(), attempt, jkt, testPhone, id, f.sender.code); !errors.Is(err, ErrNoActiveCode) {
 		t.Fatal("signup replay")
@@ -422,7 +518,7 @@ func TestSignupVerifierEncodingBindsGenerationAndDeadline(t *testing.T) {
 	rec := OTPRecord{OTPBinding: OTPBinding{PurposeSignup, "00000000-0000-0000-0000-000000000001", testVerificationID(44)}, Phone: testPhone, ExpiresAtMillis: 1893456000042}
 	id := testVerificationID(45)
 	want := "43dc660f29b7bacabf22f011ef39c93a9b0b88779b800a36b6914cb21db154dd"
-	if f.svc.hashSignupCode(id, rec, "000042") != want {
+	if hex.EncodeToString(f.svc.hashSignupCode(id, rec, "000042")) != want {
 		t.Fatal("canonical signup verifier vector changed")
 	}
 	for _, edit := range []func(*OTPRecord){
@@ -434,15 +530,15 @@ func TestSignupVerifierEncodingBindsGenerationAndDeadline(t *testing.T) {
 	} {
 		foreign := rec
 		edit(&foreign)
-		if f.svc.hashSignupCode(id, foreign, "000042") == want {
+		if hex.EncodeToString(f.svc.hashSignupCode(id, foreign, "000042")) == want {
 			t.Fatal("verifier accepted another binding")
 		}
 	}
-	if f.svc.hashSignupCode(testVerificationID(47), rec, "000042") == want || f.svc.hashSignupCode(id, rec, "42") == want {
+	if hex.EncodeToString(f.svc.hashSignupCode(testVerificationID(47), rec, "000042")) == want || hex.EncodeToString(f.svc.hashSignupCode(id, rec, "42")) == want {
 		t.Fatal("verifier lost generation or leading zeros")
 	}
 	f.svc.cfg.HashPepper[0] ^= 1
-	if f.svc.hashSignupCode(id, rec, "000042") == want {
+	if hex.EncodeToString(f.svc.hashSignupCode(id, rec, "000042")) == want {
 		t.Fatal("verifier did not require the pepper")
 	}
 }
@@ -481,57 +577,51 @@ func TestSMSServiceInvalidBindingsPhonesAndStorageFailuresAreSafe(t *testing.T) 
 
 func TestSMSSignupExplicitBudgetsExpiryAndFailureNeverVerify(t *testing.T) {
 	f := fixture(t, Config{})
-	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup); err != ErrDisabled {
+	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup, admitTestSignup); err != ErrDisabled {
 		t.Fatal("signup without explicit limits enabled")
 	}
-	f = fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 1})
-	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(-time.Second), admitTestSignup); err != ErrNoActiveCode || f.sender.calls != 0 {
+	sql := &signupSQLFixture{}
+	f = fixture(t, Config{SignupEnabled: true, SignupStore: sql, GlobalPerDay: 10, MaxPendingSignup: 1})
+	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(-time.Second), admitTestSignup, admitTestSignup); err != ErrNoActiveCode || f.sender.calls != 0 || sql.reserves != 0 {
 		t.Fatal("expired signup sent")
 	}
-	f.limiter.deny = "rate:otp:global:1d"
-	if _, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup); err != ErrRateLimited || f.sender.calls != 0 {
-		t.Fatal("global signup cap bypassed")
+	for _, tc := range []struct{ storeErr, want error }{
+		{contactadmission.ErrLimited, ErrRateLimited}, {contactadmission.ErrLocked, ErrLockedOut},
+		{contactadmission.ErrOutcomeUnknown, ErrOutcomeUnknown}, {contactadmission.ErrUnavailable, ErrUnavailable},
+	} {
+		sql.reserveErr = tc.storeErr
+		before := sql.reserves
+		id, err := f.svc.SendSignupCode(t.Context(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup, admitTestSignup)
+		if id != "" || err != tc.want || f.sender.calls != 0 || sql.reserves != before+1 {
+			t.Fatalf("failed SQL reservation sent or retried: %v", err)
+		}
 	}
-	f = fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 1})
+	sql.reserveErr = nil
 	f.sender.err = errPrivate
 	var reserved string
 	id, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(50), testPhone, "203.0.113.9", time.Now().Add(time.Minute), func(_ context.Context, id string) error {
 		reserved = id
 		return nil
+	}, func(context.Context, string) error {
+		t.Fatal("uncertain provider acceptance attempted to activate")
+		return nil
 	})
 	if id != "" || err != ErrOutcomeUnknown || f.users.writes != 0 || f.sender.calls != 1 || reserved == "" {
 		t.Fatal("uncertain signup delivery claimed proof or retried")
 	}
-	if _, err := f.otps.Get(t.Context(), reserved); !errors.Is(err, ErrNoActiveCode) || f.otps.client.ZCard(t.Context(), signupCapacityKey).Val() != 1 {
+	if sql.code.Handle != reserved || sql.active {
 		t.Fatal("uncertain signup delivery activated or refunded its generation")
 	}
 }
 
-func TestSMSRealLimiterSharesPhoneAndSubnetBudgetsAcrossPurposes(t *testing.T) {
-	for _, subnet := range []bool{false, true} {
-		f := fixture(t, Config{SignupEnabled: true, GlobalPerDay: 10, MaxPendingSignup: 2})
-		limiter, err := ratelimit.NewRedisLimiter(f.otps.client.(*redis.Client))
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.svc.limiter = limiter
-		if subnet {
-			f.svc.cfg.PerSubnetPerHour = 1
-		}
-		id, err := f.svc.SendSignupCode(context.Background(), uuid.New(), testVerificationID(60), testPhone, "203.0.113.9", time.Now().Add(time.Minute), admitTestSignup)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !validVerificationID(id) {
-			t.Fatal("signup did not receive independent authority")
-		}
-		phone := testPhone
-		if subnet {
-			phone = "+989123456780"
-		}
-		if _, err := f.svc.SendCode(context.Background(), f.users.id, 7, "session-a", phone, "203.0.113.10"); err != ErrRateLimited || f.sender.calls != 1 {
-			t.Fatal("purposes used independent abuse budgets")
-		}
+func TestSMSSignupRequiresSQLWithoutFallback(t *testing.T) {
+	f := fixture(t, Config{})
+	cfg := f.svc.cfg
+	cfg.SignupEnabled, cfg.GlobalPerDay, cfg.MaxPendingSignup = true, 10, 2
+	var sql *signupSQLFixture
+	cfg.SignupStore = sql
+	if _, err := New(cfg, f.users, f.enc, &fakeIndexer{}, f.limiter, f.otps, f.sender); err != ErrUnavailable {
+		t.Fatal("signup enabled without primary SQL")
 	}
 }
 

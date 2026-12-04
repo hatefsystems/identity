@@ -110,8 +110,7 @@ type DeletionBinding struct {
 	JKT         string
 }
 
-// Record freezes the whole operation context; only the attempt counter and
-// confirmed-delivery marker are mutable in Redis.
+// Record freezes the whole operation context, separate from mutable admission state.
 type Record struct {
 	Result
 	Purpose        string

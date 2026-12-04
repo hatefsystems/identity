@@ -255,6 +255,43 @@ No production data or live provider receipt is involved. T27 stays enforced,
 T16A-C01 remains open pending T21A, and T41C stays blocked. This work does not
 activate the SQL session authority or implement downstream recovery/issuance.
 
+## T19A Durable Contact Admission
+
+**T19A-C01 remains open.** PR #14 merged at
+`e53a3769531054767646fab264f716cfcec7b9c8`; its [post-merge run](https://github.com/hatefsystems/identity/actions/runs/47261140894)
+passed all 34 jobs, including publication. That is baseline, not T19A evidence.
+The branch contains the verified T16A budget and transaction foundation.
+
+| Boundary | Before | T19A candidate |
+| --- | --- | --- |
+| Signup start and email resend | Redis quotas; SQL pending capacity, token and link spend | SQL quotas plus unchanged SQL link authority |
+| Signup SMS | SQL generation, Redis active verifier/guess counter/lockout and spend | Shared SQL admission and one-use claim; spend with the current signup generation |
+| New contact and old-contact action proofs | Redis OTP and admission; SQL mutation or action proof | Shared SQL admission and one-use claim; spend in the deciding account transaction |
+| Other configured code issuers | Redis shared send and lockout lanes | Use the same SQL backing for shared floors; no new authentication or mutation purpose |
+| Other authorities | Existing browser session, DPoP and Step-up checks | Preserved and not certified as SQL-earned by T19A |
+
+Run the task-specific disposable fault gate with
+`npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/t19a-faults.mjs"`.
+It reports source and generated identity, results, each observed infrastructure
+transition and teardown. It does not replace the [required gate matrix](#required-test-matrix).
+Its startup checks and fault controls only address run-owned resources. A failed
+diagnostic attempt initially hit a Redis OOM when changing directly from eviction
+to restart; the harness now restores the normal memory policy between scenarios.
+
+The remaining scope boundary is precise: maintenance retains the existing
+legacy live-session/revocation checks, including Redis session reads under the
+account lock rather than weakening T27. T19A does not demonstrate a fully
+transactional live SQL parent or a durable shared Step-up replay decision in
+legacy mode. That integration belongs to T16A/T22A. Closing or changing those
+currently configured consumers would require a separate decision. The SQL OTP
+verification itself does not issue or consume a Redis proof. No production
+verification, capacity benchmark, or PostgreSQL HA/restore certification is
+inferred; T23A, T21A and T42D retain their own acceptance.
+
+T19A-B01 is N/A for the limiter. T36/T38B own distinct rate-limited and
+unavailable presentation without automatic resend. Historical and baseline
+results must not be counted as the final GATE01/GATE02 evidence.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

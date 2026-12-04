@@ -9,6 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
@@ -20,12 +21,12 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
 
-func buildRegistrationService(environment string, pool *pgxpool.Pool, redisClient *redis.Client, passkeys *webauthn.Service, phones *smsotp.Service, usernames *username.Store) (*registration.Service, func(context.Context) error, error) {
+func buildRegistrationService(environment string, pool *pgxpool.Pool, redisClient *redis.Client, admission *contactadmission.Store, passkeys *webauthn.Service, phones *smsotp.Service, usernames *username.Store) (*registration.Service, func(context.Context) error, error) {
 	cfg, err := config.LoadRegistration(environment)
 	if err != nil || !cfg.Enabled {
 		return nil, nil, err
 	}
-	if pool == nil || redisClient == nil || passkeys == nil || phones == nil || !phones.DeliveryEnabled() || usernames == nil {
+	if pool == nil || redisClient == nil || admission == nil || passkeys == nil || phones == nil || !phones.DeliveryEnabled() || usernames == nil {
 		return nil, nil, errors.New("main: enabled registration requires durable ownership and passkey dependencies")
 	}
 	crypto, err := config.LoadCrypto()
@@ -67,8 +68,11 @@ func buildRegistrationService(environment string, pool *pgxpool.Pool, redisClien
 		if store.CheckReady(ctx) != nil {
 			return errors.New("main: registration storage is not ready")
 		}
+		if err := checkContactAdmissionReady(ctx, pool); err != nil {
+			return err
+		}
 		if redisClient.Ping(ctx).Err() != nil {
-			return errors.New("main: registration proof authority is not ready")
+			return errors.New("main: registration passkey ceremony cache is not ready")
 		}
 		if transport.Check(ctx, true) != nil {
 			return errors.New("main: registration SMTPUTF8 relay is not ready")
@@ -100,7 +104,7 @@ func buildRegistrationService(environment string, pool *pgxpool.Pool, redisClien
 		return nil, nil, errors.New("main: registration cleanup identity is not ready")
 	}
 	service, err := registration.NewService(registration.Deps{Store: store, Usernames: usernames, Database: pool, Email: email, Phone: phones,
-		WebAuthn: passkeys, Encryptor: cipher, Indexer: indexer, Limiter: limiter,
+		WebAuthn: passkeys, Encryptor: cipher, Indexer: indexer, Limiter: limiter, Admission: admission,
 		GlobalDailyLimit: cfg.GlobalDailyLimit, EmailHourlyLimit: cfg.EmailHourlyLimit})
 	if err != nil {
 		return nil, nil, err

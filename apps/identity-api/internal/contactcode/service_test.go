@@ -409,38 +409,6 @@ func TestQuotasAndCapacityReserveTogetherAtomically(t *testing.T) {
 	}
 }
 
-func TestSMSStricterPolicyAndSharedSignupSpend(t *testing.T) {
-	f := newFixture(t, Config{}, &smsotp.Config{CodeTTL: time.Minute, MaxAttempts: 1, LockoutTTL: 30 * time.Minute, SignupEnabled: true, GlobalPerDay: 2, MaxPendingSignup: 2}, false)
-	phone := "+989123456789"
-	handle, _ := f.request(t, ChannelSMS, phone)
-	rec, err := f.store.Get(f.ctx, handle)
-	if err != nil || rec.MaxAttempts != 1 || rec.LockoutTTL != 30*time.Minute || time.Until(rec.ExpiresAt) > time.Minute {
-		t.Fatal("login loosened SMS policy")
-	}
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "198.51.100.8", time.Now().Add(time.Minute), admitTestSignup); err != smsotp.ErrRateLimited {
-		t.Fatal("signup received separate destination allowance from login")
-	}
-	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, "invalid"); err != ErrLockedOut || f.mr.TTL("otp:sms:lockout:"+phone) != 30*time.Minute {
-		t.Fatal("login did not retain stricter shared phone lockout")
-	}
-
-	f = newFixture(t, Config{}, &smsotp.Config{SignupEnabled: true, GlobalPerDay: 2, MaxPendingSignup: 2}, true)
-	if _, err := f.phones.SendSignupCode(f.ctx, uuid.New(), f.jkt, phone, "203.0.113.8", time.Now().Add(time.Minute), admitTestSignup); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelSMS, phone, "198.51.100.8"); err != ErrRateLimited {
-		t.Fatal("login received separate allowance from signup")
-	}
-	// Independent email delivery still works after SMS spend is exhausted.
-	f.request(t, ChannelEmail, "owner@example.test")
-	for _, destination := range []string{"+989123456780", "+989123456781"} {
-		_, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelSMS, destination, "192.0.2.8")
-		if destination == "+989123456780" && err != nil || destination == "+989123456781" && err != ErrRateLimited {
-			t.Fatal("global SMS spend did not include signup and login")
-		}
-	}
-}
-
 type uncertainRedis struct {
 	redis.Cmdable
 	script string

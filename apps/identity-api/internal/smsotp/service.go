@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +57,7 @@ type Config struct {
 	HashPepper           []byte
 	// Signup requires explicit, finite spend and concurrent challenge budgets.
 	SignupEnabled    bool
+	SignupStore      SignupStore
 	GlobalPerDay     int
 	MaxPendingSignup int
 }
@@ -85,7 +85,22 @@ func NewDisabled(users UserStore) (*Service, error) {
 
 // New enables delivery, never falling back to log delivery or missing secrets.
 func New(cfg Config, users UserStore, enc Encryptor, idx BlindIndexer, limiter ratelimit.Limiter, otps OTPStore, sender Sender) (*Service, error) {
-	if missingDependency(users) || missingDependency(enc) || missingDependency(idx) || missingDependency(limiter) || missingDependency(otps) || missingDependency(sender) {
+	if missingDependency(limiter) || missingDependency(otps) {
+		return nil, ErrUnavailable
+	}
+	return newService(cfg, users, enc, idx, limiter, otps, sender)
+}
+
+// NewContactDelivery does not attach the unmounted Redis enrollment writer.
+func NewContactDelivery(cfg Config, users UserStore, enc Encryptor, idx BlindIndexer, sender Sender) (*Service, error) {
+	return newService(cfg, users, enc, idx, nil, nil, sender)
+}
+
+func newService(cfg Config, users UserStore, enc Encryptor, idx BlindIndexer, limiter ratelimit.Limiter, otps OTPStore, sender Sender) (*Service, error) {
+	if missingDependency(users) || missingDependency(enc) || missingDependency(idx) || missingDependency(sender) {
+		return nil, ErrUnavailable
+	}
+	if cfg.SignupEnabled && missingDependency(cfg.SignupStore) {
 		return nil, ErrUnavailable
 	}
 	if cfg.CodeTTL == 0 {
@@ -139,36 +154,17 @@ func (s *Service) DeliveryEnabled() bool { return s != nil && s.sender != nil }
 
 // SendCode issues a challenge bound to the current account authorization and session.
 func (s *Service) SendCode(ctx context.Context, userID uuid.UUID, authVersion int64, sessionID, rawPhone, clientIP string) (string, error) {
-	if !s.DeliveryEnabled() {
+	if !s.DeliveryEnabled() || s.otps == nil {
 		return "", ErrDisabled
 	}
 	if _, err := s.loadUser(ctx, userID, authVersion); err != nil {
 		return "", err
 	}
-	return s.send(ctx, OTPBinding{PurposeEnrollment, userID.String(), sessionID}, rawPhone, clientIP, time.Time{}, nil)
+	return s.send(ctx, OTPBinding{PurposeEnrollment, userID.String(), sessionID}, rawPhone, clientIP)
 }
 
-// SendSignupCode submits only after admit makes this generation current in SQL.
-// No generation is verifiable until the provider accepts and activation succeeds.
-func (s *Service) SendSignupCode(ctx context.Context, attemptID uuid.UUID, jkt, phone, clientIP string, expiresAt time.Time, admit func(context.Context, string) error) (string, error) {
-	if !s.DeliveryEnabled() || !s.cfg.SignupEnabled {
-		return "", ErrDisabled
-	}
-	if admit == nil || !ContactDestinationSupported(phone) {
-		return "", ErrNoActiveCode
-	}
-	now := time.Now()
-	deadline := expiresAt.UTC().Truncate(time.Millisecond)
-	if ceiling := now.Add(s.cfg.CodeTTL).UTC().Truncate(time.Millisecond); ceiling.Before(deadline) {
-		deadline = ceiling
-	}
-	if deadline.Sub(now) < time.Second {
-		return "", ErrNoActiveCode
-	}
-	return s.send(ctx, OTPBinding{PurposeSignup, attemptID.String(), jkt}, phone, clientIP, deadline, admit)
-}
-func (s *Service) send(ctx context.Context, binding OTPBinding, rawPhone, clientIP string, deadline time.Time, admit func(context.Context, string) error) (string, error) {
-	if !validBinding(binding) {
+func (s *Service) send(ctx context.Context, binding OTPBinding, rawPhone, clientIP string) (string, error) {
+	if binding.Purpose != PurposeEnrollment || !validBinding(binding) {
 		return "", ErrNoActiveCode
 	}
 	phone, err := NormalizePhone(rawPhone)
@@ -212,27 +208,8 @@ func (s *Service) send(ctx context.Context, binding OTPBinding, rawPhone, client
 		return "", ErrUnavailable
 	}
 	record := OTPRecord{OTPBinding: binding, Phone: phone, CodeHash: s.hashCode(phone, code)}
-	if binding.Purpose == PurposeSignup {
-		record.ExpiresAtMillis = deadline.UnixMilli()
-		record.CodeHash = s.hashSignupCode(id, record, code)
-	}
 	if err := s.otps.Store(ctx, id, record, s.cfg.CodeTTL, s.cfg.MaxPendingSignup); err != nil {
 		return "", safeStoreError(err)
-	}
-	if binding.Purpose == PurposeSignup {
-		if err := admit(ctx, id); err != nil {
-			return "", err
-		}
-		if err := ctx.Err(); err != nil || !time.Now().Before(deadline) {
-			return "", ErrNoActiveCode
-		}
-		if err := deliverContactCode(ctx, s.sender, phone, code, deadline); err != nil {
-			return "", err
-		}
-		if !time.Now().Before(deadline) || s.otps.ActivateSignup(ctx, id, record) != nil {
-			return "", ErrOutcomeUnknown
-		}
-		return id, nil
 	}
 	if err := s.sender.SendCode(ctx, phone, code); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -250,7 +227,7 @@ func (s *Service) send(ctx context.Context, binding OTPBinding, rawPhone, client
 
 // Verify consumes the bound proof before a locked, auth-version-fenced phone write.
 func (s *Service) Verify(ctx context.Context, userID uuid.UUID, authVersion int64, sessionID, id, code string) error {
-	if !s.DeliveryEnabled() {
+	if !s.DeliveryEnabled() || s.otps == nil {
 		return ErrDisabled
 	}
 	if _, err := s.loadUser(ctx, userID, authVersion); err != nil {
@@ -282,41 +259,8 @@ func (s *Service) Verify(ctx context.Context, userID uuid.UUID, authVersion int6
 	return nil
 }
 
-// ConsumeSignupCode proves only the frozen phone for this exact attempt/JKT.
-// Persist proof under the locked SQL attempt and recheck revision/expiry. On SQL
-// failure inspect durable state or require a fresh proof; never restore the OTP.
-func (s *Service) ConsumeSignupCode(ctx context.Context, attemptID uuid.UUID, jkt, phone, id, code string) (time.Time, error) {
-	if s == nil || s.otps == nil || !s.cfg.SignupEnabled {
-		return time.Time{}, ErrDisabled
-	}
-	if !ContactDestinationSupported(phone) {
-		return time.Time{}, ErrInvalidPhone
-	}
-	return s.consumeSignup(ctx, OTPBinding{PurposeSignup, attemptID.String(), jkt}, phone, id, code)
-}
-
-func (s *Service) consumeSignup(ctx context.Context, binding OTPBinding, phone, id, code string) (time.Time, error) {
-	if !validBinding(binding) || !validVerificationID(id) {
-		return time.Time{}, ErrNoActiveCode
-	}
-	if len(code) != 6 || strings.IndexFunc(code, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-		return time.Time{}, ErrInvalidCode
-	}
-	rec, err := s.otps.Get(ctx, id)
-	if err != nil {
-		return time.Time{}, safeStoreError(err)
-	}
-	deadline := time.UnixMilli(rec.ExpiresAtMillis).UTC()
-	if !validRecord(rec) || rec.OTPBinding != binding || rec.Phone != phone || !time.Now().Before(deadline) {
-		return time.Time{}, ErrNoActiveCode
-	}
-	if err := s.otps.Consume(ctx, id, rec, s.hashSignupCode(id, rec, code), s.cfg.MaxAttempts, s.cfg.LockoutTTL); err != nil {
-		return time.Time{}, safeStoreError(err)
-	}
-	return deadline, nil
-}
 func (s *Service) consume(ctx context.Context, binding OTPBinding, phone, id, code string) (string, error) {
-	if !validBinding(binding) || !validVerificationID(id) {
+	if binding.Purpose != PurposeEnrollment || !validBinding(binding) || !validVerificationID(id) {
 		return "", ErrNoActiveCode
 	}
 	rec, err := s.otps.Get(ctx, id)
@@ -399,13 +343,6 @@ func (s *Service) hashCode(phone, code string) string {
 	_, _ = mac.Write([]byte(phone))
 	_, _ = mac.Write([]byte{':'})
 	_, _ = mac.Write([]byte(code))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-func (s *Service) hashSignupCode(id string, rec OTPRecord, code string) string {
-	// Each field is canonical and cannot contain the delimiter. The handle is
-	// the generation, and the attempt UUID is the pre-account ceremony owner.
-	mac := hmac.New(sha256.New, s.cfg.HashPepper)
-	_, _ = mac.Write([]byte(strings.Join([]string{"smsotp:v1", rec.Purpose, "sms", rec.OwnerID, rec.BindingID, rec.Phone, id, strconv.FormatInt(rec.ExpiresAtMillis, 10), code}, "\x00")))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 func phoneRateKey(phone, window string) string { return "rate:otp:phone:" + phone + ":" + window }

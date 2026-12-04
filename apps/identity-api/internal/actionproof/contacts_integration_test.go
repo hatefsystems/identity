@@ -13,10 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
 func newRealContactProofFixture(t *testing.T, claimed bool) realProofFixture {
@@ -29,8 +31,19 @@ func newRealContactProofFixture(t *testing.T, claimed bool) realProofFixture {
 	if _, err := f.pool.Exec(f.ctx, "GRANT SELECT,INSERT,DELETE ON contact_management_action_proofs TO "+pgx.Identifier{role}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
+	for _, grant := range []string{
+		"GRANT USAGE ON SCHEMA session_auth TO ",
+		"GRANT SELECT,INSERT ON session_auth.admission_charge,session_auth.contact_code TO ",
+		"GRANT UPDATE (attempts,state,claim) ON session_auth.contact_code TO ",
+	} {
+		if _, err := f.pool.Exec(f.ctx, grant+pgx.Identifier{role}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	deps, policy := f.service.deps, f.service.policy
-	deps.Codes = purposeCodes(t, f.client, f.delivery, true, true, contactcode.PurposeContactChange)
+	store, admission := realContactProofStore(t, f)
+	deps.Codes = purposeCodesWithStore(t, f.client, store, f.delivery, true, true, contactcode.PurposeContactChange)
+	deps.Limiter = admission
 	var err error
 	f.service, err = NewContacts(Config{BindingKey: bytes.Repeat([]byte{21}, 32), ContactIssuanceEnabled: true}, deps)
 	if err != nil {
@@ -38,6 +51,19 @@ func newRealContactProofFixture(t *testing.T, claimed bool) realProofFixture {
 	}
 	f.service.SetAccountPolicy(policy)
 	return f
+}
+
+func realContactProofStore(t *testing.T, f realProofFixture) (*contactcode.SQLStore, *contactadmission.Store) {
+	t.Helper()
+	admission, err := contactadmission.New(session.PrimaryDB{Pool: f.runtime}, bytes.Repeat([]byte{14}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := contactcode.NewSQLStore(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, admission
 }
 
 func (f realProofFixture) issueContactProof(t *testing.T, action, target, channel string) (string, time.Time) {
@@ -141,10 +167,7 @@ func TestContactProofSQLTruthfulEmailOTPAndReaderShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal("truthful email OTP evidence could not select current old contact", err)
 	}
-	store, err := contactcode.NewRedisStore(f.client)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store, _ := realContactProofStore(t, f)
 	deps := f.service.deps
 	deps.Codes, err = contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{3}, 32)}, store, nil, nil)
 	if err != nil {

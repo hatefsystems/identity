@@ -9,6 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
@@ -23,7 +24,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
-func buildLoginService(environment string, pool *pgxpool.Pool, client *redis.Client, users *username.Store, factor *mfa.Service, sms *smsotp.Service) (*login.Service, bool, error) {
+func buildLoginService(environment string, pool *pgxpool.Pool, client *redis.Client, admission *contactadmission.Store, users *username.Store, factor *mfa.Service, sms *smsotp.Service) (*login.Service, bool, error) {
 	cfg, err := config.LoadLogin(environment)
 	if err != nil {
 		return nil, false, err
@@ -36,6 +37,9 @@ func buildLoginService(environment string, pool *pgxpool.Pool, client *redis.Cli
 	}
 	if cfg.Enabled && users == nil {
 		return nil, false, errors.New("main: username login requires admitted username authority")
+	}
+	if cfg.Enabled && admission == nil {
+		return nil, false, errors.New("main: login codes require durable contact admission")
 	}
 	sc, err := config.LoadStepUp(environment)
 	if err != nil {
@@ -76,7 +80,7 @@ func buildLoginService(environment string, pool *pgxpool.Pool, client *redis.Cli
 		if err != nil {
 			return nil, false, err
 		}
-		store, err := contactcode.NewRedisStore(client)
+		store, err := contactcode.NewSQLStore(admission)
 		if err != nil {
 			return nil, false, err
 		}

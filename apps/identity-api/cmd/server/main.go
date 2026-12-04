@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
@@ -61,6 +62,9 @@ func main() {
 // signal is received and a graceful shutdown completes. It is separated from
 // main so it can return errors instead of calling os.Exit directly.
 func run(logger *slog.Logger) (runErr error) {
+	if mode := os.Getenv("CONTACT_ADMISSION_CLEANUP_MODE"); mode != "" {
+		return runContactAdmissionCleanup(mode, logger)
+	}
 	if os.Getenv("SESSION_AUTHORITY_MODE") == "sql-cleanup" {
 		return runSessionCleanup(logger)
 	}
@@ -94,9 +98,11 @@ func run(logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
-	if err := validateStartupInputs(cfg); err != nil {
+	admissionKey, err := validateStartupInputs(cfg)
+	if err != nil {
 		return err
 	}
+	defer clear(admissionKey)
 	keyManager, err := buildKeyManager(oidcCfg, cfg.Environment, logger)
 	if err != nil {
 		return err
@@ -115,6 +121,17 @@ func run(logger *slog.Logger) (runErr error) {
 	}
 	if pool != nil {
 		defer pool.Close()
+	}
+	var admission *contactadmission.Store
+	if len(admissionKey) != 0 {
+		admission, err = contactadmission.New(session.PrimaryDB{Pool: pool}, admissionKey)
+		clear(admissionKey)
+		if err != nil {
+			return err
+		}
+		if err := checkContactAdmissionReady(context.Background(), pool); err != nil {
+			return err
+		}
 	}
 	geographyService, geographyLimiter, err := buildGeographyService(pool, redisClient)
 	if err != nil {
@@ -166,9 +183,9 @@ func run(logger *slog.Logger) (runErr error) {
 		}
 	}
 
-	// Phone removal remains DB-only when delivery is disabled. Enabled delivery
-	// requires shared Redis and the configured SMS.ir adapter, never log success.
-	smsotpService, err := buildSMSOTPService(cfg.Environment, pool, redisClient, logger)
+	// Phone removal remains DB-only when delivery is disabled; signup binds SMS
+	// to the same durable admission authority as every mounted contact-code lane.
+	smsotpService, err := buildSMSOTPService(cfg.Environment, pool, admission, logger)
 	if err != nil {
 		return err
 	}
@@ -184,7 +201,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if privateProfileService != nil {
 		privateProfileReader = privateProfileService
 	}
-	registrationService, registrationReady, err := buildRegistrationService(cfg.Environment, pool, redisClient, webauthnService, smsotpService, usernameService)
+	registrationService, registrationReady, err := buildRegistrationService(cfg.Environment, pool, redisClient, admission, webauthnService, smsotpService, usernameService)
 	if err != nil {
 		return err
 	}
@@ -200,7 +217,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
-	loginService, passwordLoginEnabled, err := buildLoginService(cfg.Environment, pool, redisClient, usernameService, mfaService, smsotpService)
+	loginService, passwordLoginEnabled, err := buildLoginService(cfg.Environment, pool, redisClient, admission, usernameService, mfaService, smsotpService)
 	if err != nil {
 		return err
 	}
@@ -212,7 +229,7 @@ func run(logger *slog.Logger) (runErr error) {
 		mfaService.SetAccountPolicy(protection)
 		mfaService.SetSessions(sessionManager)
 	}
-	deletionProofService, err := buildAccountDeletionProofs(cfg.Environment, pool, redisClient, sessionManager, smsotpService)
+	deletionProofService, err := buildAccountDeletionProofs(cfg.Environment, pool, admission, sessionManager, smsotpService)
 	if err != nil {
 		return err
 	}
@@ -220,7 +237,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if deletionProofService != nil {
 		deletionProofs = deletionProofService
 	}
-	passwordProofService, err := buildPasswordChangeProofs(cfg.Environment, pool, redisClient, sessionManager, smsotpService)
+	passwordProofService, err := buildPasswordChangeProofs(cfg.Environment, pool, admission, sessionManager, smsotpService)
 	if err != nil {
 		return err
 	}
@@ -228,7 +245,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if passwordProofService != nil {
 		passwordProofs = passwordChangeCeremony{service: passwordProofService}
 	}
-	firstProofService, err := buildFirstPasskeyProofs(cfg.Environment, pool, redisClient, sessionManager, smsotpService)
+	firstProofService, err := buildFirstPasskeyProofs(cfg.Environment, pool, admission, sessionManager, smsotpService)
 	if err != nil {
 		return err
 	}
@@ -236,7 +253,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if firstProofService != nil {
 		firstProofs = firstProofService
 	}
-	mfaEnrollmentProofService, err := buildMFAEnrollmentProofs(cfg.Environment, pool, redisClient, sessionManager, smsotpService)
+	mfaEnrollmentProofService, err := buildMFAEnrollmentProofs(cfg.Environment, pool, admission, sessionManager, smsotpService)
 	if err != nil {
 		return err
 	}
@@ -257,7 +274,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
-	contactService, contactProofService, err := buildContactMaintenance(cfg.Environment, pool, redisClient, sessionManager, smsotpService, protection)
+	contactService, contactProofService, err := buildContactMaintenance(cfg.Environment, pool, admission, sessionManager, smsotpService, protection)
 	if err != nil {
 		return err
 	}
@@ -485,105 +502,108 @@ func run(logger *slog.Logger) (runErr error) {
 
 // Validate mode-dependent settings before constructing adapters or dialing any
 // service. A dependency outage must not hide a configuration admission failure.
-func validateStartupInputs(cfg config.Config) error {
+func validateStartupInputs(cfg config.Config) ([]byte, error) {
 	loginCfg, err := config.LoadLogin(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	deletionProofCfg, err := config.LoadAccountDeletionProofs(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	passwordProofCfg, err := config.LoadPasswordChangeProofs(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	firstProofCfg, err := config.LoadFirstPasskeyProofs(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mfaProofCfg, err := config.LoadMFAEnrollmentProofs(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	contactCfg, err := config.LoadContactManagement(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := config.LoadSession(); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := config.LoadAudit(cfg.Environment); err != nil {
-		return err
+		return nil, err
 	}
 	privacyCfg, err := config.LoadPrivacy(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	smsCfg, err := config.LoadSMS(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	registrationCfg, err := config.LoadRegistration(cfg.Environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	usernameCfg, err := config.LoadUsername()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if registrationCfg.Enabled && !usernameCfg.Enabled {
-		return errors.New("main: enabled registration requires USERNAME_ENABLED and an admitted username policy")
+		return nil, errors.New("main: enabled registration requires USERNAME_ENABLED and an admitted username policy")
 	}
 	if loginCfg.Enabled && !usernameCfg.Enabled {
-		return errors.New("main: enabled username login requires USERNAME_ENABLED")
+		return nil, errors.New("main: enabled username login requires USERNAME_ENABLED")
 	}
 	if mfaProofCfg.Enabled && (!loginCfg.Enabled || !usernameCfg.Enabled) {
-		return errors.New("main: MFA enrollment proofs require usable admitted username password login")
+		return nil, errors.New("main: MFA enrollment proofs require usable admitted username password login")
 	}
 	if contactCfg.ProofsEnabled && (!loginCfg.Enabled || !usernameCfg.Enabled) {
-		return errors.New("main: contact management proofs require usable admitted username password login")
+		return nil, errors.New("main: contact management proofs require usable admitted username password login")
 	}
 	hasDB := strings.TrimSpace(os.Getenv("DATABASE_URL")) != ""
 	hasRedis := strings.TrimSpace(os.Getenv("REDIS_URL")) != ""
-	if cfg.Environment != "development" || cfg.GRPC.Enabled || cfg.Admin.Enabled || privacyCfg.DeletionEnabled || smsCfg.Enabled || registrationCfg.Enabled || usernameCfg.Enabled || loginCfg.Enabled || deletionProofCfg.Enabled || passwordProofCfg.Enabled || firstProofCfg.Enabled || len(mfaProofCfg.BindingKey) > 0 || len(contactCfg.BindingKey) > 0 || len(contactCfg.CodeKey) > 0 {
-		if !hasDB {
-			return errors.New("main: DATABASE_URL is required")
-		}
-		if !hasRedis {
-			return errors.New("main: REDIS_URL is required")
-		}
+	usesContactAdmission := registrationCfg.Enabled || len(contactCfg.CodeKey) > 0 || loginCfg.Enabled || deletionProofCfg.Enabled || passwordProofCfg.Enabled || firstProofCfg.Enabled || mfaProofCfg.Enabled
+	needsRedis := cfg.Environment != "development" || cfg.GRPC.Enabled || cfg.Admin.Enabled || privacyCfg.DeletionEnabled || registrationCfg.Enabled || usernameCfg.Enabled || loginCfg.Enabled
+	if !hasDB && (needsRedis || smsCfg.Enabled || usesContactAdmission || len(mfaProofCfg.BindingKey) > 0 || len(contactCfg.BindingKey) > 0) {
+		return nil, errors.New("main: DATABASE_URL is required")
+	}
+	if !hasRedis && needsRedis {
+		return nil, errors.New("main: REDIS_URL is required")
 	}
 	if smsCfg.Enabled || registrationCfg.Enabled {
 		if _, err := config.LoadCrypto(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if registrationCfg.Enabled {
 		if _, err := config.LoadRegistrationCleanup(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if hasDB {
 		if _, err := config.LoadEnvelopeCrypto(); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := config.LoadRecovery(); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := config.LoadStepUp(cfg.Environment); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if os.Getenv(config.EnvBlindIndexPepper) != "" {
 		if _, err := config.LoadBlindIndexPepper(); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := config.LoadBlindIndexPepperVersion(); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	if usesContactAdmission {
+		return loadContactAdmissionKey()
+	}
+	return nil, nil
 }
 
 func shutdownServers(ctx context.Context, httpServer *server.Server, grpcServer *privateGRPC) error {
@@ -904,14 +924,9 @@ func buildWebAuthnService(environment string, wc config.WebAuthnConfig, redisCli
 // unreachable cache fails the boot quickly instead of hanging the process.
 const redisConnectTimeout = 5 * time.Second
 
-// buildRedisClient opens the Redis connection backing the SMS OTP rate limiter
-// and code store. It parses REDIS_URL (redis://... — the same variable used by
-// docker-compose.dev.yml) and probes connectivity once at startup.
-//
-// Following the WebAuthn precedent, a missing REDIS_URL is tolerated in
-// development: the client is skipped (nil return), which leaves the phone
-// routes unmounted so the rest of the API still boots for local work. Outside
-// development Redis is mandatory, so a missing REDIS_URL is a startup error.
+// buildRedisClient opens and probes the shared Redis connection for legacy
+// session and ceremony state and other independent features. Development may
+// omit REDIS_URL when its enabled features do not require Redis.
 func buildRedisClient(environment string, logger *slog.Logger) (*redis.Client, error) {
 	url := os.Getenv("REDIS_URL")
 	if url == "" {
@@ -947,7 +962,7 @@ func buildRedisClient(environment string, logger *slog.Logger) (*redis.Client, e
 
 // Disabled delivery retains fenced phone removal without gateway or OTP secrets.
 // Enabling delivery requires real SMS.ir, encryption and shared OTP/rate authority.
-func buildSMSOTPService(environment string, pool *pgxpool.Pool, redisClient *redis.Client, logger *slog.Logger) (*smsotp.Service, error) {
+func buildSMSOTPService(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, logger *slog.Logger) (*smsotp.Service, error) {
 	smsCfg, err := config.LoadSMS(environment)
 	if err != nil {
 		return nil, err
@@ -978,12 +993,12 @@ func buildSMSOTPService(environment string, pool *pgxpool.Pool, redisClient *red
 	if !smsCfg.Enabled {
 		return smsotp.NewDisabled(users)
 	}
-	if redisClient == nil {
-		return nil, errors.New("main: enabled SMS requires REDIS_URL")
-	}
 	registrationCfg, err := config.LoadRegistration(environment)
 	if err != nil {
 		return nil, err
+	}
+	if registrationCfg.Enabled && admission == nil {
+		return nil, errors.New("main: signup SMS requires durable contact admission")
 	}
 
 	cryptoCfg, err := config.LoadCrypto()
@@ -994,15 +1009,6 @@ func buildSMSOTPService(environment string, pool *pgxpool.Pool, redisClient *red
 	indexer, err := blindindex.New(cryptoCfg.BlindIndexPepper, cryptoCfg.BlindIndexPepperVersion)
 	if err != nil {
 		return nil, fmt.Errorf("main: build blind indexer: %w", err)
-	}
-
-	limiter, err := ratelimit.NewRedisLimiter(redisClient)
-	if err != nil {
-		return nil, fmt.Errorf("main: build rate limiter: %w", err)
-	}
-	otpStore, err := smsotp.NewRedisOTPStore(redisClient)
-	if err != nil {
-		return nil, fmt.Errorf("main: build OTP store: %w", err)
 	}
 
 	sender, err := smsir.New(smsir.Config{
@@ -1040,7 +1046,7 @@ func buildSMSOTPService(environment string, pool *pgxpool.Pool, redisClient *red
 		return nil, err
 	}
 
-	svc, err := smsotp.New(smsotp.Config{
+	svc, err := smsotp.NewContactDelivery(smsotp.Config{
 		CodeTTL:              smsCfg.CodeTTL,
 		MaxAttempts:          smsCfg.MaxAttempts,
 		LockoutTTL:           smsCfg.LockoutTTL,
@@ -1049,6 +1055,7 @@ func buildSMSOTPService(environment string, pool *pgxpool.Pool, redisClient *red
 		PerSubnetPerHour:     smsCfg.PerSubnetPerHour,
 		HashPepper:           smsCfg.HashPepper,
 		SignupEnabled:        registrationCfg.Enabled,
+		SignupStore:          admission,
 		GlobalPerDay:         smsCfg.GlobalPerDay,
 		MaxPendingSignup:     smsCfg.MaxPendingSignup,
 		DeletionSender:       deletionSender,
@@ -1057,7 +1064,7 @@ func buildSMSOTPService(environment string, pool *pgxpool.Pool, redisClient *red
 		MFAEnrollmentSender:  mfaEnrollmentSender,
 		ContactChangeSender:  contactChangeSender,
 		ContactRemovalSender: contactRemovalSender,
-	}, users, encryptor, indexer, limiter, otpStore, sender)
+	}, users, encryptor, indexer, sender)
 	if err != nil {
 		return nil, fmt.Errorf("main: build SMS OTP service: %w", err)
 	}

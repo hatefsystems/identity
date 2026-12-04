@@ -35,6 +35,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/blindindex"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
@@ -184,7 +185,7 @@ type signupIntegration struct {
 	mail      *signupIntegrationMail
 	sender    *signupIntegrationSender
 	phone     *smsotp.Service
-	otps      *smsotp.RedisOTPStore
+	admission *contactadmission.Store
 	wa        *webauthn.Service
 	store     *registration.Store
 	usernames *username.Store
@@ -238,7 +239,11 @@ func newSignupIntegrationWithTTL(t *testing.T, codeTTL time.Duration) *signupInt
 		t.Fatal(err)
 	}
 	sender := &signupIntegrationSender{codes: map[string]string{}}
-	phone, err := smsotp.New(smsotp.Config{HashPepper: bytes.Repeat([]byte{9}, 32), SignupEnabled: true, GlobalPerDay: 100000, MaxPendingSignup: 100, CodeTTL: codeTTL}, users, cipher, index, limiter, otps, sender)
+	admission, err := contactadmission.New(session.PrimaryDB{Pool: pool}, bytes.Repeat([]byte{19}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone, err := smsotp.New(smsotp.Config{HashPepper: bytes.Repeat([]byte{9}, 32), SignupEnabled: true, SignupStore: admission, GlobalPerDay: 100000, MaxPendingSignup: 100, CodeTTL: codeTTL}, users, cipher, index, limiter, otps, sender)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,14 +266,14 @@ func newSignupIntegrationWithTTL(t *testing.T, codeTTL time.Duration) *signupInt
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := registration.NewService(registration.Deps{Store: store, Database: database, Email: email, Phone: phone, WebAuthn: wa, Encryptor: cipher, Indexer: index, Limiter: limiter, Usernames: usernames, GlobalDailyLimit: 100000, EmailHourlyLimit: 10})
+	service, err := registration.NewService(registration.Deps{Store: store, Database: database, Email: email, Phone: phone, WebAuthn: wa, Encryptor: cipher, Indexer: index, Limiter: limiter, Admission: admission, Usernames: usernames, GlobalDailyLimit: 100000, EmailHourlyLimit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	browser := newPortalTestClient(t, testPortalOrigin)
 	server := New(config.Config{Environment: "production", PortalOrigin: testPortalOrigin}, nil, Deps{Registration: service, Usernames: usernames, WebAuthn: wa, DPoPValidator: browser.validator})
 	network := uuid.New()
-	return &signupIntegration{ctx: ctx, database: database, cipher: cipher, index: index, limiter: limiter, mail: mail, sender: sender, phone: phone, otps: otps, wa: wa, store: store, usernames: usernames, service: service, server: server, client: browser, subnet: binary.BigEndian.Uint32(network[:4])}
+	return &signupIntegration{ctx: ctx, database: database, cipher: cipher, index: index, limiter: limiter, mail: mail, sender: sender, phone: phone, admission: admission, wa: wa, store: store, usernames: usernames, service: service, server: server, client: browser, subnet: binary.BigEndian.Uint32(network[:4])}
 }
 
 func signupIntegrationUsernames(ctx context.Context, t *testing.T, database *signupIntegrationDB, cipher *envelope.Encryptor) *username.Store {
@@ -401,13 +406,6 @@ func (f *signupIntegration) prove(t *testing.T, a registration.Authority, phone 
 	if json.Unmarshal(w.Body.Bytes(), &response) != nil || response.ID == "" {
 		t.Fatal("missing phone challenge")
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := f.otps.Delete(ctx, response.ID); err != nil {
-			t.Error("owned OTP cleanup failed")
-		}
-	})
 	body := signupAuthorityBody(a)
 	body["verification_id"] = response.ID
 	body["code"] = f.sender.code(phone)
@@ -754,7 +752,7 @@ func TestRegistrationTwoReplicaAndDuplicateIdentityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica, err := registration.NewService(registration.Deps{Store: store, Database: f.database, Email: emailSender, Phone: f.phone, WebAuthn: f.wa, Encryptor: f.cipher, Indexer: f.index, Limiter: f.limiter, Usernames: f.usernames, GlobalDailyLimit: 100000, EmailHourlyLimit: 10})
+	replica, err := registration.NewService(registration.Deps{Store: store, Database: f.database, Email: emailSender, Phone: f.phone, WebAuthn: f.wa, Encryptor: f.cipher, Indexer: f.index, Limiter: f.limiter, Admission: f.admission, Usernames: f.usernames, GlobalDailyLimit: 100000, EmailHourlyLimit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -988,15 +986,15 @@ func TestRegistrationProofExpiryAndUnknownPhoneCommitIntegration(t *testing.T) {
 				f.database.unknownBeforeCommit.Store(true)
 			}
 			err = f.service.VerifyPhone(f.ctx, a, id, f.sender.code(phone))
-			if commitWins && err != nil || !commitWins && !errors.Is(err, registration.ErrRestartRequired) {
-				t.Fatal("unknown phone SQL outcome resolved incorrectly")
+			if !errors.Is(err, registration.ErrOutcomeUnknown) {
+				t.Fatal("unknown phone SQL outcome released a result")
 			}
 			result, err := f.service.Result(f.ctx, a)
 			if err != nil || result.PhoneVerified != commitWins {
 				t.Fatal("durable phone proof differs from result")
 			}
 			if _, err := f.phone.ConsumeSignupCode(f.ctx, a.AttemptID, a.JKT, phone, id, f.sender.code(phone)); !errors.Is(err, smsotp.ErrNoActiveCode) {
-				t.Fatal("unknown commit restored Redis proof")
+				t.Fatal("unknown commit restored a usable phone proof")
 			}
 		})
 	}
@@ -1163,11 +1161,12 @@ func TestRegistrationHTTPCodeExpiryBeforeCeremonyExpiryIntegration(t *testing.T)
 	if json.Unmarshal(w.Body.Bytes(), &sent) != nil || sent.ID == "" {
 		t.Fatal("missing short-lived generation")
 	}
-	code, err := f.otps.Get(f.ctx, sent.ID)
-	if err != nil {
-		t.Fatal("short-lived generation is not active")
+	digest := sha256.Sum256([]byte("signup-sms\x00" + sent.ID))
+	var deadline time.Time
+	if err := f.database.QueryRow(f.ctx, `SELECT deadline FROM session_auth.contact_code WHERE domain='signup-sms' AND digest=$1 AND state='active'`, digest[:]).Scan(&deadline); err != nil {
+		t.Fatal("short-lived generation is not active", err)
 	}
-	time.Sleep(time.Until(time.UnixMilli(code.ExpiresAtMillis)) + time.Millisecond)
+	time.Sleep(time.Until(deadline) + time.Millisecond)
 	body := signupAuthorityBody(a)
 	body["verification_id"], body["code"] = sent.ID, f.sender.code(phone)
 	w = f.request(t, "phone/verify", body, 409)

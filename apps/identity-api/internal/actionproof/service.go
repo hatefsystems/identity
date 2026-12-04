@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
@@ -169,6 +170,9 @@ func (s *Service) limitPassword(ctx context.Context, id uuid.UUID, source string
 		mac := hmac.New(sha256.New, s.key)
 		_, _ = mac.Write([]byte("actionproof:v1:password:" + budget.kind + "\x00" + budget.value))
 		allowed, err := s.deps.Limiter.Allow(ctx, "rate:actionproof:password:"+budget.kind+":"+hex.EncodeToString(mac.Sum(nil)), budget.limit, time.Minute)
+		if errors.Is(err, contactadmission.ErrUnavailable) {
+			return ErrUnavailable
+		}
 		if err != nil {
 			return ErrOutcomeUnknown
 		}

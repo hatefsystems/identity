@@ -87,6 +87,8 @@ test('registration log guard excludes public resident-key policy but retains eve
     REGISTRATION_SMTP_PASSWORD: 'private-smtp-password',
     DATABASE_URL: 'private-database-url',
     REGISTRATION_CLEANUP_DATABASE_URL: 'private-cleanup-url',
+    CONTACT_ADMISSION_CLEANUP_DATABASE_URL: 'private-admission-cleanup-url',
+    CONTACT_ADMISSION_HMAC_KEY: 'private-admission-key',
     SMS_GATEWAY_API_KEY: 'private-provider-key',
   };
   assert.deepEqual(registrationSecretEnvironmentValues(environment), Object.values(environment).slice(2));

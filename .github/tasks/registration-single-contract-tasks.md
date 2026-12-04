@@ -71,7 +71,7 @@ recorded documentation evidence.
 | T16        | T16, T16A                         | No explicit status recorded                         | Planned evidence contract and SQL authority           |
 | T17        | T17, T17A                         | No explicit status recorded                         | Planned role fences and hardware admission            |
 | T18        | T18, T18A                         | No explicit status recorded                         | Planned primary login and deliberate identifiers      |
-| T19        | T19, T19A                         | No explicit status recorded                         | T19-C01 complete; T19A planned                        |
+| T19        | T19, T19A                         | No explicit status recorded                         | T19-C01 complete; T19A candidate, C01 open            |
 | T20        | T20                               | No explicit status recorded                         | Planned contact proof; normal login denied            |
 | T21        | T21, T21A                         | No explicit status recorded                         | Planned primary-bound MFA and durable replay          |
 | T22        | T22, T22A                         | No explicit status recorded                         | Planned scoped proof and deciding checks              |
@@ -1133,7 +1133,7 @@ ARC repair, saved-code issuance and durable admission retain their own gates.
 
 | Section                         | Requirement                                                                                                                                                                     |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T19A - Make Security-Critical Admission Durable. Status: Planned.                                                                                                               |
+| ID/title                        | T19A - Make Security-Critical Admission Durable. Status: Implementation candidate; T19A-C01 open.                                                                                 |
 | Objective                       | Prevent Redis loss/corruption from granting proof authority or silently erasing critical abuse limits.                                                                          |
 | Scope                           | SQL-authoritative proof/attempt/generation/deadline/admission state and documented fail-closed outage behavior; Redis acceleration/rate coordination remains non-authoritative. |
 | Explicit out of scope           | Redis-earned verification, SQL+Redis atomicity, raising production budgets, flushing shared buckets or new provider installation.                                               |
@@ -1148,6 +1148,10 @@ ARC repair, saved-code issuance and durable admission retain their own gates.
 | Browser/accessibility tests     | T19A-B01: N/A for durable limiter; T36/T38B show rate-limited/unavailable distinctly without automatic resend.                                                                  |
 | Documentation updates           | T19A-D01: record durable versus accelerated limits, fail-closed policy, operational indexes/contention and primary-only reads.                                                  |
 | Completion criteria             | T19A-C01: GATE01/GATE02 and actual forged/lost Redis plus bounded concurrency evidence; no cache-flush-as-clean-acceptance shortcut.                                            |
+
+See [T19A verification and open boundaries](../../docs/security-testing-and-readiness.md#t19a-durable-contact-admission).
+T16A's verified foundation is an implementation prerequisite, not closure of
+T16A-C01. Existing T27 checks remain in force; T41C stays blocked.
 
 ### T20
 

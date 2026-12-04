@@ -189,6 +189,9 @@ func (s *Service) Preflight(target, value, sourceIP string) (string, error) {
 	if s.deps.Codes == nil {
 		return "", contactcode.ErrDisabled
 	}
+	if !s.deps.Codes.HasDurableClaims() {
+		return "", ErrUnavailable
+	}
 	if !contactcode.OwnershipDestinationSupported(target, canonical) {
 		return "", ErrInvalid
 	}
@@ -585,7 +588,7 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if !validTarget(target) || !validHandle(handle) || len(code) != 6 || strings.IndexFunc(code, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 		return false, ErrInvalid
 	}
-	if s.deps.Codes == nil {
+	if !s.deps.Codes.HasDurableClaims() {
 		return false, ErrUnavailable
 	}
 	if target == contactproof.Phone && s.deps.Indexer == nil {
@@ -609,12 +612,11 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if !owned.ExpiresAt.Equal(row.ExpiresAt.Time) {
 		return false, ErrUnauthorized
 	}
-	verifiedAt := time.Now().UTC().Truncate(time.Microsecond)
 	method := contactproof.SMSOTP
 	if target == contactproof.Email {
 		method = contactproof.EmailOTP
 	}
-	evidence, err := contactproof.Seal(ctx, s.deps.Cipher, row.UserID, target, destination, method, verifiedAt, contactproof.OriginMaintenance)
+	evidence, err := contactproof.Seal(ctx, s.deps.Cipher, row.UserID, target, destination, method, owned.VerifiedAt(), contactproof.OriginMaintenance)
 	if err != nil {
 		return false, ErrUnavailable
 	}
@@ -703,6 +705,9 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	}
 	if count != 1 || !time.Now().Before(current.ExpiresAt.Time) {
 		return false, ErrExpired
+	}
+	if err := owned.SpendTx(ctx, tx); err != nil {
+		return false, safeError(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, ErrOutcomeUnknown

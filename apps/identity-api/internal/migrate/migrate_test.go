@@ -127,7 +127,7 @@ func TestSessionAuthorityUpgradeAsRestrictedMigrator(t *testing.T) {
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal("restricted v14 upgrade after bootstrap", err)
 	}
-	if v, err := p.GetDBVersion(ctx); err != nil || v != 14 {
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 15 {
 		t.Fatal("unexpected lineage after upgrade", v, err)
 	}
 }

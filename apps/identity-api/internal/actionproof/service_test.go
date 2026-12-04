@@ -150,6 +150,11 @@ func purposeCodes(t *testing.T, client *redis.Client, delivery *captureDelivery,
 	if err != nil {
 		t.Fatal(err)
 	}
+	return purposeCodesWithStore(t, client, store, delivery, emailEnabled, smsEnabled, purpose)
+}
+
+func purposeCodesWithStore(t *testing.T, client *redis.Client, store contactcode.Store, delivery *captureDelivery, emailEnabled, smsEnabled bool, purpose string) *contactcode.Service {
+	t.Helper()
 	var phones *smsotp.Service
 	if smsEnabled {
 		otpStore, err := smsotp.NewRedisOTPStore(client)

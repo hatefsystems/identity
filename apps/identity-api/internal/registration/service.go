@@ -15,8 +15,10 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
@@ -42,8 +44,10 @@ var (
 
 // PhoneProof issues and consumes signup-purpose proofs for frozen contacts.
 type PhoneProof interface {
-	SendSignupCode(context.Context, uuid.UUID, string, string, string, time.Time, func(context.Context, string) error) (string, error)
-	ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) (time.Time, error)
+	SendSignupCode(context.Context, uuid.UUID, string, string, string, time.Time, func(context.Context, string) error, func(context.Context, string) error) (string, error)
+	ActivateSignupCodeTx(context.Context, pgx.Tx, string) error
+	ConsumeSignupCode(context.Context, uuid.UUID, string, string, string, string) (contactadmission.Claim, error)
+	SpendSignupCodeTx(context.Context, pgx.Tx, contactadmission.Claim) error
 }
 
 // PasskeyProof verifies signup ceremonies without persisting account state.
@@ -57,15 +61,18 @@ type PhoneIndexer interface{ Compute(string) string }
 
 // Deps supplies signup authority, proof services, and finite admission policy.
 type Deps struct {
-	Store                              *Store
-	Usernames                          UsernameNamespace
-	Database                           Database
-	Email                              *Email
-	Phone                              PhoneProof
-	WebAuthn                           PasskeyProof
-	Encryptor                          Encryptor
-	Indexer                            PhoneIndexer
-	Limiter                            ratelimit.Limiter
+	Store     *Store
+	Usernames UsernameNamespace
+	Database  Database
+	Email     *Email
+	Phone     PhoneProof
+	WebAuthn  PasskeyProof
+	Encryptor Encryptor
+	Indexer   PhoneIndexer
+	Admission interface {
+		Charge(context.Context, []contactadmission.Budget) error
+	}
+	Limiter                            ratelimit.Limiter // Advisory username validation only.
 	GlobalDailyLimit, EmailHourlyLimit int
 }
 
@@ -101,7 +108,7 @@ type Outcome struct {
 
 // NewService requires complete collaborators and bounded admission limits.
 func NewService(deps Deps) (*Service, error) {
-	if deps.Store == nil || nilDependency(deps.Store.usernames) || nilDependency(deps.Usernames) || deps.Usernames.Normalizer() == nil || deps.Store.usernames.Normalizer() != deps.Usernames.Normalizer() || nilDependency(deps.Database) || deps.Email == nil || nilDependency(deps.Phone) || nilDependency(deps.WebAuthn) || nilDependency(deps.Encryptor) || nilDependency(deps.Indexer) || nilDependency(deps.Limiter) || deps.GlobalDailyLimit < 1 || deps.GlobalDailyLimit > 100000 || deps.EmailHourlyLimit < 1 || deps.EmailHourlyLimit > 10 {
+	if deps.Store == nil || nilDependency(deps.Store.usernames) || nilDependency(deps.Usernames) || deps.Usernames.Normalizer() == nil || deps.Store.usernames.Normalizer() != deps.Usernames.Normalizer() || nilDependency(deps.Database) || deps.Email == nil || nilDependency(deps.Phone) || nilDependency(deps.WebAuthn) || nilDependency(deps.Encryptor) || nilDependency(deps.Indexer) || nilDependency(deps.Admission) || nilDependency(deps.Limiter) || deps.GlobalDailyLimit < 1 || deps.GlobalDailyLimit > 100000 || deps.EmailHourlyLimit < 1 || deps.EmailHourlyLimit > 10 {
 		return nil, ErrInvalid
 	}
 	return &Service{deps: deps, now: time.Now}, nil
@@ -144,19 +151,13 @@ func (s *Service) Start(ctx context.Context, email, phone, chosenUsername, jkt, 
 	if err != nil || address.Zone() != "" {
 		return StartResult{}, ErrInvalid
 	}
-	for _, budget := range []struct {
-		key    string
-		limit  int
-		window time.Duration
-	}{
-		{"rate:registration:global:1d", s.deps.GlobalDailyLimit, 24 * time.Hour},
-		{"rate:registration:subnet:" + ratelimit.Subnet(ip), 10, time.Hour},
-		{"rate:registration:phone:" + digest(phone), 5, time.Hour},
-		{"rate:registration:email:" + digest(canonical), s.deps.EmailHourlyLimit, time.Hour},
-	} {
-		if err := s.allow(ctx, budget.key, budget.limit, budget.window); err != nil {
-			return StartResult{}, err
-		}
+	if err := s.charge(ctx, []contactadmission.Budget{
+		{Key: "rate:registration:global:1d", Limit: s.deps.GlobalDailyLimit, Window: 24 * time.Hour},
+		{Key: "rate:registration:subnet:" + ratelimit.Subnet(ip), Limit: 10, Window: time.Hour},
+		{Key: "rate:registration:phone:" + digest(phone), Limit: 5, Window: time.Hour},
+		{Key: "rate:registration:email:" + digest(canonical), Limit: s.deps.EmailHourlyLimit, Window: time.Hour},
+	}); err != nil {
+		return StartResult{}, err
 	}
 	available, err := s.deps.Usernames.Available(ctx, chosen)
 	if err != nil {
@@ -179,13 +180,11 @@ func (s *Service) Start(ctx context.Context, email, phone, chosenUsername, jkt, 
 	return result, nil
 }
 
-func (s *Service) allow(ctx context.Context, key string, limit int, window time.Duration) error {
-	allowed, err := s.deps.Limiter.Allow(ctx, key, limit, window)
-	if err != nil {
-		return ErrUnavailable
-	}
-	if !allowed {
+func (s *Service) charge(ctx context.Context, budgets []contactadmission.Budget) error {
+	if err := s.deps.Admission.Charge(ctx, budgets); errors.Is(err, contactadmission.ErrLimited) {
 		return ErrRateLimited
+	} else if err != nil {
+		return ErrUnavailable
 	}
 	return nil
 }
@@ -207,8 +206,12 @@ func (s *Service) ValidateUsername(ctx context.Context, input, ip string) (Usern
 	if err != nil || address.Zone() != "" {
 		return UsernameValidation{}, ErrInvalid
 	}
-	if err := s.allow(ctx, "rate:registration:username:"+ratelimit.Subnet(ip), 30, time.Minute); err != nil {
-		return UsernameValidation{}, err
+	allowed, err := s.deps.Limiter.Allow(ctx, "rate:registration:username:"+ratelimit.Subnet(ip), 30, time.Minute)
+	if err != nil {
+		return UsernameValidation{}, ErrUnavailable
+	}
+	if !allowed {
+		return UsernameValidation{}, ErrRateLimited
 	}
 	value, err := s.deps.Usernames.Normalizer().Normalize(input)
 	if err != nil {
@@ -257,10 +260,10 @@ func (s *Service) issueEmail(ctx context.Context, a Authority, charge bool) (Att
 		return Attempt{}, err
 	}
 	if charge {
-		if err := s.allow(ctx, "rate:registration:global:1d", s.deps.GlobalDailyLimit, 24*time.Hour); err != nil {
-			return Attempt{}, err
-		}
-		if err := s.allow(ctx, "rate:registration:email:"+digest(snapshot.Details.Email), s.deps.EmailHourlyLimit, time.Hour); err != nil {
+		if err := s.charge(ctx, []contactadmission.Budget{
+			{Key: "rate:registration:global:1d", Limit: s.deps.GlobalDailyLimit, Window: 24 * time.Hour},
+			{Key: "rate:registration:email:" + digest(snapshot.Details.Email), Limit: s.deps.EmailHourlyLimit, Window: time.Hour},
+		}); err != nil {
 			return Attempt{}, err
 		}
 	}
@@ -373,6 +376,8 @@ func (s *Service) SendPhone(ctx context.Context, a Authority, ip string) (string
 	}
 	id, err := s.deps.Phone.SendSignupCode(ctx, a.AttemptID, a.JKT, snapshot.Details.Phone, ip, minTime(snapshot.Record.ExpiresAt.Time, snapshot.Record.EmailTokenExpiresAt.Time), func(ctx context.Context, id string) error {
 		return s.replacePhoneGeneration(ctx, a, snapshot, id)
+	}, func(ctx context.Context, id string) error {
+		return s.activatePhoneGeneration(ctx, a, id)
 	})
 	if err != nil {
 		switch {
@@ -435,8 +440,7 @@ func (s *Service) replacePhoneGeneration(ctx context.Context, a Authority, snaps
 	return nil
 }
 
-// VerifyPhone consumes the bound OTP and records proof or requires a restart.
-func (s *Service) VerifyPhone(ctx context.Context, a Authority, id, code string) error {
+func (s *Service) activatePhoneGeneration(ctx context.Context, a Authority, id string) error {
 	ref, err := verificationReference(id)
 	if err != nil {
 		return err
@@ -450,10 +454,23 @@ func (s *Service) VerifyPhone(ctx context.Context, a Authority, id, code string)
 	if err != nil {
 		return err
 	}
+	if err := s.requirePhoneGeneration(attempt, ref); err != nil {
+		return err
+	}
+	if err := s.deps.Phone.ActivateSignupCodeTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if tx.Commit(ctx) != nil {
+		return ErrOutcomeUnknown
+	}
+	return nil
+}
+
+func (s *Service) requirePhoneGeneration(attempt Attempt, ref uuid.UUID) error {
 	if attempt.Record.State != "pending" {
 		return ErrConflict
 	}
-	if err = s.requireEmail(attempt); err != nil {
+	if err := s.requireEmail(attempt); err != nil {
 		return err
 	}
 	if !attempt.Record.SmsVerificationRef.Valid || attempt.Record.SmsVerificationRef.UUID != ref {
@@ -462,36 +479,61 @@ func (s *Service) VerifyPhone(ctx context.Context, a Authority, id, code string)
 	if attempt.Record.PhoneVerifiedAt.Valid {
 		return ErrConflict
 	}
-	deadline, err := s.deps.Phone.ConsumeSignupCode(ctx, a.AttemptID, a.JKT, attempt.Details.Phone, id, code)
+	return nil
+}
+
+// VerifyPhone consumes the bound OTP and records proof or requires a restart.
+func (s *Service) VerifyPhone(ctx context.Context, a Authority, id, code string) error {
+	ref, err := verificationReference(id)
+	if err != nil {
+		return err
+	}
+	snapshot, err := s.pending(ctx, a)
+	if err != nil {
+		return err
+	}
+	if err := s.requirePhoneGeneration(snapshot, ref); err != nil {
+		return err
+	}
+	// The independently committed claim is irreversible even if this attempt
+	// changes or the deciding transaction fails. Never retry the match.
+	claim, err := s.deps.Phone.ConsumeSignupCode(ctx, a.AttemptID, a.JKT, snapshot.Details.Phone, id, code)
 	if err != nil {
 		return phoneError(err)
 	}
-	now := s.now()
-	if !now.Before(minTime(deadline, minTime(attempt.Record.ExpiresAt.Time, attempt.Record.EmailTokenExpiresAt.Time))) {
+	tx, err := begin(ctx, s.deps.Database)
+	if err != nil {
+		return ErrRestartRequired
+	}
+	defer rollback(tx)
+	attempt, err := s.deps.Store.Lock(ctx, tx, a.AttemptID, a.Capability, a.JKT)
+	if err != nil {
+		return err
+	}
+	if err := s.requirePhoneGeneration(attempt, ref); err != nil {
+		return err
+	}
+	if attempt.Record.RowRevision != snapshot.Record.RowRevision || !sameIdentity(attempt.Details, snapshot.Details) {
+		return ErrConflict
+	}
+	if claim.VerifiedAt.IsZero() || !claim.VerifiedAt.Before(claim.Deadline) {
+		return ErrRestartRequired
+	}
+	if !s.now().Before(minTime(claim.Deadline, minTime(attempt.Record.ExpiresAt.Time, attempt.Record.EmailTokenExpiresAt.Time))) {
 		return ErrExpired
 	}
-	attempt.Record.PhoneVerifiedAt = timestamp(now)
+	attempt.Record.PhoneVerifiedAt = timestamp(claim.VerifiedAt)
 	if _, err = s.deps.Store.Save(ctx, tx, attempt); err != nil {
-		rollback(tx)
-		return s.consumedPhoneOutcome(ctx, a, ref)
+		return ErrRestartRequired
+	}
+	if err := s.deps.Phone.SpendSignupCodeTx(ctx, tx, claim); err != nil {
+		return ErrRestartRequired
 	}
 	if tx.Commit(ctx) != nil {
-		rollback(tx)
-		return s.consumedPhoneOutcome(ctx, a, ref)
-	}
-	return nil
-}
-func (s *Service) consumedPhoneOutcome(ctx context.Context, a Authority, ref uuid.UUID) error {
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	stored, err := s.deps.Store.Get(check, a.AttemptID, a.Capability, a.JKT)
-	if err != nil && !errors.Is(err, ErrExpired) {
+		// Only a later result read can report the durable outcome.
 		return ErrOutcomeUnknown
 	}
-	if err == nil && stored.Record.State == "pending" && stored.Record.PhoneVerifiedAt.Valid && stored.Record.SmsVerificationRef.Valid && stored.Record.SmsVerificationRef.UUID == ref {
-		return nil
-	}
-	return ErrRestartRequired
+	return nil
 }
 func phoneError(err error) error {
 	switch {

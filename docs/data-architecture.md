@@ -815,7 +815,37 @@ Atomic replay authority does not by itself certify fleet rollout or Redis operat
 
 ### 3.2 OTP Rate Limiting Structure
 
-To prevent toll-fraud and SMS bombing, SMS OTP triggers are tracked across independent Redis keys instead of composite structures (e.g., `phone:IP`).
+**Durable contact admission (T19A).** Migration 15 extends the T16A append-only
+`session_auth.admission_charge` ledger with minute, hour and 24-hour contact
+windows plus destination lockout intervals. `admission_scope` bounds live counts
+by budget, keyed scope and charged time; `admission_contact_expiry` supports
+bounded cleanup. Signup preserves ordered partial debits; maintenance and
+other configured contact-code issuers reserve all their dimensions together.
+Shared SMS scopes stay shared across issuers. The primary clock is sampled
+after sorted advisory locks. Hot destination/global keys serialize contenders;
+the T16A primary transaction helper bounds acquisition, lock and SQL time.
+
+`session_auth.contact_code` contains a digest handle, AEAD-protected immutable
+binding, keyed verifier, original deadline, state and guess budget. No provider
+or raw OTP is stored. The primary key selects one code, `contact_code_pending`
+bounds the live capacity count, and `contact_code_expiry` bounds cleanup. A
+known matching claim permanently closes verification even if the final
+operation rolls back. The owning registration or contact transaction still
+decides current generation, account, purpose and one-time binding. The SQL
+transition guard forbids lowering attempts, moving expiry or reopening a
+terminal record. API writers do not delete or truncate authority state.
+
+Each admitted delivery appends one row per applicable quota and one code row
+for an OTP. Lockout adds one event only on exhaustion. Rejected ordered
+requests can append earlier qualifying debits until those dimensions saturate.
+The restricted expirer prunes a bounded batch only after the original deadline
+or expiry plus five minutes; cleanup does not replace active state, retained
+T14 account evidence or existing legal-hold and account purge paths. These are
+storage-growth mechanics, not results of a production capacity measurement.
+
+The legacy Redis design below describes the historical limiter and does not
+authorize T19A contact-code paths. Independent phone and subnet dimensions
+prevent a composite phone/IP budget from replacing either limit.
 
 #### Sliding Window Implementation via Redis sorted sets (ZSET):
 

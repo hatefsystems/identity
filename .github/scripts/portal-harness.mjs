@@ -490,8 +490,9 @@ async function confirmNoDetachedDescendants(child, lifecycle) {
   throw new Error('Owned descendants outlived the integration runner');
 }
 
-export async function startPortalServices({ integration = false, lifecycle, internal = false, sqlSessions = false } = {}) {
+export async function startPortalServices({ integration = false, lifecycle, internal = false, sqlSessions = false, contactAdmission = false, contactFaults = false } = {}) {
   assert(!(internal && integration), 'Private browser services cannot use the restartable integration broker');
+  assert(!contactFaults || (lifecycle && !internal && !integration), 'Contact faults require an isolated host-bound run');
   const runID = randomBytes(16).toString('hex');
   const name = `portal-browser-${runID}`;
   const database = `portal_browser_${runID}`;
@@ -514,7 +515,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       const id = restartBroker ? 'admin-test-nats' : `${name}-${suffix}`;
       // Docker reassigns automatic host bindings on restart. Explicit bindings
       // must be owned via create before a potentially failing port-binding start.
-      const hostPorts = (restartBroker || sqlSessions) ? await freePorts(ports.length) : ports.map(() => '');
+      const hostPorts = (restartBroker || sqlSessions || contactFaults) ? await freePorts(ports.length) : ports.map(() => '');
       if (restartBroker) assert.equal(new Set(hostPorts).size, ports.length, 'Disposable broker ports overlapped');
       const owned = createOwnedDockerResource('container', ['--name', id, '--network', name,
         '--label', restartBroker ? 'ldp.task=6.3' : 'ldp.task=7.5',
@@ -539,6 +540,9 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     const redis = await container('redis', [6379], 'redis:7-alpine', [
       'redis-server', '--save', '', '--appendonly', 'no', '--maxmemory', '96mb', '--maxmemory-policy', 'noeviction',
     ]);
+    const redisReplica = contactFaults ? await container('redis-replica', [6379], 'redis:7-alpine', [
+      'redis-server', '--save', '', '--appendonly', 'no', '--replicaof', redis.id, '6379',
+    ]) : undefined;
     const nats = await container('nats', [4222, 8222], 'nats:2.10-alpine', ['-js', '-sd', '/data', '-m', '8222']);
     await waitFor(() => operation(['exec', postgres.id, 'pg_isready', '-h', '127.0.0.1', '-U', 'portal', '-d', database], true).status === 0, 'disposable PostgreSQL', 60_000, lifecycle);
     await waitFor(() => operation(['exec', redis.id, 'redis-cli', 'ping'], true).stdout.trim() === 'PONG', 'disposable Redis', 60_000, lifecycle);
@@ -561,14 +565,15 @@ export async function startPortalServices({ integration = false, lifecycle, inte
         .map(([kind, value, port]) => [kind, { id: value.containerID, hostname: value.id, port }])) };
     // These controls only exist for this run's freshly created containers.
     // The test runner never accepts a database DSN or Docker ID from a caller.
+    const query = (input) => {
+      lifecycle.check();
+      const result = spawnSync('docker', ['exec','-i',postgres.containerID,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','portal','-d',database],
+        {input, encoding:'utf8',timeout:15000,maxBuffer:16384});
+      assert(!result.error && result.status===0,'Disposable database operation failed');
+      return result.stdout.trim();
+    };
     const sqlControl = sqlSessions ? {
-      query(input) {
-        lifecycle.check();
-        const result = spawnSync('docker', ['exec','-i',postgres.containerID,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','portal','-d',database],
-          {input, encoding:'utf8',timeout:15000,maxBuffer:16384});
-        assert(!result.error && result.status===0,'Disposable session database operation failed');
-        return result.stdout.trim();
-      },
+      query,
       setCache(state, token, subject, sid) {
         if (state==='forged') {
           assert(/^[A-Za-z0-9_-]{43}$/.test(token) && canonicalUUID(subject) && canonicalUUID(sid));
@@ -586,9 +591,65 @@ export async function startPortalServices({ integration = false, lifecycle, inte
         operation([up?'start':'stop',postgres.containerID]);
       },
     } : undefined;
-    return { runID, close, sqlControl, network: name, internalEnvironment, environment: {
+    const faultControl = redisReplica ? async (action) => {
+      const redisCommand = (node, ...args) => operation(['exec', node.containerID, 'redis-cli', '--raw', ...args]).stdout.trim();
+      const marker = 't19a-fault-scope';
+      lifecycle.check();
+      switch (action) {
+        case 'flush':
+          assert.equal(redisCommand(redis, 'FLUSHDB'), 'OK');
+          assert.equal(redisCommand(redis, 'DBSIZE'), '0');
+          break;
+        case 'corrupt':
+          assert.equal(redisCommand(redis, 'SET', 'rate:otp:global:1d', 'fixture_wrong_type'), 'OK');
+          redisCommand(redis, 'HSET', 'otp:sms:secret:{fixture}', 'purpose', 'signup', 'attempts', '0', 'active', '1');
+          assert.equal(redisCommand(redis, 'HGET', 'otp:sms:secret:{fixture}', 'active'), '1');
+          break;
+        case 'evict': {
+          const stat = (name, field) => Number(redisCommand(redis, 'INFO', name).match(new RegExp(`(?:^|\\n)${field}:(\\d+)`))?.[1]);
+          const evicted = stat('stats', 'evicted_keys');
+          const memory = stat('memory', 'used_memory');
+          assert(Number.isSafeInteger(evicted) && Number.isSafeInteger(memory));
+          assert.equal(redisCommand(redis, 'CONFIG', 'SET', 'maxmemory-policy', 'allkeys-lru'), 'OK');
+          assert.equal(redisCommand(redis, 'CONFIG', 'SET', 'maxmemory', String(memory + 524288)), 'OK');
+          for (let i = 0; i < 32; i += 1) redisCommand(redis, 'EVAL', "return redis.call('SET',KEYS[1],string.rep('x',65536))", '1', `${marker}:${i}`);
+          assert(stat('stats', 'evicted_keys') > evicted, 'No actual Redis eviction observed');
+          assert.equal(redisCommand(redis, 'CONFIG', 'SET', 'maxmemory', '96mb'), 'OK');
+          assert.equal(redisCommand(redis, 'CONFIG', 'SET', 'maxmemory-policy', 'noeviction'), 'OK');
+          break;
+        }
+        case 'restart':
+          assert.equal(redisCommand(redis, 'SET', marker, 'before_restart'), 'OK');
+          operation(['restart', '--time', '1', redis.containerID]);
+          await waitFor(() => operation(['exec', redis.containerID, 'redis-cli', 'ping'], true).stdout.trim() === 'PONG', 'Redis restart', 10_000, lifecycle);
+          assert.equal(redisCommand(redis, 'GET', marker), '');
+          break;
+        case 'partition':
+          assert.equal(redisCommand(redis, 'SET', marker, 'before_partition'), 'OK');
+          await waitFor(() => redisCommand(redisReplica, 'GET', marker) === 'before_partition', 'owned Redis replication', 20_000, lifecycle);
+          operation(['network', 'disconnect', name, redis.containerID]);
+          break;
+        case 'failover':
+          operation(['stop', '--time', '1', redis.containerID]);
+          assert.equal(redisCommand(redisReplica, 'REPLICAOF', 'NO', 'ONE'), 'OK');
+          assert(redisCommand(redisReplica, 'INFO', 'replication').includes('role:master'));
+          assert.equal(redisCommand(redisReplica, 'GET', marker), 'before_partition');
+          break;
+        case 'database-down':
+          operation(['stop', '--time', '1', postgres.containerID]);
+          break;
+        case 'database-up':
+          operation(['start', postgres.containerID]);
+          await waitFor(() => operation(['exec', postgres.id, 'pg_isready', '-h', '127.0.0.1', '-U', 'portal', '-d', database], true).status === 0, 'owned PostgreSQL recovery', 30_000, lifecycle);
+          break;
+        default:
+          throw new Error('Unknown contact fault');
+      }
+    } : undefined;
+    return { runID, close, sqlControl, faultControl, ...(contactAdmission ? { contactAdmissionSQL: query } : {}), network: name, internalEnvironment, environment: {
       DATABASE_URL: `postgres://portal:${password}@127.0.0.1:${postgres.ports[5432]}/${database}?sslmode=disable`,
       REDIS_URL: `redis://127.0.0.1:${redis.ports[6379]}/0`,
+      ...(redisReplica ? { T19A_REDIS_PROMOTED_URL: `redis://127.0.0.1:${redisReplica.ports[6379]}/0` } : {}),
       NATS_URL: `nats://127.0.0.1:${nats.ports[4222]}`,
       LIFECYCLE_TEST_NATS_CONTAINER: nats.id,
     } };
@@ -930,7 +991,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       publisherBinary = publisherExecutable;
       legalBinary = legalExecutable;
     }
-    const services = await startPortalServices({ lifecycle, sqlSessions });
+    const contactAdmission = login && !sqlSessions;
+    const services = await startPortalServices({ lifecycle, sqlSessions, contactAdmission });
     cleanup.push(services.close);
     const { runID } = services;
     const storeEnv = {
@@ -1238,6 +1300,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         LOGIN_SMTP_PASSWORD: smtpPassword, LOGIN_SMTP_FROM: smtpFrom,
         LOGIN_SMTP_CA_BUNDLE: caBundle,
       } : {}),
+      ...(contactAdmission ? { CONTACT_ADMISSION_HMAC_KEY: randomBytes(32).toString('base64') } : {}),
       SESSION_COOKIE_NAME: '__Host-session',
       SESSION_COOKIE_SECURE: 'true',
       SESSION_ABSOLUTE_TTL: '2h',
@@ -1256,6 +1319,30 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         STEPUP_TOKEN_TTL: '20s',
       } : {}),
     };
+    if (contactAdmission) {
+      const password = randomBytes(32).toString('hex');
+      const grants = await readFile(resolve(backend, 'db/roles/contact_admission.sql'), 'utf8');
+      services.contactAdmissionSQL(`CREATE ROLE portal_contact_fixture_api LOGIN NOINHERIT PASSWORD '${password}';
+        CREATE ROLE portal_contact_fixture_cleanup NOLOGIN NOINHERIT;
+        GRANT USAGE ON SCHEMA public TO portal_contact_fixture_api;
+        GRANT SELECT ON public.roles,public.permissions,public.role_permissions,public.user_roles,
+          public.username_policy_artifacts,public.username_lookup_keys,public.username_active_policy,
+          public.geography_catalogs,public.geography_catalog_state,public.geography_places,
+          public.geography_place_versions,public.geography_types,public.legal_holds TO portal_contact_fixture_api;
+        GRANT UPDATE(guard) ON public.username_active_policy TO portal_contact_fixture_api;
+        GRANT SELECT,UPDATE ON public.users TO portal_contact_fixture_api;
+        GRANT SELECT,INSERT,UPDATE,DELETE ON public.webauthn_credentials,public.recovery_codes,public.mfa_totp_enrollments,
+          public.private_profile,public.contact_verification_evidence,public.deletion_requests,
+          public.deletion_notifications,public.first_passkey_enrollment_action_proofs TO portal_contact_fixture_api;
+        GRANT SELECT,INSERT ON public.event_outbox TO portal_contact_fixture_api;
+        GRANT USAGE,SELECT ON SEQUENCE public.account_auth_epoch_seq TO portal_contact_fixture_api;
+        ${grants.replaceAll(':"api_role"', 'portal_contact_fixture_api').replaceAll(':"cleanup_role"', 'portal_contact_fixture_cleanup')}`);
+      const fixtureDB = new URL(storeEnv.DATABASE_URL);
+      fixtureDB.username = 'portal_contact_fixture_api';
+      fixtureDB.password = password;
+      apiEnvironment.DATABASE_URL = fixtureDB.href;
+      secrets.push(password, fixtureDB.href);
+    }
     if (sqlSessions) {
       const fixtureDB = new URL(storeEnv.DATABASE_URL);
       const database = fixtureDB.pathname.slice(1);

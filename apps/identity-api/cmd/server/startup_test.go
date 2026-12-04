@@ -80,6 +80,9 @@ func productionStartupEnvironment(t *testing.T) {
 		"CONTACT_MANAGEMENT_BINDING_KEY":             "",
 		"LOGIN_CODE_HMAC_KEY":                        "",
 		"SMS_OTP_HASH_PEPPER":                        "",
+		"CONTACT_ADMISSION_HMAC_KEY":                 "",
+		"CONTACT_ADMISSION_CLEANUP_MODE":             "",
+		"SESSION_AUTHORITY_MODE":                     "",
 	} {
 		t.Setenv(name, value)
 	}
@@ -127,7 +130,7 @@ func TestProductionStartupPreflightAcceptsValidInputsWithoutDial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateStartupInputs(cfg); err != nil {
+	if _, err := validateStartupInputs(cfg); err != nil {
 		t.Fatal(err)
 	}
 	oidcCfg, err := config.LoadOIDC(cfg.Environment)
@@ -150,7 +153,7 @@ func TestExplicitDevelopmentStartupPreflightAllowsAbsentServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateStartupInputs(cfg); err != nil {
+	if _, err := validateStartupInputs(cfg); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -159,7 +162,7 @@ func TestDisabledRegistrationCompositionDoesNotLoadDeliveryOrCleanupSecrets(t *t
 	productionStartupEnvironment(t)
 	for _, mode := range []string{"development", "test", "production"} {
 		t.Run(mode, func(t *testing.T) {
-			service, ready, err := buildRegistrationService(mode, nil, nil, nil, nil, nil)
+			service, ready, err := buildRegistrationService(mode, nil, nil, nil, nil, nil, nil)
 			if err != nil || service != nil || ready != nil {
 				t.Fatalf("disabled registration acquired unrelated dependencies: %v", err)
 			}
@@ -212,6 +215,7 @@ func enabledRegistrationEnvironment(t *testing.T) {
 		"SMS_IR_TEMPLATE_ID":                "123",
 		"SMS_IR_CODE_PARAMETER":             "CODE",
 		"SMS_OTP_HASH_PEPPER":               base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x45}, 32)),
+		"CONTACT_ADMISSION_HMAC_KEY":        base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x46}, 32)),
 		"SMS_OTP_GLOBAL_PER_DAY":            "5",
 		"SMS_OTP_MAX_PENDING_SIGNUP":        "10",
 		"REGISTRATION_SMTP_HOST":            "smtp.example.test",
@@ -238,7 +242,7 @@ func TestEnabledRegistrationRequiresCleanupConfigurationBeforeDial(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = validateStartupInputs(cfg)
+	_, err = validateStartupInputs(cfg)
 	if err == nil || !strings.Contains(err.Error(), "cleanup database URL") {
 		t.Fatalf("registration did not require actual cleanup identity admission: %v", err)
 	}
@@ -246,7 +250,7 @@ func TestEnabledRegistrationRequiresCleanupConfigurationBeforeDial(t *testing.T)
 
 func TestEnabledRegistrationCompositionNeverFallsBackToMemory(t *testing.T) {
 	enabledRegistrationEnvironment(t)
-	service, ready, err := buildRegistrationService("production", nil, nil, nil, nil, nil)
+	service, ready, err := buildRegistrationService("production", nil, nil, nil, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "durable ownership") || service != nil || ready != nil {
 		t.Fatalf("enabled registration accepted missing authority: %v", err)
 	}
