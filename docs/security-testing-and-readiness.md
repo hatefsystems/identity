@@ -441,6 +441,20 @@ outcomes are recorded on PR #16 after observation. Keep T20-C01 open until all
 mandatory evidence is available. Independent GATE03 observations remain missing;
 G11/G12 provider/platform and deployed activation evidence remain separately owned.
 
+The next [PR run](https://github.com/hatefsystems/identity/actions/runs/47487833210)
+passed integration compilation/vet, then rejected three new negative-test cookie
+fixtures under gosec G124. The fixtures now declare Secure, HttpOnly and
+SameSite=Strict consistently with the real cookie; no lint exclusion or security
+assertion was changed. Final results remain on PR #16. The separate fault suite
+passed on `d1223821d6cfeb4a51def9facab21ce0be87aa6f`: one test, zero failures/skips,
+all eight infrastructure transitions and confirmed teardown. Its source digest
+was `10c589349cc612a18ae5af632b278a967c8e1b45671962cb6036579028ed6ade`.
+A fresh local production web build and narrow HTTPS/Chromium theme-save
+reproduction also passed in both locales; full exact-image registration remains
+required. The owner confirmed that no independent external observations are
+currently available. Preserve their existing task/release ownership and do not
+infer completion from these automated results.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

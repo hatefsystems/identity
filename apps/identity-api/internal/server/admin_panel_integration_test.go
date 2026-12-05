@@ -219,7 +219,7 @@ func TestAdminEvidenceEligibilityAndDisabledAdminAuthorityIntegration(t *testing
 			if err := f.sessionStore.Create(t.Context(), hash, current); err != nil {
 				t.Fatal(err)
 			}
-			f.cookies["evidence"] = &http.Cookie{Name: f.sessions.CookieName(), Value: raw}
+			f.cookies["evidence"] = &http.Cookie{Name: f.sessions.CookieName(), Value: raw, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 			want = http.StatusUnauthorized
 		case err != nil:
 			t.Fatal(err)

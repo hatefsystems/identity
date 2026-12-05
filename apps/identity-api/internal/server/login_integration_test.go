@@ -774,7 +774,7 @@ func newLoginSessionManager(t *testing.T, client *redis.Client, accounts session
 func requireNoPrivateBootstrap(t *testing.T, srv *Server, browser *portalTestClient, handle string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil)
-	req.AddCookie(&http.Cookie{Name: session.DefaultCookieName, Value: handle})
+	req.AddCookie(&http.Cookie{Name: session.DefaultCookieName, Value: handle, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	req.Header.Set("X-Portal-Bootstrap", "1")
 	browser.sign(t, req)
 	r := httptest.NewRecorder()

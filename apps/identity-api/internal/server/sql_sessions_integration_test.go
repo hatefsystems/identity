@@ -208,7 +208,7 @@ func TestSQLSessionRetiredContactNoAuthorityIntegration(t *testing.T) {
 		}
 	}
 	for i, handle := range []string{contact, pending} {
-		cookie := &http.Cookie{Name: session.DefaultCookieName, Value: handle}
+		cookie := &http.Cookie{Name: session.DefaultCookieName, Value: handle, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 		for _, method := range []string{http.MethodHead, http.MethodGet} {
 			intent := ""
 			if method == http.MethodGet {
