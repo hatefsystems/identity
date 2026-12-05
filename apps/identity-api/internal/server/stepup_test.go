@@ -17,6 +17,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/keys"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/token"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/recovery"
@@ -105,9 +106,10 @@ type stepUpFakeTOTP struct {
 	calls int
 }
 
-func (f *stepUpFakeTOTP) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
+func (f *stepUpFakeTOTP) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (mfa.VerifiedTOTP, error) {
 	at := time.Now().UTC()
-	return at, at.Unix() / 30, f.VerifyEnabledCode(ctx, id, code)
+	step := at.Unix() / 30
+	return mfa.VerifiedTOTP{VerifiedAt: at, Step: step, ExpiresAt: totp.StepExpiry(step, 1)}, f.VerifyEnabledCode(ctx, id, code)
 }
 
 func (f *stepUpFakeTOTP) VerifyEnabledCode(_ context.Context, _ uuid.UUID, code string) error {

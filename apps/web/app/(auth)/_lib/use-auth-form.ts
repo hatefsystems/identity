@@ -10,7 +10,7 @@ export function useAuthForm<T extends Record<string, string>>(
   initialValues: T,
   validate: (values: T) => FieldErrors<T>,
   submit?: FormSubmit<T>,
-  clearAfterSubmit = false
+  { clearAfterSubmit = false, clearWhenHidden = false } = {}
 ) {
   const [values, setValues] = useState(initialValues);
   const [errors, setErrors] = useState<FieldErrors<T>>({});
@@ -18,6 +18,7 @@ export function useAuthForm<T extends Record<string, string>>(
   const touched = useRef(new Set<keyof T>());
   const inFlight = useRef(false);
   const mounted = useRef(true);
+  const initial = useRef(initialValues);
 
   useEffect(() => {
     mounted.current = true;
@@ -25,6 +26,19 @@ export function useAuthForm<T extends Record<string, string>>(
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!clearWhenHidden) return;
+    const clearDraft = () => {
+      if (document.visibilityState !== 'hidden') return;
+      setValues(initial.current);
+      setErrors({});
+      touched.current.clear();
+      if (!inFlight.current) setStatus('idle');
+    };
+    document.addEventListener('visibilitychange', clearDraft);
+    return () => document.removeEventListener('visibilitychange', clearDraft);
+  }, [clearWhenHidden]);
 
   function validateTouched(nextValues: T) {
     const nextErrors = validate(nextValues);

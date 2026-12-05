@@ -269,6 +269,23 @@ contact maintenance responses remain purpose-bound; they never update login stat
 start private bootstrap, or enter the portal. A retired pending handle or cookie
 requires a new explicit sign-in; there is no compatibility exchange.
 
+### Finish Sign-In With the Enrolled Authenticator
+
+The current Redis-backed sign-in response `mfa_required` carries a private handle
+and its original UTC deadline. Keep the handle in the mounted coordinator's
+memory and submit six canonical digits only on an explicit action with the
+original browser key. Paste and Persian/Arabic-Indic input preserve leading zeros
+and use ASCII on the wire. Switching to the authenticator app clears the draft.
+Returning to the same live page retains the original ceremony and remaining
+attempts. Navigation and page hide for departure discard that ceremony. Display
+preferences preserve the deadline and do not send a request.
+
+Preauthentication cannot bootstrap the portal or authorize OAuth, private gRPC,
+administrative or account operations. A lost or uncertain response clears the
+handle and code and requires a fresh explicit sign-in. Only confirmed normal
+issuance may start private bootstrap. The dormant SQL-mode browser shows the
+unavailable state until T21A integrates the complete path.
+
 ### Planned Authentication and Restricted Repair
 
 SEC01 identification uses immutable mandatory username, or explicitly selected

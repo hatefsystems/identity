@@ -207,6 +207,35 @@ it('checks original expiry after locale change and clears verification on pagehi
   expect(api.dispose).toHaveBeenCalledTimes(1);
 });
 
+it.each(['en', 'fa-IR'] as const)('clears only the TOTP draft when switching apps in %s', async (locale) => {
+  const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  try {
+    render(<Login />, { locale });
+    enter(copy[locale].username, 'username');
+    enter(copy[locale].password, 'password');
+    answer({ status: 'mfa_required', preauthentication: 'private-preauth',
+      expires_at: new Date(Date.now() + 300000).toISOString() }, 200);
+    fireEvent.submit(screen.getByRole('form', { name: copy[locale].passwordForm }));
+    const code = await screen.findByLabelText<HTMLInputElement>(copy[locale].totp);
+    enter(copy[locale].totp, '012345');
+    visibility.mockReturnValue('hidden');
+    fireEvent(document, new Event('visibilitychange'));
+    expect(code.value).toBe('');
+    visibility.mockReturnValue('visible');
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByLabelText(copy[locale].totp)).toBe(code);
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(api.bootstrap).not.toHaveBeenCalled();
+    enter(copy[locale].totp, '۰۱۲۳۴۵');
+    answer(undefined, 204);
+    fireEvent.submit(screen.getByRole('form', { name: copy[locale].verifyTotp }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard'));
+    expect(api.request.mock.calls[1][2].body).toEqual({ preauthentication: 'private-preauth', code: '012345' });
+  } finally {
+    visibility.mockRestore();
+  }
+});
+
 it('ignores a late response after unmount and never logs, stores or navigates with handles', async () => {
   let resolve!: (value: unknown) => void;
   api.request.mockImplementationOnce(async (_path, decode) => decode(await new Promise((finish) => {

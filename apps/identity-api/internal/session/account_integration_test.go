@@ -163,7 +163,7 @@ func TestPersistentAccountCutoffIntegration(t *testing.T) {
 		if err := accounts.ValidateEvidence(ctx, u.ID.String(), u.AuthVersion, session.KindAuthenticated, session.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, "UPDATE users SET is_mfa_enabled=true WHERE id=$1", u.ID); err != nil {
+		if _, err := pool.Exec(ctx, "UPDATE users SET is_mfa_enabled=true, mfa_totp_secret_encrypted=$2 WHERE id=$1", u.ID, []byte{1}); err != nil {
 			t.Fatal(err)
 		}
 		typed := session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", evidence.AuthenticatedAt)

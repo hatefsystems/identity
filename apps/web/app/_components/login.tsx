@@ -30,7 +30,7 @@ function PasswordCredentials({ submit }: { submit: (username: string, password: 
   const form = useAuthForm({ username: '', password: '' }, (values) => ({
     ...validateUsername(values),
     ...(!values.password ? { password: { key: 'auth.validation.passwordRequired' as const } } : {}),
-  }), ({ username, password }) => submit(username, password), true);
+  }), ({ username, password }) => submit(username, password), { clearAfterSubmit: true });
 
   return <AuthForm {...form}
     label={t('forms.login.label')} submitLabel={t('forms.login.submit')}
@@ -185,7 +185,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     </div>
     {hydrated && !terminal && <>
       {state.stage === 'credentials' && <PasswordCredentials submit={(username, password) => perform('password', password, username)} />}
-      {!sqlSessions && state.stage === 'mfa' && <TotpForm clearAfterSubmit submit={({ code }) => perform('mfa', code)} />}
+      {!sqlSessions && state.stage === 'mfa' && <TotpForm clearAfterSubmit clearWhenHidden submit={({ code }) => perform('mfa', code)} />}
     </>}
     {hydrated && state.stage !== 'credentials' && state.stage !== 'session' && <Button type="button" variant="outline"
       disabled={pending} onClick={restart} className="min-h-11 w-full">{t('login.restart')}</Button>}

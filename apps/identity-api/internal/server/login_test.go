@@ -48,6 +48,20 @@ func (n *loginHTTPNames) Lookup(_ context.Context, name string) (uuid.UUID, erro
 
 type loginHTTPLimiter struct{}
 
+type loginHTTPAccounts struct{ boundaryAccounts }
+
+func (a *loginHTTPAccounts) WithActivePreauth(ctx context.Context, id string, version int64, _ session.Evidence, fn func() error) error {
+	return a.WithActive(ctx, id, version, fn)
+}
+
+func (a *loginHTTPAccounts) ValidateEvidence(ctx context.Context, id string, version int64, _ session.Kind, _ session.Evidence) error {
+	return a.Validate(ctx, id, version)
+}
+
+func (a *loginHTTPAccounts) WithActiveEvidence(ctx context.Context, id string, version int64, _ session.Kind, _ session.Evidence, fn func() error) error {
+	return a.WithActive(ctx, id, version, fn)
+}
+
 func (loginHTTPLimiter) Allow(context.Context, string, int, time.Duration) (bool, error) {
 	return true, nil
 }
@@ -78,7 +92,7 @@ func newLoginHTTPFixture(t *testing.T, enabled bool) *loginHTTPFixture {
 	users := newStepUpFakeUserStore(user)
 	names := &loginHTTPNames{id: user.ID}
 	factor := &stepUpFakeTOTP{valid: "123456"}
-	accounts := &boundaryAccounts{}
+	accounts := &loginHTTPAccounts{}
 	service, err := login.New(login.Deps{Usernames: names, Users: users, Pending: pending, TOTP: factor, Replay: stepup.NewMemoryReplayGuard(), Accounts: accounts, Limiter: loginHTTPLimiter{}})
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +135,7 @@ func requireLoginNoCookie(t *testing.T, response *httptest.ResponseRecorder) {
 
 func (f *loginHTTPFixture) passkeyPending(t *testing.T) login.Result {
 	t.Helper()
-	result, err := f.service.Prepare(t.Context(), session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", time.Now().UTC())})
+	result, err := f.service.Prepare(t.Context(), session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", time.Now().UTC())}, time.Time{})
 	if err != nil || result.Issue != nil || result.Preauthentication == "" {
 		t.Fatalf("create MFA preauth: %v", err)
 	}
