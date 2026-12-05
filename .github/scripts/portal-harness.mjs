@@ -1293,6 +1293,15 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       FIRST_PASSKEY_PROOFS_EMAIL_ENABLED: firstPasskey ? 'true' : 'false',
       FIRST_PASSKEY_PROOFS_SMS_ENABLED: 'false',
       ...(firstPasskey ? { FIRST_PASSKEY_PROOFS_BINDING_KEY: randomBytes(32).toString('base64') } : {}),
+      // First-passkey ownership proofs retain their admitted delivery settings.
+      // Password login itself requires no contact-code sender.
+      ...(firstPasskey ? {
+        LOGIN_CODE_HMAC_KEY: randomBytes(32).toString('base64'),
+        LOGIN_SMTP_HOST: '127.0.0.1', LOGIN_SMTP_PORT: String(mail.port),
+        LOGIN_SMTP_TLS_MODE: 'implicit', LOGIN_SMTP_USERNAME: smtpUsername,
+        LOGIN_SMTP_PASSWORD: smtpPassword, LOGIN_SMTP_FROM: smtpFrom,
+        LOGIN_SMTP_CA_BUNDLE: caBundle,
+      } : {}),
       ...(contactAdmission ? { CONTACT_ADMISSION_HMAC_KEY: randomBytes(32).toString('base64') } : {}),
       SESSION_COOKIE_NAME: '__Host-session',
       SESSION_COOKIE_SECURE: 'true',

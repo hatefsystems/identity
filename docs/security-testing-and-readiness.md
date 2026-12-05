@@ -397,6 +397,50 @@ physical-device observations. Deployed ingress and actual provider receipts are
 not implied by disposable captured delivery. Do not close T20-C01 on prior
 T14/T19/T19A results or on a green shared workflow alone.
 
+### T20 continuation checkpoint (2026-12-05)
+
+Recovered the clean `t20` branch at
+`b6090e529784f96476791df31b9b4ded234281a7`, fetched `origin`, and confirmed
+that its only implementation commit follows the unchanged main baseline above.
+No previous-computer uncommitted work or local test evidence was assumed.
+The continuation is tracked in [draft PR #16](https://github.com/hatefsystems/identity/pull/16).
+
+The [first exact-head dispatch](https://github.com/hatefsystems/identity/actions/runs/47486907039)
+and [initial PR run](https://github.com/hatefsystems/identity/actions/runs/47487005743)
+exposed two T20 verification defects: the retired-contact integration matrix
+omitted its `pgx` import, and removing login delivery configuration from the
+browser harness also removed the shared configuration needed by its explicitly
+enabled first-passkey ownership proofs. The continuation adds the import and
+provides the existing SMTP/HMAC configuration only for that proof scenario.
+It does not restore contact-login routes or introduce new proof purposes.
+
+Local toolchain: Node 24.18.0, npm 11.21.0, Nx 23.1.0 and Go 1.26.5 with
+`GOTOOLCHAIN=local`; the host default Go 1.27.3 was excluded. Regenerated stale
+checkout SQL/protobuf outputs with the resolved Nx targets before compilation.
+Initial local attempts against the stale generated SQL failed compilation and
+are not test passes; their run-owned containers were removed. Shared development
+PostgreSQL, Redis and NATS were not adopted by the disposable harness.
+
+Focused checks passed: `go test -race -count=1` through `nx exec` for
+`./internal/login ./internal/session ./internal/stepup ./internal/contactcode`;
+integration-tagged server compilation (`go test -race -tags=integration -run '^$'`,
+which executes no tests); and the browser harness helper suite (186 tests,
+zero failures/skips). Full integration acceptance, including those new tests,
+still requires the final-source workflow. The separate owned infrastructure
+fault command is `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/t19a-faults.mjs"`.
+Retain its source/generated fingerprints, all eight fault transitions, one-test
+zero-skip result and confirmed teardown before treating X01 as passed.
+
+The historical registration failure was a timeout at
+`registration-browser.mjs:2634`, in `setBrowserTheme`, before any registration
+API reply. Its artifact confirms zero provider calls and completed teardown.
+The initial T20 runs could not retest that gate because the integration-vet
+failure prevented production API image export. This is neither a waiver nor
+proof that the browser failure is fixed. The final workflow and criterion-level
+outcomes are recorded on PR #16 after observation. Keep T20-C01 open until all
+mandatory evidence is available. Independent GATE03 observations remain missing;
+G11/G12 provider/platform and deployed activation evidence remain separately owned.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.
