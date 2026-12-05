@@ -52,7 +52,7 @@ type IssueParams struct {
 	AuthVersion    int64
 	AuthVersionSet bool
 	Evidence       Evidence
-	// PreauthDeadline is the original deadline for MFA completion, when used.
+	// PreauthDeadline bounds MFA issuance by the original preauth and TOTP windows.
 	PreauthDeadline time.Time
 	// UserID is the authenticated subject the session belongs to (required).
 	UserID string
@@ -147,6 +147,17 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 	}
 	idleExpiry := now.Add(idleTTL)
 	absoluteExpiry := now.Add(absoluteTTL)
+	mfaCompletion := !p.PreauthDeadline.IsZero()
+	if mfaCompletion != (p.Evidence.TOTP && p.Evidence.Earned.Profile == ProfileNormal) {
+		return Session{}, ErrAccountIneligible
+	}
+	if mfaCompletion {
+		if _, ok := m.accounts.(EvidenceAccountState); !ok || p.DPoPJKT == "" ||
+			kind != KindAuthenticated || !p.Evidence.Admits(ProfileNormal, true, false) {
+			return Session{}, ErrAccountIneligible
+		}
+		absoluteExpiry = p.Evidence.AuthenticatedAt.Add(absoluteTTL)
+	}
 	// Clamp the idle deadline to the absolute ceiling so it can never outlive
 	// the session (defensive; the config guarantees idleTTL <= absoluteTTL).
 	if idleExpiry.After(absoluteExpiry) {
@@ -173,8 +184,25 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 	}
 
 	persist := func() error {
-		if !p.PreauthDeadline.IsZero() && !m.now().Before(p.PreauthDeadline) {
-			return ErrAccountIneligible
+		if mfaCompletion {
+			decided := m.now().UTC()
+			if !decided.Before(p.PreauthDeadline) || !decided.Before(absoluteExpiry) ||
+				decided.Before(p.Evidence.Earned.CompletedAt) {
+				return ErrAccountIneligible
+			}
+			s.Evidence.Earned.CompletedAt = decided
+			s.CreatedAt, s.LastSeenAt = decided, decided
+			s.IdleExpiry = decided.Add(idleTTL)
+			if s.IdleExpiry.After(absoluteExpiry) {
+				s.IdleExpiry = absoluteExpiry
+			}
+			store, ok := m.store.(interface {
+				createBefore(context.Context, string, Session, time.Time) error
+			})
+			if !ok {
+				return ErrStoreUnavailable
+			}
+			return store.createBefore(ctx, hash, s, p.PreauthDeadline)
 		}
 		return m.store.Create(ctx, hash, s)
 	}
@@ -190,7 +218,15 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 		return Session{}, fmt.Errorf("session: persist: %w", err)
 	}
 
-	m.cookie.Write(w, token)
+	if mfaCompletion {
+		delivered := m.now()
+		if delivered.Before(s.CreatedAt) || !delivered.Before(p.PreauthDeadline) || absoluteExpiry.Sub(delivered) < time.Second {
+			return Session{}, ErrAccountIneligible
+		}
+		m.cookie.WriteRemaining(w, token, absoluteExpiry.Sub(delivered))
+	} else {
+		m.cookie.Write(w, token)
+	}
 	return s, nil
 }
 

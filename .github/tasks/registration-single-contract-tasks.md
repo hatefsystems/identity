@@ -1201,7 +1201,7 @@ introduced here, and unrelated development retains its own dependency policy.
 
 | Section                         | Requirement                                                                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ID/title                        | T21 - Complete Primary-Bound Independent MFA. Status: Planned.                                                                                   |
+| ID/title                        | T21 - Complete Primary-Bound Independent MFA. Status: Bounded Redis-path implementation; T21-C01 open.                                          |
 | Objective                       | Preserve TOTP completion only after eligible password or actual-UV passkey primary, never contact-only preauth.                                  |
 | Scope                           | Existing bounded primary preauthentication, independent actual TOTP/time-step and full-policy normal completion.                                 |
 | Explicit out of scope           | Contact/ARC primary, backup-as-TOTP, general Step-up use, preauth management authority or replay persistence T21A.                               |
@@ -1216,6 +1216,13 @@ introduced here, and unrelated development retains its own dependency policy.
 | Browser/accessibility tests     | T21-B01: GATE03 TOTP paste/leading zero and safe app-switch resume retain original ceremony, no automatic submit or resend.                      |
 | Documentation updates           | T21-D01: preserve current independent-TOTP strength, supersede contact preauth, map durable replay T21A and backup completion T28B.              |
 | Completion criteria             | T21-C01: GATE01/GATE02/GATE03; target durable completion requires T21A, not an old Redis marker.                                                 |
+
+T21 consumes the verified T16A foundation under CP02's implementation-order
+rule. T16A-C01 remains dependent on the real T21A adapter. Existing T18 primary
+boundaries support this work without closing T18-wide acceptance. SQL public MFA
+completion stays closed. T21-C01 stays open for durable acceptance and
+independent native accessibility, zoom/navigation and Persian review. See
+[T21 implementation and evidence](../../docs/security-testing-and-readiness.md#t21-primary-bound-independent-mfa).
 
 ### T21A
 

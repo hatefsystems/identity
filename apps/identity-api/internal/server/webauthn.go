@@ -485,7 +485,7 @@ func (s *Server) handleWebAuthnLoginVerify() http.HandlerFunc {
 			UserAgent:      r.UserAgent(),
 		}
 		if s.deps.Login != nil {
-			result, err := s.deps.Login.Prepare(r.Context(), params)
+			result, err := s.deps.Login.Prepare(r.Context(), params, login.Deadline)
 			if err != nil {
 				s.writeLoginError(w, err)
 				return

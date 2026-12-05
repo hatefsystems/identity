@@ -19,6 +19,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
@@ -94,6 +95,18 @@ func (a *loginAccounts) WithActive(ctx context.Context, id string, version int64
 }
 func (*loginAccounts) Epoch(context.Context) (int64, error) { return 1, nil }
 
+func (a *loginAccounts) WithActivePreauth(ctx context.Context, id string, version int64, _ session.Evidence, fn func() error) error {
+	return a.WithActive(ctx, id, version, fn)
+}
+
+func (a *loginAccounts) ValidateEvidence(ctx context.Context, id string, version int64, _ session.Kind, _ session.Evidence) error {
+	return a.Validate(ctx, id, version)
+}
+
+func (a *loginAccounts) WithActiveEvidence(ctx context.Context, id string, version int64, _ session.Kind, _ session.Evidence, fn func() error) error {
+	return a.WithActive(ctx, id, version, fn)
+}
+
 type loginLimiter struct {
 	err  error
 	deny bool
@@ -108,11 +121,13 @@ func (l *loginLimiter) Allow(_ context.Context, key string, _ int, _ time.Durati
 type loginTOTP struct {
 	calls  atomic.Int32
 	verify func() error
+	now    func() time.Time
 }
 
-func (v *loginTOTP) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
-	at := time.Now().UTC()
-	return at, at.Unix() / 30, v.VerifyEnabledCode(ctx, id, code)
+func (v *loginTOTP) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (mfa.VerifiedTOTP, error) {
+	at := v.now().UTC()
+	step := at.Unix() / 30
+	return mfa.VerifiedTOTP{VerifiedAt: at, Step: step, ExpiresAt: totp.StepExpiry(step, 1)}, v.VerifyEnabledCode(ctx, id, code)
 }
 
 func (v *loginTOTP) VerifyEnabledCode(_ context.Context, _ uuid.UUID, code string) error {
@@ -152,7 +167,7 @@ func newLoginFixture(t *testing.T) *loginFixture {
 		t.Fatal(err)
 	}
 	users := &loginUsers{user: db.User{ID: uuid.New(), Status: "active", AuthVersion: 7}, normalizer: normalizer}
-	factor := &loginTOTP{}
+	factor := &loginTOTP{now: time.Now}
 	accounts := &loginAccounts{users: users}
 	limiter := &loginLimiter{}
 	svc, err := New(Deps{Usernames: users, Users: users, Pending: pending, TOTP: factor, Replay: stepup.NewMemoryReplayGuard(), Accounts: accounts, Limiter: limiter})
@@ -168,7 +183,7 @@ func (f *loginFixture) prepare(t *testing.T, method string) Result {
 	if method == session.MethodPasskey {
 		uv = session.UVVerified
 	}
-	result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.PrimaryEvidence(method, uv, "fixture-credential", f.svc.now().UTC())})
+	result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: session.PrimaryEvidence(method, uv, "fixture-credential", f.svc.now().UTC())}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +269,8 @@ func TestPrepareRequiresCapturedAuthorityAndPreservesPrimaryMethod(t *testing.T)
 			if !e.Admits(session.ProfileNormal, true, false) || e.Earned.TOTPVerifiedAt.Before(authenticatedAt) ||
 				e.Earned.TOTPStep != e.Earned.TOTPVerifiedAt.Unix()/30 ||
 				!e.Earned.CompletedAt.Equal(authenticatedAt.Add(30*time.Second)) ||
-				!result.Issue.PreauthDeadline.Equal(first.ExpiresAt) {
+				!result.Issue.PreauthDeadline.Equal(totp.StepExpiry(e.Earned.TOTPStep, 1)) ||
+				result.Issue.PreauthDeadline.After(first.ExpiresAt) {
 				t.Fatal("typed completion did not preserve primary, actual TOTP, completion and deadline")
 			}
 			result, err = f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
@@ -273,7 +289,7 @@ func TestPrepareRequiresCapturedAuthorityAndPreservesPrimaryMethod(t *testing.T)
 			} else {
 				f.users.user.Status = "suspended"
 			}
-			result, err := f.svc.Prepare(t.Context(), p)
+			result, err := f.svc.Prepare(t.Context(), p, time.Time{})
 			if !errors.Is(err, ErrInvalidCredentials) {
 				t.Fatalf("stale authority accepted: %v", err)
 			}
@@ -350,6 +366,72 @@ func TestMFARechecksAuthorityBeforeAndAfterTOTP(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMFADecisionUsesEarliestOriginalExpiry(t *testing.T) {
+	for _, earlier := range []string{"preauth", "totp"} {
+		t.Run(earlier, func(t *testing.T) {
+			for _, atExpiry := range []bool{false, true} {
+				f := newLoginFixture(t)
+				f.users.user.IsMfaEnabled = true
+				matchAt := time.Now().UTC().Truncate(time.Millisecond)
+				clock := matchAt
+				f.svc.now = func() time.Time { return clock }
+				if earlier == "preauth" {
+					clock = matchAt.Add(-5*time.Minute + 2*time.Second)
+				}
+				first := f.prepare(t, session.MethodPassword)
+				clock = matchAt
+				f.factor.now = func() time.Time { return matchAt }
+				want := totp.StepExpiry(matchAt.Unix()/30, 1)
+				if earlier == "preauth" {
+					want = first.ExpiresAt
+				}
+				f.factor.verify = func() error {
+					clock = want.Add(-time.Nanosecond)
+					if atExpiry {
+						clock = want
+					}
+					return nil
+				}
+				result, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, testCapability('b'), "123456")
+				if atExpiry {
+					if !errors.Is(err, ErrChallengeExpired) {
+						t.Fatalf("completed at %s equality: %v", earlier, err)
+					}
+					requireNoAuthority(t, result)
+				} else if err != nil || result.Issue == nil || !result.Issue.PreauthDeadline.Equal(want) {
+					t.Fatalf("completion did not preserve the earlier %s deadline: %v", earlier, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPasskeySourceExpiryBoundsOnlyPrimaryAdmission(t *testing.T) {
+	f := newLoginFixture(t)
+	f.users.user.IsMfaEnabled = true
+	verified := time.Now().UTC().Truncate(time.Millisecond)
+	clock := verified
+	f.svc.now = func() time.Time { return clock }
+	p := session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true,
+		DPoPJKT: testCapability('b'), Evidence: session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", verified)}
+	sourceDeadline := verified.Add(time.Second)
+	first, err := f.svc.Prepare(t.Context(), p, sourceDeadline)
+	if err != nil || first.Preauthentication == "" || !first.ExpiresAt.Equal(verified.Add(5*time.Minute)) {
+		t.Fatalf("live primary did not start its own bounded MFA phase: %v", err)
+	}
+	clock = sourceDeadline
+	rejected, err := f.svc.Prepare(t.Context(), p, sourceDeadline)
+	if !errors.Is(err, ErrChallengeExpired) {
+		t.Fatalf("expired source admitted new preauth: %v", err)
+	}
+	requireNoAuthority(t, rejected)
+	f.factor.now = func() time.Time { return clock }
+	completed, err := f.svc.CompleteMFA(t.Context(), first.Preauthentication, p.DPoPJKT, "123456")
+	if err != nil || completed.Issue == nil {
+		t.Fatalf("live MFA ceremony retained an already-spent primary source deadline: %v", err)
 	}
 }
 
@@ -466,7 +548,7 @@ func TestPrepareRejectsIneligiblePrimaryEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLoginFixture(t)
 			f.users.user.IsMfaEnabled = true
-			result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: tc.evidence})
+			result, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: tc.evidence}, time.Time{})
 			if !errors.Is(err, ErrInvalidCredentials) || len(f.redis.Keys()) != 0 {
 				t.Fatalf("ineligible evidence admitted to preauthentication: %v", err)
 			}

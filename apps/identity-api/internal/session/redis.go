@@ -55,6 +55,10 @@ func redisIDKey(userID, sessionID string) string {
 
 // Create inserts live authority and rejects retries against a revoked public ID.
 func (r *RedisStore) Create(ctx context.Context, tokenHash string, s Session) error {
+	return r.createBefore(ctx, tokenHash, s, time.Time{})
+}
+
+func (r *RedisStore) createBefore(ctx context.Context, tokenHash string, s Session, deadline time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -81,12 +85,22 @@ func (r *RedisStore) Create(ctx context.Context, tokenHash string, s Session) er
 		earned = string(body)
 		kind += ":earned:v1"
 	}
+	bound := ""
+	if !deadline.IsZero() {
+		if !validEvidenceTime(deadline) {
+			return ErrAccountIneligible
+		}
+		bound = strconv.FormatInt(deadline.UnixNano(), 10)
+	}
 	_, err := r.run(ctx, "create", tokenHash, s.UserID, s.ID,
 		s.ID, kind, s.UserID, strconv.FormatInt(s.AuthVersion, 10), bit(s.AuthVersionSet),
 		s.IP, s.UserAgent, s.DPoPJKT, strconv.FormatInt(s.CreatedAt.UnixNano(), 10),
 		strconv.FormatInt(s.LastSeenAt.UnixNano(), 10), strconv.FormatInt(s.AbsoluteExpiry.UnixNano(), 10),
 		strconv.FormatInt(s.IdleExpiry.UnixNano(), 10), bit(s.EnrollmentClaimed),
-		s.Evidence.PrimaryMethod, string(s.Evidence.UV), bit(s.Evidence.TOTP), bit(s.Evidence.TOTPSet), authenticatedAt, earned)
+		s.Evidence.PrimaryMethod, string(s.Evidence.UV), bit(s.Evidence.TOTP), bit(s.Evidence.TOTPSet), authenticatedAt, earned, bound)
+	if bound != "" && errors.Is(err, ErrSessionNotFound) {
+		return ErrAccountIneligible
+	}
 	return err
 }
 
@@ -394,6 +408,11 @@ if op == 'create' then
     local s = {}
     for i, field in ipairs(fields) do s[field] = ARGV[5 + i] end
     valid(s)
+    local deadline = ARGV[6 + #fields]
+    if deadline and deadline ~= '' then
+        if not uint(deadline) then corrupt() end
+        if not before(now, deadline) then return false end
+    end
     if not before(now, s.absolute_expiry) or not before(now, s.idle_expiry) then return false end
     if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then error('SESSION_EXISTS') end
     present(KEYS[3], 'hash')

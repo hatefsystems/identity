@@ -282,6 +282,23 @@ func TestRedisStoreRedisClockAndTTLAlsoEnforceExpiry(t *testing.T) {
 	}
 }
 
+func TestRedisStoreBoundedCreateUsesDecidingClock(t *testing.T) {
+	f := newRedisFixture(t)
+	at := f.now.Truncate(time.Microsecond)
+	deadline := at.Add(time.Second)
+	f.server.SetTime(deadline)
+	if err := f.first.createBefore(t.Context(), "late", liveSession(at, "owner", "late"), deadline); !errors.Is(err, ErrAccountIneligible) {
+		t.Fatalf("Redis admitted a write at the deadline: %v", err)
+	}
+	if count := len(f.server.Keys()); count != 0 {
+		t.Fatalf("expired write left %d authority keys", count)
+	}
+	f.server.SetTime(deadline.Add(-time.Microsecond))
+	if err := f.first.createBefore(t.Context(), "live", liveSession(at, "owner", "live"), deadline); err != nil {
+		t.Fatalf("live issuance was denied: %v", err)
+	}
+}
+
 func TestRedisStoreNeverReconstructsMissingAuthority(t *testing.T) {
 	for _, missing := range []string{"record", "id", "owner", "reset"} {
 		t.Run(missing, func(t *testing.T) {

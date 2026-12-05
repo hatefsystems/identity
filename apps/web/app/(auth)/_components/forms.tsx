@@ -103,12 +103,13 @@ export function PasskeyForm({ submit }: { submit?: () => Promise<FormOutcome> })
   );
 }
 
-export function TotpForm({ submit, clearAfterSubmit = false }: {
+export function TotpForm({ submit, clearAfterSubmit = false, clearWhenHidden = false }: {
   submit?: FormSubmit<TotpValues>;
   clearAfterSubmit?: boolean;
+  clearWhenHidden?: boolean;
 }) {
   const t = useTranslations();
-  const form = useAuthForm({ code: '' }, validateTotp, submit, clearAfterSubmit);
+  const form = useAuthForm({ code: '' }, validateTotp, submit, { clearAfterSubmit, clearWhenHidden });
   const code = form.field('code');
 
   return (

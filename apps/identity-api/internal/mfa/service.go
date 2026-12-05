@@ -565,37 +565,44 @@ func (s *Service) Disable(ctx context.Context, sess session.Session, auth Author
 // VerifyEnabledCode verifies a submitted 6-digit TOTP code only against an
 // already enabled account (used during login or step-up authentication).
 func (s *Service) VerifyEnabledCode(ctx context.Context, userID uuid.UUID, code string) error {
-	_, _, err := s.VerifyEnabledEvidence(ctx, userID, code)
+	_, err := s.VerifyEnabledEvidence(ctx, userID, code)
 	return err
 }
 
-// VerifyEnabledEvidence returns the matcher time and counter for the actual
-// successful submission. The caller still owns replay protection.
-func (s *Service) VerifyEnabledEvidence(ctx context.Context, userID uuid.UUID, code string) (time.Time, int64, error) {
+// VerifiedTOTP describes the actual match and its original acceptance window.
+type VerifiedTOTP struct {
+	VerifiedAt time.Time
+	Step       int64
+	ExpiresAt  time.Time
+}
+
+// VerifyEnabledEvidence returns the facts of the actual successful submission.
+// The caller still owns replay protection.
+func (s *Service) VerifyEnabledEvidence(ctx context.Context, userID uuid.UUID, code string) (VerifiedTOTP, error) {
 	user, err := s.users.GetUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return time.Time{}, 0, ErrUserNotFound
+			return VerifiedTOTP{}, ErrUserNotFound
 		}
-		return time.Time{}, 0, fmt.Errorf("mfa: load user: %w", err)
+		return VerifiedTOTP{}, fmt.Errorf("mfa: load user: %w", err)
 	}
 
 	if !user.IsMfaEnabled || len(user.MfaTotpSecretEncrypted) == 0 {
-		return time.Time{}, 0, ErrMfaNotSetup
+		return VerifiedTOTP{}, ErrMfaNotSetup
 	}
 
 	rawSecret, err := s.encryptor.Decrypt(ctx, user.MfaTotpSecretEncrypted)
 	if err != nil {
-		return time.Time{}, 0, fmt.Errorf("%w: %v", ErrDecryptFailed, err)
+		return VerifiedTOTP{}, fmt.Errorf("%w: %v", ErrDecryptFailed, err)
 	}
 
 	at := s.now().UTC()
 	step, valid := totp.MatchCode(string(rawSecret), code, at, s.windowSteps)
 	if !valid {
-		return time.Time{}, 0, ErrInvalidCode
+		return VerifiedTOTP{}, ErrInvalidCode
 	}
 
-	return at, step, nil
+	return VerifiedTOTP{VerifiedAt: at, Step: step, ExpiresAt: totp.StepExpiry(step, s.windowSteps)}, nil
 }
 
 // VerifyTOTPForReclaim verifies a passcode against an account that is inside the

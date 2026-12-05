@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -420,7 +421,7 @@ func (f *realLoginFixture) preauth(t *testing.T, a realLoginAccount, method stri
 	}
 	// Prepare consumes previously earned first-factor evidence; it does not verify
 	// an assertion. Real WebAuthn ceremony/browser proof has its own suites.
-	result, err := f.service.Prepare(f.ctx, session.IssueParams{UserID: a.user.ID.String(), AuthVersion: a.user.AuthVersion, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(method, uv, "fixture-credential", time.Now().UTC())})
+	result, err := f.service.Prepare(f.ctx, session.IssueParams{UserID: a.user.ID.String(), AuthVersion: a.user.AuthVersion, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(method, uv, "fixture-credential", time.Now().UTC())}, time.Time{})
 	if err != nil || result.Issue != nil || result.Preauthentication == "" {
 		t.Fatalf("real preauthentication: %v", err)
 	}
@@ -485,35 +486,79 @@ func TestLoginRealServicesPasswordCredentialMatrixIntegration(t *testing.T) {
 }
 
 func TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration(t *testing.T) {
-	f := newRealLoginFixture(t, false, false)
+	passkeys := newRealPasswordFixture(t, true)
+	f := passkeys.realLoginFixture
+	deps := f.server.deps
+	var err error
+	deps.Profile, err = profile.New(f.pool, f.cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server = New(f.server.cfg, f.server.logger, deps)
 	for _, method := range []string{session.MethodPassword, session.MethodPasskey} {
 		t.Run(method, func(t *testing.T) {
 			a := f.account(t, "dual", true)
-			var first login.Result
+			var response *httptest.ResponseRecorder
 			switch method {
 			case session.MethodPassword:
-				response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 200)
-				requireLoginNoCookie(t, response)
-				if json.Unmarshal(response.Body.Bytes(), &struct {
-					Preauthentication *string    `json:"preauthentication"`
-					ExpiresAt         *time.Time `json:"expires_at"`
-				}{&first.Preauthentication, &first.ExpiresAt}) != nil {
-					t.Fatal("invalid MFA response")
-				}
+				response = f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 200)
 			default:
-				first = f.preauth(t, a, method)
+				key := passkeys.authenticator(t, a)
+				for _, uv := range []bool{false, true} {
+					options := f.request(t, f.browser, "/api/v1/auth/webauthn/login/generate-options", map[string]string{}, 200)
+					var assertion protocol.CredentialAssertion
+					if err := json.Unmarshal(options.Body.Bytes(), &assertion); err != nil {
+						t.Fatal(err)
+					}
+					req := loginHTTPRequest(t, f.browser, "/api/v1/auth/webauthn/login/verify", string(passkeys.assertion(t, key, &assertion, uv)))
+					if !uv {
+						requireLoginHTTPDenial(t, boundaryServe(t, f.server, req, 401), 401)
+						continue
+					}
+					response = boundaryServe(t, f.server, req, 200)
+				}
 			}
-			if first.Preauthentication == "" {
+			requireLoginNoCookie(t, response)
+			var first struct {
+				Status            string    `json:"status"`
+				Preauthentication string    `json:"preauthentication"`
+				ExpiresAt         time.Time `json:"expires_at"`
+			}
+			if json.Unmarshal(response.Body.Bytes(), &first) != nil || first.Status != "mfa_required" || first.Preauthentication == "" || first.ExpiresAt.IsZero() {
 				t.Fatal("mandatory MFA returned no preauth")
 			}
+			requireNoPrivateBootstrap(t, f.server, f.browser, first.Preauthentication)
+			payload, err := f.client.HGet(f.ctx, loginPendingRedisKey(t, first.Preauthentication), "payload").Result()
+			var original login.Pending
+			if err != nil || !session.DecodeCanonicalEvidenceJSON(payload, &original) ||
+				original.Issue.UserID != a.user.ID.String() || original.Issue.AuthVersion != a.user.AuthVersion ||
+				original.Issue.DPoPJKT != f.browser.jkt || !original.ExpiresAt.Equal(first.ExpiresAt) {
+				t.Fatal("preauth did not preserve the bound subject, version, browser and deadline")
+			}
+			other := f.account(t, "password_only", true)
+			foreignCode := realLoginCode(t, other)
+			for _, offset := range []time.Duration{-time.Second, time.Second} {
+				if _, matches := totp.MatchCode(a.totpSecret, foreignCode, time.Now().Add(offset), 1); matches {
+					t.Fatal("unrelated test factors collided")
+				}
+			}
+			requireLoginHTTPDenial(t, f.complete(t, first.Preauthentication, foreignCode, 401), 401)
 			code := realLoginCode(t, a)
+			submittedAt := time.Now()
 			current := f.session(t, f.complete(t, first.Preauthentication, code, 204))
-			if !current.Evidence.TOTP || current.Evidence.PrimaryMethod != method {
+			if !current.Evidence.TOTP || current.Evidence.PrimaryMethod != method ||
+				!current.Evidence.AuthenticatedAt.Equal(original.Issue.Evidence.AuthenticatedAt) ||
+				!current.AbsoluteExpiry.Equal(original.Issue.Evidence.AuthenticatedAt.Add(time.Hour)) ||
+				current.Evidence.UV != original.Issue.Evidence.UV ||
+				current.Evidence.Earned.PrimaryCredential != original.Issue.Evidence.Earned.PrimaryCredential {
 				t.Fatal("MFA changed primary authentication evidence")
 			}
+			factorTime := current.Evidence.Earned.TOTPVerifiedAt
+			step, matches := totp.MatchCode(a.totpSecret, code, factorTime, 1)
 			if !current.Evidence.Admits(session.ProfileNormal, true, false) ||
-				current.Evidence.Earned.TOTPVerifiedAt.Before(current.Evidence.AuthenticatedAt) ||
-				current.Evidence.Earned.TOTPVerifiedAt.After(current.Evidence.Earned.CompletedAt) {
+				factorTime.Before(current.Evidence.AuthenticatedAt) || factorTime.Before(submittedAt) ||
+				factorTime.After(current.Evidence.Earned.CompletedAt) || !matches ||
+				current.Evidence.Earned.TOTPStep != step || !current.CreatedAt.Before(totp.StepExpiry(step, 1)) {
 				t.Fatal("stored normal profile lost the primary, matched TOTP or policy completion time")
 			}
 			_, keyStore := newTestStepUpService(t, db.New(f.pool), nil, f.factor)
@@ -712,7 +757,7 @@ type loginTOTPProbe struct {
 	calls atomic.Int32
 }
 
-func (p *loginTOTPProbe) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
+func (p *loginTOTPProbe) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (mfa.VerifiedTOTP, error) {
 	p.calls.Add(1)
 	return p.Service.VerifyEnabledEvidence(ctx, id, code)
 }
@@ -975,7 +1020,7 @@ func TestLoginRealServicesRetiredContactConcurrentReplicasIntegration(t *testing
 		t.Fatal(err)
 	}
 	code := realLoginCode(t, a)
-	if _, _, err := f.factor.VerifyEnabledEvidence(f.ctx, a.user.ID, code); err != nil {
+	if _, err := f.factor.VerifyEnabledEvidence(f.ctx, a.user.ID, code); err != nil {
 		t.Fatal("fixture TOTP does not verify", err)
 	}
 	newReplica := func(entered chan<- struct{}, release <-chan struct{}) (*Server, *portalTestClient, *loginTOTPProbe) {
@@ -1171,17 +1216,17 @@ type loginTOTPBarrier struct {
 	entered, release chan struct{}
 }
 
-func (b *loginTOTPBarrier) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (time.Time, int64, error) {
-	at, step, err := b.factor.VerifyEnabledEvidence(ctx, id, code)
+func (b *loginTOTPBarrier) VerifyEnabledEvidence(ctx context.Context, id uuid.UUID, code string) (mfa.VerifiedTOTP, error) {
+	match, err := b.factor.VerifyEnabledEvidence(ctx, id, code)
 	if err != nil {
-		return time.Time{}, 0, err
+		return mfa.VerifiedTOTP{}, err
 	}
 	close(b.entered)
 	select {
 	case <-b.release:
-		return at, step, nil
+		return match, nil
 	case <-ctx.Done():
-		return time.Time{}, 0, ctx.Err()
+		return mfa.VerifiedTOTP{}, ctx.Err()
 	}
 }
 
@@ -1319,16 +1364,37 @@ func (b *loginDBIssuanceBarrier) WithActiveEvidence(ctx context.Context, id stri
 
 func TestLoginRealServicesAccountChangeBeforeFinalIssuanceIntegration(t *testing.T) {
 	f := newRealLoginFixture(t, false, false)
-	for _, withMFA := range []bool{false, true} {
-		t.Run(fmt.Sprintf("mfa=%t", withMFA), func(t *testing.T) {
-			a := f.account(t, "dual", withMFA)
+	for _, spec := range []struct {
+		name string
+		mfa  bool
+		sql  string
+	}{
+		{"primary_revoked", false, "UPDATE users SET status='suspended',auth_version=auth_version+1 WHERE id=$1"},
+		{"mfa_primary_revoked", true, "UPDATE users SET status='suspended',auth_version=auth_version+1 WHERE id=$1"},
+		{"mfa_factor_missing", true, "UPDATE users SET mfa_totp_secret_encrypted=NULL WHERE id=$1"},
+		{"mfa_disabled", true, "UPDATE users SET is_mfa_enabled=false WHERE id=$1"},
+		{"mfa_deadline_during_row_lock", true, ""},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			a := f.account(t, "dual", spec.mfa)
 			barrier := &loginDBIssuanceBarrier{EvidenceAccountState: f.accounts, entered: make(chan struct{}), release: make(chan struct{})}
 			deps := f.server.deps
 			deps.SessionManager = newLoginSessionManager(t, f.sessionClient, barrier)
 			srv := New(f.server.cfg, f.server.logger, deps)
 			path, input := "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}
-			if withMFA {
-				first := f.preauth(t, a, session.MethodPasskey)
+			var deadline time.Time
+			if spec.mfa {
+				at := time.Now().UTC()
+				if spec.sql == "" {
+					at = at.Add(-5*time.Minute + 3*time.Second)
+				}
+				p := session.IssueParams{UserID: a.user.ID.String(), AuthVersion: a.user.AuthVersion, AuthVersionSet: true,
+					DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", at)}
+				first, err := f.service.Prepare(f.ctx, p, time.Time{})
+				if err != nil || first.Preauthentication == "" {
+					t.Fatalf("bound preauth: %v", err)
+				}
+				deadline = first.ExpiresAt
 				path, input = loginMFAPath, map[string]string{"preauthentication": first.Preauthentication, "code": realLoginCode(t, a)}
 			}
 			ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
@@ -1344,10 +1410,45 @@ func TestLoginRealServicesAccountChangeBeforeFinalIssuanceIntegration(t *testing
 			case <-ctx.Done():
 				t.Fatal("real issuance barrier timed out")
 			}
-			if _, err := f.pool.Exec(f.ctx, `UPDATE users SET status='suspended',auth_version=auth_version+1 WHERE id=$1`, a.user.ID); err != nil {
-				t.Fatal(err)
+			if spec.sql == "" {
+				hold, err := f.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = hold.Rollback(ctx) }()
+				if _, err := db.New(hold).GetUserByIDForUpdate(ctx, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+				close(barrier.release)
+				for {
+					var blocked bool
+					if err := f.pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid)))", hold.Conn().PgConn().PID()).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					if blocked {
+						break
+					}
+					select {
+					case <-done:
+						t.Fatal("completion did not wait for the account row lock")
+					case <-ctx.Done():
+						t.Fatal("no PostgreSQL lock wait observed")
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				if !time.Now().Before(deadline) {
+					t.Fatal("fixture locked the account after preauth expiry")
+				}
+				time.Sleep(time.Until(deadline))
+				if err := hold.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := f.pool.Exec(ctx, spec.sql, a.user.ID); err != nil {
+					t.Fatal(err)
+				}
+				close(barrier.release)
 			}
-			close(barrier.release)
 			select {
 			case <-done:
 			case <-ctx.Done():

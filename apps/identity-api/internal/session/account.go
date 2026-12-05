@@ -102,6 +102,15 @@ func (a *DBAccountState) WithActiveEvidence(ctx context.Context, userID string, 
 	return a.withActive(ctx, userID, version, &kind, evidence, fn)
 }
 
+// WithActivePreauth checks the current independent-factor requirement while
+// holding the same account lock used to decide normal session issuance.
+func (a *DBAccountState) WithActivePreauth(ctx context.Context, userID string, version int64, evidence Evidence, fn func() error) error {
+	if !evidence.Admits(ProfilePreauth, true, false) {
+		return ErrAccountIneligible
+	}
+	return a.withActive(ctx, userID, version, nil, evidence, fn)
+}
+
 // Validate rejects stale versions and accounts ineligible for authentication.
 func (a *DBAccountState) Validate(ctx context.Context, userID string, version int64) error {
 	id, err := uuid.Parse(userID)
@@ -146,14 +155,18 @@ func (a *DBAccountState) withActive(ctx context.Context, userID string, version 
 	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version {
 		return ErrAccountIneligible
 	}
-	if kind != nil {
-		var required bool
-		if err := tx.QueryRow(ctx, `SELECT is_mfa_enabled FROM users WHERE id=$1`, id).Scan(&required); err != nil {
+	preauth := evidence.Earned.Profile == ProfilePreauth
+	if preauth || kind != nil {
+		var required, hasSecret bool
+		if err := tx.QueryRow(ctx, `SELECT is_mfa_enabled, COALESCE(octet_length(mfa_totp_secret_encrypted), 0) > 0 FROM users WHERE id=$1`, id).Scan(&required, &hasSecret); err != nil {
 			return err
 		}
-		if *kind == KindAuthenticated {
+		if preauth && (!required || !hasSecret) {
+			return ErrAccountIneligible
+		}
+		if kind != nil && *kind == KindAuthenticated {
 			if evidence.Earned != (Earned{}) {
-				if !evidence.Admits(ProfileNormal, required, false) {
+				if !evidence.Admits(ProfileNormal, required, false) || evidence.TOTP && (!required || !hasSecret) {
 					return ErrAccountIneligible
 				}
 			} else if required && (!evidence.TOTPSet || !evidence.TOTP || evidence.AuthenticatedAt.IsZero()) {

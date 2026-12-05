@@ -488,6 +488,56 @@ non-draft state is preserved and does not constitute acceptance or merge
 authorization. This scope does not review physical authenticators, provider
 delivery, deployed ingress or downstream release gates.
 
+## T21 Primary-Bound Independent MFA
+
+The T21 baseline is main at
+[`54a1963`](https://github.com/hatefsystems/identity/commit/54a1963f68cb3ec0dc193b7ffbfe48830ce509dd).
+It contains the T20 implementation and review
+([PR #16](https://github.com/hatefsystems/identity/pull/16)) and the verified
+[T16A SQL foundation](#t16a-sql-session-foundation-verification). The
+[approved CP02 implementation-order policy](t16a-cp02-session-authority-review.md#capability-and-dependency-map)
+permits this work before T16A-C01. That integrated criterion still requires
+T21A's real verifier and finalizer on a combined revision.
+
+The existing T18 inputs used here are username/password verification without
+password normalization, actual assertion UV, session issuance only after current
+policy, and a bounded Redis preauth profile for either completed primary. Prior
+[T20 executable evidence](https://github.com/hatefsystems/identity/actions/runs/47488547272)
+covers primary journeys, UP-only denial and the retirement of contact login.
+The [T16A foundation run](https://github.com/hatefsystems/identity/actions/runs/47063106906)
+covers SQL primary disposition and preauth isolation. SQL fixture finalization
+did not exercise software TOTP. T18-wide concurrency, release policy and
+independent acceptance retain their own criteria.
+
+The current Redis path reuses its three-attempt claim and shared replay guard.
+It preserves the original primary verifier instant and uses the original
+five-minute preauth bound, the matched TOTP step's expiry and the primary-based
+session ceiling. The current enabled factor and account version are checked
+under the final account lock, including after waits. Actual matcher time and
+step remain distinct from policy completion time. The account version fences
+effective role changes and password, passkey and factor changes. Current
+privileged consumers keep their existing evidence and role checks. T17A owns
+future privileged hardware and backup admission.
+
+The [API](api-design.md) and [client contract](client-integration.md#finish-sign-in-with-the-enrolled-authenticator)
+describe the policy and browser ceremony. The browser clears code drafts when
+hidden and discards the ceremony on departure. It retains the original
+deadline and attempt count on a same-page return. An uncertain completion is
+terminal for that handle. TOTP drafts and handles remain private.
+
+The real-service acceptance coverage includes signed UP-only and UV assertions,
+software TOTP, exact persisted primary and matcher facts, a witnessed
+PostgreSQL account-row wait across preauth expiry, current factor removal,
+historical contact denial, and the existing Redis replay and ambiguity probes.
+The draft PR records the commands, source identities, counts and outcomes.
+
+T21-C01 remains open. T21A owns durable replay, factor generations and the
+SQL completion adapter. Public SQL-mode MFA completion stays closed and no
+Redis evidence is converted to SQL authority. Independent qualified Persian
+wording, native assistive technology, native zoom and navigation/bfcache
+observations remain open. T20-C01 remains open. T27 remains enforced and T41C
+remains blocked.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.
