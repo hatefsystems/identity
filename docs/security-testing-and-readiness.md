@@ -455,6 +455,39 @@ required. The owner confirmed that no independent external observations are
 currently available. Preserve their existing task/release ownership and do not
 infer completion from these automated results.
 
+### T20 remaining GATE03 review (2026-12-05)
+
+The [review and precise manual acceptance checklist](t20-gate03-acceptance-review.md)
+binds the unchanged implementation to
+`f896b4d30cd5c77af89880e6e30364b6b8644985` and the
+[successful 33-job run](https://github.com/hatefsystems/identity/actions/runs/47488547272).
+The earlier registration failure did not recur in that final exact-image run.
+No runtime defect or presentation change was confirmed during this review.
+
+An AI review of 84 Persian catalog leaves, English source meanings and live
+login/MFA/unavailable-reset component selection found no confirmed blocking
+security-semantic defect. Qualified independent human wording review remains
+**NOT RUN**. Source cleanup handlers and previous automated Back navigation were
+reviewed, but are not new native bfcache evidence.
+
+Orca 46.1 and Firefox 161.0 are installed and a Linux Wayland session exists.
+The supported browser tool returned `The browser access host is unavailable`;
+native-app control is disabled in this session. Actual Orca speech/navigation,
+native 200%/400% zoom, native Back/Forward private-content clearing and persisted
+bfcache restoration are **NOT RUN**, not passed or silently N/A. No synthetic
+test, AX dump or emulated viewport substitutes for them. The checklist records
+the required human observations and sanitized evidence/sign-off format.
+
+**T20-C01 remains open.** Existing policy supplies no standing acceptance-open
+technical-merge exception; explicit owner merge authority is separate from task
+acceptance. Any proposed merge-only exception must be explicitly recorded by
+the owner, acknowledge the unmet mandatory requirements and preserve C01 and
+production blocks. This review grants no exception or merge recommendation.
+The owner marked PR #16 ready for review after the earlier checkpoint; that
+non-draft state is preserved and does not constitute acceptance or merge
+authorization. This scope does not review physical authenticators, provider
+delivery, deployed ingress or downstream release gates.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

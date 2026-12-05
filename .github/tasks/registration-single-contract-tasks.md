@@ -1183,6 +1183,20 @@ contact purpose does not admit it as a login factor. See [current API](../../doc
 and [verification and outstanding evidence](../../docs/security-testing-and-readiness.md#t20-contact-ownership-without-login).
 T16A-C01 remains open pending T21A; T27 remains enforced and T41C blocked.
 
+**GATE03 review checkpoint, 2026-12-05:** implementation
+`f896b4d30cd5c77af89880e6e30364b6b8644985` retains its successful 33-job
+executable verification. An AI source review of 84 Persian catalog leaves found
+no confirmed T20 security-semantic defect; this is not qualified human review.
+Actual native screen-reader, 200%/400% zoom and bfcache observations were not run:
+the browser access host is unavailable and native-app control is disabled in the
+review session. T20-B01's independent portion and T20-C01 remain open. See the
+[source-bound findings and owner checklist](../../docs/t20-gate03-acceptance-review.md).
+The owner's ready-for-review PR state does not complete acceptance or authorize
+a merge. No standing acceptance-open technical-merge exception is recorded;
+any owner merge-only exception must explicitly acknowledge the outstanding
+requirements and preserve C01 and production blocks. No such exception is
+introduced here, and unrelated development retains its own dependency policy.
+
 ### T21
 
 | Section                         | Requirement                                                                                                                                      |
