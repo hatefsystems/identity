@@ -634,6 +634,9 @@ func (s *Service) parentSession(ctx context.Context, userID, id string, version 
 		!parent.AuthVersionSet || parent.AuthVersion != version || !parent.AbsoluteExpiry.After(s.now()) || !parent.IdleExpiry.After(s.now()) {
 		return session.Session{}, session.ErrAccountIneligible
 	}
+	if err := session.ValidateAuthority(ctx, nil, parent.UserID, parent.AuthVersion, parent.Kind, parent.Evidence); err != nil {
+		return session.Session{}, err
+	}
 	return parent, nil
 }
 

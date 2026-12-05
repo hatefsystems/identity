@@ -17,15 +17,9 @@ import (
 
 func (s *Server) registerLoginRoutes() {
 	if s.deps.PasswordLoginEnabled {
-		for _, operation := range []string{"", "code/request", "code/verify"} {
-			path := "/api/v1/auth/login"
-			if operation != "" {
-				path += "/" + operation
-			}
-			s.router.With(s.loginChallengeAdmission).Post(path, s.handleLogin(operation))
-		}
+		s.router.With(s.loginChallengeAdmission).Post("/api/v1/auth/login", s.handleLogin(""))
 	}
-	// Completion also serves existing passkey sign-in; disabling new methods
+	// Completion also serves passkey sign-in; disabling password sign-in
 	// cannot bypass MFA or current session policy.
 	s.router.With(s.loginChallengeAdmission).Post("/api/v1/auth/login/mfa", s.handleLogin("mfa"))
 }
@@ -39,12 +33,7 @@ func readLoginRequest(r *http.Request, operation string) (map[string]string, boo
 		return nil, false
 	}
 	names := []string{"username", "password"}
-	switch operation {
-	case "code/request":
-		names = []string{"username", "channel"}
-	case "code/verify":
-		names = []string{"challenge", "code"}
-	case "mfa":
+	if operation == "mfa" {
 		names = []string{"preauthentication", "code"}
 	}
 	fields, ok := exactObject(body, names, nil)
@@ -82,20 +71,6 @@ func (s *Server) handleLogin(operation string) http.HandlerFunc {
 		switch operation {
 		case "":
 			result, err = s.deps.Login.Password(r.Context(), values["username"], values["password"], proof.JKT, clientip.FromRequest(r))
-		case "code/request":
-			var handle string
-			var deadline time.Time
-			handle, deadline, err = s.deps.Login.RequestCode(r.Context(), values["username"], values["channel"], proof.JKT, clientip.FromRequest(r))
-			if err == nil {
-				writeJSON(w, http.StatusAccepted, struct {
-					Status    string    `json:"status"`
-					Challenge string    `json:"challenge"`
-					ExpiresAt time.Time `json:"expires_at"`
-				}{"code_requested", handle, deadline})
-				return
-			}
-		case "code/verify":
-			result, err = s.deps.Login.VerifyCode(r.Context(), values["challenge"], proof.JKT, values["code"])
 		case "mfa":
 			result, err = s.deps.Login.CompleteMFA(r.Context(), values["preauthentication"], proof.JKT, values["code"])
 		}

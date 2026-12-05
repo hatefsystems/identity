@@ -8,40 +8,20 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 )
 
-// DeliveryBudget names an existing sliding-window spend bucket. Login reserves
-// these exact buckets atomically with its own challenge, rather than sending
-// through enrollment or creating an independent SMS spend allowance.
+// DeliveryBudget names an existing sliding-window spend bucket shared with signup.
 type DeliveryBudget struct {
 	Key    string
 	Limit  int
 	Window time.Duration
 }
 
-// LoginPolicy exposes delivery bounds without exposing the enrollment HMAC key.
+// LoginPolicy exposes shared contact delivery bounds, not login authority.
 type LoginPolicy struct {
 	CodeTTL     time.Duration
 	MaxAttempts int
 	LockoutTTL  time.Duration
 	LockoutKey  string
 	Budgets     []DeliveryBudget
-}
-
-// ContactLoginTTL is public channel policy, independent of any account/contact.
-// A disabled SMS service returns zero and performs no lookup or delivery.
-func (s *Service) ContactLoginTTL() time.Duration {
-	if !s.DeliveryEnabled() {
-		return 0
-	}
-	return s.cfg.CodeTTL
-}
-
-// ContactLoginPolicy does not mutate Redis or send. Its caller must reserve all
-// returned budgets and check the shared lockout atomically before delivery.
-func (s *Service) ContactLoginPolicy(phone, sourceIP string) (LoginPolicy, error) {
-	if !s.DeliveryEnabled() {
-		return LoginPolicy{}, ErrDisabled
-	}
-	return s.contactPolicy(phone, sourceIP)
 }
 
 // DeletionDeliveryEnabled requires the separate deletion-template sender.
@@ -57,7 +37,7 @@ func (s *Service) ContactDeletionTTL() time.Duration {
 	return s.cfg.CodeTTL
 }
 
-// ContactDeletionPolicy reuses the exact login/signup/enrollment spend and lockout
+// ContactDeletionPolicy reuses the exact signup/enrollment spend and lockout
 // keys. The caller must reserve them atomically with its deletion challenge.
 func (s *Service) ContactDeletionPolicy(phone, sourceIP string) (LoginPolicy, error) {
 	if !s.DeletionDeliveryEnabled() {
@@ -79,7 +59,7 @@ func (s *Service) ContactPasswordChangeTTL() time.Duration {
 	return s.cfg.CodeTTL
 }
 
-// ContactPasswordChangePolicy shares login/signup/enrollment quotas and lockout.
+// ContactPasswordChangePolicy shares signup/enrollment quotas and lockout.
 func (s *Service) ContactPasswordChangePolicy(phone, sourceIP string) (LoginPolicy, error) {
 	if !s.PasswordChangeDeliveryEnabled() {
 		return LoginPolicy{}, ErrDisabled
@@ -143,16 +123,6 @@ func (s *Service) contactPolicy(phone, sourceIP string) (LoginPolicy, error) {
 		p.Budgets = append(p.Budgets, DeliveryBudget{"rate:otp:global:1d", s.cfg.GlobalPerDay, 24 * time.Hour})
 	}
 	return p, nil
-}
-
-// DeliverContactLoginCode is a transport adapter, not a separate issuance path.
-// Only call after reserving ContactLoginPolicy's spend and capacity in Redis.
-// It never retries. Unknown acceptance must not be converted to send failure.
-func (s *Service) DeliverContactLoginCode(ctx context.Context, phone, code string, expiresAt time.Time) error {
-	if !s.DeliveryEnabled() {
-		return ErrDisabled
-	}
-	return deliverContactCode(ctx, s.sender, phone, code, expiresAt)
 }
 
 // DeliverContactDeletionCode sends once using only the deletion-template sender.

@@ -261,10 +261,13 @@ func (s *Service) loadActiveUser(ctx context.Context, userID uuid.UUID) (db.User
 }
 
 func (s *Service) checkSessionVersion(ctx context.Context, user db.User, sessionID string) error {
+	current, ok := session.FromContext(ctx)
+	if ok && current.Evidence.PrimaryMethod == session.MethodContactCode {
+		return ErrAccountNotActive
+	}
 	if s.accounts == nil {
 		return nil
 	}
-	current, ok := session.FromContext(ctx)
 	if !ok || current.Kind != session.KindAuthenticated || !current.AuthVersionSet || current.UserID != user.ID.String() || current.ID != sessionID || current.AuthVersion != user.AuthVersion {
 		return ErrAccountNotActive
 	}

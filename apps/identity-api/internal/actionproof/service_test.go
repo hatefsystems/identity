@@ -199,7 +199,7 @@ func purposeCodesWithStore(t *testing.T, client *redis.Client, store contactcode
 			cfg.DeletionEmail = delivery
 		}
 	}
-	codes, err := contactcode.New(cfg, store, phones, nil)
+	codes, err := contactcode.New(cfg, store, phones)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -134,3 +134,8 @@ func (e Evidence) fitsSession(kind Kind) bool {
 	return kind == KindAuthenticated && e.Earned.Profile == ProfileNormal ||
 		kind == KindRecoveryEnrollment && e.Earned.Profile == ProfileRepair
 }
+
+// Historical records remain readable for cleanup, but never grant authority.
+func (e Evidence) admitsSession(kind Kind) bool {
+	return e.PrimaryMethod != MethodContactCode && e.fitsSession(kind)
+}

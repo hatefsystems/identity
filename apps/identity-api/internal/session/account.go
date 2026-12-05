@@ -34,7 +34,7 @@ type EvidenceAccountState interface {
 
 // ValidateAuthority is shared by session and user-token use boundaries.
 func ValidateAuthority(ctx context.Context, accounts AccountState, userID string, version int64, kind Kind, evidence Evidence) error {
-	if !evidence.fitsSession(kind) {
+	if !evidence.admitsSession(kind) {
 		return ErrAccountIneligible
 	}
 	if accounts == nil {
@@ -48,7 +48,7 @@ func ValidateAuthority(ctx context.Context, accounts AccountState, userID string
 
 // WithActiveAuthority checks current policy while holding the issuance lock.
 func WithActiveAuthority(ctx context.Context, accounts AccountState, userID string, version int64, kind Kind, evidence Evidence, fn func() error) error {
-	if !evidence.fitsSession(kind) {
+	if !evidence.admitsSession(kind) {
 		return ErrAccountIneligible
 	}
 	if accounts == nil {
@@ -128,7 +128,7 @@ func (a *DBAccountState) WithActive(ctx context.Context, userID string, version 
 
 func (a *DBAccountState) withActive(ctx context.Context, userID string, version int64, kind *Kind, evidence Evidence, fn func() error) error {
 	id, err := uuid.Parse(userID)
-	if err != nil || version < 0 {
+	if err != nil || version < 0 || kind != nil && !evidence.admitsSession(*kind) {
 		return ErrAccountIneligible
 	}
 	tx, err := a.pool.Begin(ctx)
@@ -147,9 +147,6 @@ func (a *DBAccountState) withActive(ctx context.Context, userID string, version 
 		return ErrAccountIneligible
 	}
 	if kind != nil {
-		if !evidence.fitsSession(*kind) {
-			return ErrAccountIneligible
-		}
 		var required bool
 		if err := tx.QueryRow(ctx, `SELECT is_mfa_enabled FROM users WHERE id=$1`, id).Scan(&required); err != nil {
 			return err

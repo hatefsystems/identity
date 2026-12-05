@@ -52,8 +52,7 @@ func (s smsSender) SendCode(ctx context.Context, destination, code string) error
 	return s.capture.SendCode(ctx, destination, code, time.Time{})
 }
 
-// These collaborators must never be invoked by contact login. Signup delivery
-// also uses no SQL/user mutation; the coordinator owns all account checks.
+// Contact proof delivery leaves all account checks to its coordinator.
 type unusedUsers struct{ smsotp.UserStore }
 type unusedEncryptor struct{ smsotp.Encryptor }
 type unusedIndexer struct{ smsotp.BlindIndexer }
@@ -75,7 +74,7 @@ func capability(seed byte) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(string([]byte{seed}), 32)))
 }
 
-func newFixture(t *testing.T, cfg Config, smsConfig *smsotp.Config, emailEnabled bool) fixture {
+func newFixture(t *testing.T, cfg Config, smsConfig *smsotp.Config, passwordEmailEnabled bool) fixture {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
@@ -102,23 +101,34 @@ func newFixture(t *testing.T, cfg Config, smsConfig *smsotp.Config, emailEnabled
 			t.Fatal(err)
 		}
 	}
-	var sender Sender
-	if emailEnabled {
-		sender = email
+	if passwordEmailEnabled && cfg.PasswordChangeEmail == nil {
+		cfg.PasswordChangeEmail = email
 	}
 	if cfg.HashKey == nil {
 		cfg.HashKey = []byte(strings.Repeat("k", 32))
 	}
-	svc, err := New(cfg, store, phones, sender)
+	svc, err := New(cfg, store, phones)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return fixture{context.Background(), client, mr, store, svc, email, sms, phones, uuid.New(), capability(1)}
 }
 
+func (f fixture) passwordBinding() DeletionBinding {
+	return DeletionBinding{f.id, 9, "earning-session", f.jkt}
+}
+
+func (f fixture) requestPassword(channel, destination, source string) (string, time.Time, error) {
+	return f.svc.RequestPasswordChange(f.ctx, f.passwordBinding(), channel, destination, strings.Repeat("a", 64), source)
+}
+
+func (f fixture) verifyPassword(handle, code string) (Record, error) {
+	return f.svc.VerifyPasswordChange(f.ctx, f.passwordBinding(), handle, code)
+}
+
 func (f fixture) request(t *testing.T, channel, destination string) (string, time.Time) {
 	t.Helper()
-	handle, expires, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, channel, destination, "203.0.113.8")
+	handle, expires, err := f.requestPassword(channel, destination, "203.0.113.8")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,36 +139,39 @@ func TestChannelsAreIndependentlyConfigured(t *testing.T) {
 	for _, channel := range []string{ChannelEmail, ChannelSMS} {
 		t.Run(channel, func(t *testing.T) {
 			var sms *smsotp.Config
+			text := &captureSender{}
 			if channel == ChannelSMS {
-				sms = &smsotp.Config{}
+				sms = &smsotp.Config{PasswordChangeSender: smsSender{text}}
 			}
 			f := newFixture(t, Config{}, sms, channel == ChannelEmail)
 			destination := "owner@example.test"
 			sender := f.email
 			other := ChannelSMS
 			if channel == ChannelSMS {
-				destination, sender, other = "+989123456789", f.sms, ChannelEmail
+				destination, sender, other = "+989123456789", text, ChannelEmail
 			}
 			handle, expires := f.request(t, channel, destination)
 			if !validCapability(handle) || !expires.After(time.Now()) || time.Until(expires) > 3*time.Minute {
 				t.Fatal("invalid capability or default lifetime")
 			}
-			if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, other, destination, "203.0.113.8"); err != ErrDisabled {
+			if _, _, err := f.requestPassword(other, destination, "203.0.113.8"); err != ErrDisabled {
 				t.Fatal("disabled alternate channel affected policy")
 			}
-			result, err := f.svc.Verify(f.ctx, handle, f.jkt, sender.last().code)
-			if err != nil || result != (Result{f.id, 9, channel, destination}) {
+			result, err := f.verifyPassword(handle, sender.last().code)
+			if err != nil || result.Result != (Result{f.id, 9, channel, destination}) {
 				t.Fatal("contact proof did not preserve selected account and destination")
 			}
-			if _, err := f.svc.Verify(f.ctx, handle, f.jkt, sender.last().code); err != ErrNoActiveCode {
+			if _, err := f.verifyPassword(handle, sender.last().code); err != ErrNoActiveCode {
 				t.Fatal("proof replay accepted")
 			}
 		})
 	}
 	var typedNil *captureSender
 	f := newFixture(t, Config{}, nil, false)
-	svc, err := New(f.svc.cfg, f.store, nil, typedNil)
-	if err != nil || svc.ChannelEnabled(ChannelEmail) || svc.ChannelEnabled(ChannelSMS) {
+	cfg := f.svc.cfg
+	cfg.PasswordChangeEmail = typedNil
+	svc, err := New(cfg, f.store, nil)
+	if err != nil || svc.PasswordChangeChannelEnabled(ChannelEmail) || svc.PasswordChangeChannelEnabled(ChannelSMS) {
 		t.Fatal("typed nil or disabled services enabled a channel")
 	}
 }
@@ -169,11 +182,11 @@ func TestBoundedConstructionAndRequestValidation(t *testing.T) {
 		if cfg.HashKey == nil {
 			cfg.HashKey = f.svc.cfg.HashKey
 		}
-		if _, err := New(cfg, f.store, nil, f.email); err != ErrInvalid {
+		if _, err := New(cfg, f.store, nil); err != ErrInvalid {
 			t.Fatal("unbounded policy accepted")
 		}
 	}
-	if _, err := New(f.svc.cfg, nil, nil, f.email); err != ErrUnavailable {
+	if _, err := New(f.svc.cfg, nil, nil); err != ErrUnavailable {
 		t.Fatal("missing store accepted")
 	}
 	for _, tc := range []struct {
@@ -189,7 +202,8 @@ func TestBoundedConstructionAndRequestValidation(t *testing.T) {
 		{f.id, 9, f.jkt, "203.0.113.8", "owner@EXAMPLE.test"},
 		{f.id, 9, f.jkt, "203.0.113.8", "owner@example.test\r\nBcc: attacker@example.test"},
 	} {
-		if handle, _, err := f.svc.Request(f.ctx, tc.id, tc.version, tc.jkt, ChannelEmail, tc.destination, tc.destIP); err != ErrInvalid || handle != "" {
+		binding := DeletionBinding{tc.id, tc.version, "earning-session", tc.jkt}
+		if handle, _, err := f.svc.RequestPasswordChange(f.ctx, binding, ChannelEmail, tc.destination, strings.Repeat("a", 64), tc.destIP); err != ErrInvalid || handle != "" {
 			t.Fatal("invalid request became deliverable")
 		}
 	}
@@ -197,7 +211,7 @@ func TestBoundedConstructionAndRequestValidation(t *testing.T) {
 		t.Fatal("invalid request sent mail")
 	}
 	key := []byte(strings.Repeat("a", 32))
-	svc, _ := New(Config{HashKey: key}, f.store, nil, f.email)
+	svc, _ := New(Config{HashKey: key}, f.store, nil)
 	key[0] = 'b'
 	if svc.cfg.HashKey[0] != 'a' {
 		t.Fatal("mutable caller HMAC secret retained")
@@ -205,16 +219,17 @@ func TestBoundedConstructionAndRequestValidation(t *testing.T) {
 }
 
 func TestPublicChallengeTTLDoesNotLookUpAccountOrContact(t *testing.T) {
-	f := newFixture(t, Config{CodeTTL: 2 * time.Minute}, &smsotp.Config{CodeTTL: time.Minute}, true)
-	if f.svc.ChallengeTTL(ChannelEmail) != 2*time.Minute || f.svc.ChallengeTTL(ChannelSMS) != time.Minute || f.svc.ChallengeTTL("unknown") != 0 || f.email.calls() != 0 || f.sms.calls() != 0 || len(f.mr.Keys()) != 0 {
+	text := &captureSender{}
+	f := newFixture(t, Config{CodeTTL: 2 * time.Minute}, &smsotp.Config{CodeTTL: time.Minute, PasswordChangeSender: smsSender{text}}, true)
+	if f.svc.PasswordChangeChallengeTTL(ChannelEmail) != 2*time.Minute || f.svc.PasswordChangeChallengeTTL(ChannelSMS) != time.Minute || f.svc.PasswordChangeChallengeTTL("unknown") != 0 || f.email.calls() != 0 || text.calls() != 0 || f.sms.calls() != 0 || len(f.mr.Keys()) != 0 {
 		t.Fatal("public TTL did not preserve stricter independent channel policy")
 	}
 	var disabled *Service
-	if disabled.ChallengeTTL(ChannelEmail) != 0 || disabled.ChannelEnabled(ChannelSMS) {
+	if disabled.PasswordChangeChallengeTTL(ChannelEmail) != 0 || disabled.PasswordChangeChannelEnabled(ChannelSMS) {
 		t.Fatal("nil service exposed active channel policy")
 	}
 	f = newFixture(t, Config{}, nil, true)
-	if f.svc.ChallengeTTL(ChannelSMS) != 0 || f.svc.ChannelEnabled(ChannelSMS) {
+	if f.svc.PasswordChangeChallengeTTL(ChannelSMS) != 0 || f.svc.PasswordChangeChannelEnabled(ChannelSMS) {
 		t.Fatal("nil SMS collaborator exposed active channel policy")
 	}
 }
@@ -256,17 +271,19 @@ func TestHMACBindsEveryOperationContext(t *testing.T) {
 			t.Fatalf("HMAC omitted %s", field)
 		}
 	}
-	if _, err := f.svc.Verify(f.ctx, handle, capability(2), code); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
+	foreign := f.passwordBinding()
+	foreign.JKT = capability(2)
+	if _, err := f.svc.VerifyPasswordChange(f.ctx, foreign, handle, code); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
 		t.Fatal("foreign browser burned or authenticated challenge")
 	}
 	other := rec
 	other.Destination = "other@example.test"
 	f.mr.HSet(challengePrefix+handle, "payload", recordPayload(other))
-	if result, err := f.svc.Verify(f.ctx, handle, f.jkt, code); err != ErrInvalidCode || result.AccountID != uuid.Nil {
+	if result, err := f.verifyPassword(handle, code); err != ErrInvalidCode || result != (Record{}) {
 		t.Fatal("mutated destination authenticated")
 	}
 	f.mr.HSet(challengePrefix+handle, "payload", recordPayload(rec))
-	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, code); err != nil {
+	if _, err := f.verifyPassword(handle, code); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -289,7 +306,7 @@ func TestAttemptsAndOriginalExpiryDoNotReset(t *testing.T) {
 		if i == 2 {
 			want = ErrLockedOut
 		}
-		if result, err := f.svc.Verify(f.ctx, handle, f.jkt, invalid); err != want || result.AccountID != uuid.Nil {
+		if result, err := f.verifyPassword(handle, invalid); err != want || result != (Record{}) {
 			t.Fatal("malformed code did not burn the bounded attempt")
 		}
 		if i < 2 {
@@ -305,7 +322,7 @@ func TestAttemptsAndOriginalExpiryDoNotReset(t *testing.T) {
 	if f.mr.Exists(challengePrefix+handle) || f.client.ZCard(f.ctx, capacityKey).Val() != 0 {
 		t.Fatal("exhausted challenge retained usable state or capacity")
 	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.1"); err != ErrLockedOut {
+	if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "198.51.100.1"); err != ErrLockedOut {
 		t.Fatal("destination lockout bypassed")
 	}
 
@@ -315,24 +332,24 @@ func TestAttemptsAndOriginalExpiryDoNotReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mr.SetTime(expires.Add(time.Millisecond))
-	if _, err := f.svc.Verify(f.ctx, handle, f.jkt, f.email.last().code); err != ErrNoActiveCode {
+	if _, err := f.verifyPassword(handle, f.email.last().code); err != ErrNoActiveCode {
 		t.Fatal("Redis TTL extension bypassed original expiry")
 	}
 }
 
 func TestSharedDestinationDoesNotSelectOrReplaceAccount(t *testing.T) {
 	f := newFixture(t, Config{PerDestinationPerMinute: 2}, nil, true)
-	firstID := f.id
+	firstBinding := f.passwordBinding()
 	firstHandle, _ := f.request(t, ChannelEmail, "shared@example.test")
 	firstCode := f.email.last().code
 	f.id = uuid.New()
 	secondHandle, _ := f.request(t, ChannelEmail, "shared@example.test")
 	secondCode := f.email.last().code
-	first, err := f.svc.Verify(f.ctx, firstHandle, f.jkt, firstCode)
-	if err != nil || first.AccountID != firstID || first.AuthVersion != 9 || first.Destination != "shared@example.test" {
+	first, err := f.svc.VerifyPasswordChange(f.ctx, firstBinding, firstHandle, firstCode)
+	if err != nil || first.AccountID != firstBinding.AccountID || first.AuthVersion != 9 || first.Destination != "shared@example.test" {
 		t.Fatal("later shared-contact request replaced original account binding")
 	}
-	second, err := f.svc.Verify(f.ctx, secondHandle, f.jkt, secondCode)
+	second, err := f.verifyPassword(secondHandle, secondCode)
 	if err != nil || second.AccountID != f.id || second.AuthVersion != 9 || secondHandle == firstHandle {
 		t.Fatal("shared destination selected a different account or operation")
 	}
@@ -346,7 +363,7 @@ func TestConcurrentConsumeHasOneWinner(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
-			_, err := f.svc.Verify(f.ctx, handle, f.jkt, code)
+			_, err := f.verifyPassword(handle, code)
 			results <- err
 		})
 	}
@@ -371,7 +388,7 @@ func TestQuotasAndCapacityReserveTogetherAtomically(t *testing.T) {
 		f.request(t, ChannelEmail, destination)
 	}
 	before := len(f.mr.Keys())
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "three@example.test", "198.51.100.8"); err != ErrRateLimited {
+	if _, _, err := f.requestPassword(ChannelEmail, "three@example.test", "198.51.100.8"); err != ErrRateLimited {
 		t.Fatal("capacity bypassed")
 	}
 	if f.email.calls() != 2 || len(f.mr.Keys()) != before || f.client.ZCard(f.ctx, "contact:login:global:1d").Val() != 2 {
@@ -381,7 +398,7 @@ func TestQuotasAndCapacityReserveTogetherAtomically(t *testing.T) {
 	f = newFixture(t, Config{PerSourcePerHour: 1}, nil, true)
 	f.request(t, ChannelEmail, "one@example.test")
 	before = len(f.mr.Keys())
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "two@example.test", "203.0.113.9"); err != ErrRateLimited || len(f.mr.Keys()) != before || f.client.ZCard(f.ctx, "contact:login:global:1d").Val() != 1 {
+	if _, _, err := f.requestPassword(ChannelEmail, "two@example.test", "203.0.113.9"); err != ErrRateLimited || len(f.mr.Keys()) != before || f.client.ZCard(f.ctx, "contact:login:global:1d").Val() != 1 {
 		t.Fatal("source rejection partially charged destination/global budgets")
 	}
 
@@ -390,7 +407,7 @@ func TestQuotasAndCapacityReserveTogetherAtomically(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 15 {
 		wg.Go(func() {
-			_, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8")
+			_, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "203.0.113.8")
 			results <- err
 		})
 	}
@@ -429,7 +446,7 @@ func (c *uncertainRedis) Eval(ctx context.Context, script string, keys []string,
 func TestUnknownDeliveryNeverActivatesOrAutomaticallyRetries(t *testing.T) {
 	f := newFixture(t, Config{}, nil, true)
 	f.email.err = errPrivate
-	handle, expires, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8")
+	handle, expires, err := f.requestPassword(ChannelEmail, "owner@example.test", "203.0.113.8")
 	if err != ErrOutcomeUnknown || handle != "" || !expires.IsZero() || f.email.calls() != 1 || strings.Contains(err.Error(), "private") {
 		t.Fatal("unknown delivery returned success/private diagnostic or retried")
 	}
@@ -452,7 +469,7 @@ func TestUnknownRedisReservationActivationAndConsumeNeverRetry(t *testing.T) {
 			client := &uncertainRedis{Cmdable: f.client, script: script}
 			f.store.client = client
 			if script == reserveScript || script == activateScript {
-				handle, expires, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8")
+				handle, expires, err := f.requestPassword(ChannelEmail, "owner@example.test", "203.0.113.8")
 				wantSends := 0
 				if script == activateScript {
 					wantSends = 1
@@ -463,8 +480,8 @@ func TestUnknownRedisReservationActivationAndConsumeNeverRetry(t *testing.T) {
 				return
 			}
 			handle, _ := f.request(t, ChannelEmail, "owner@example.test")
-			result, err := f.svc.Verify(f.ctx, handle, f.jkt, f.email.last().code)
-			if err != ErrOutcomeUnknown || result.AccountID != uuid.Nil || client.calls != 1 {
+			result, err := f.verifyPassword(handle, f.email.last().code)
+			if err != ErrOutcomeUnknown || result != (Record{}) || client.calls != 1 {
 				t.Fatal("unknown consume granted authority or retried")
 			}
 			if script == consumeScript && f.mr.Exists(challengePrefix+handle) {

@@ -11,7 +11,7 @@ import (
 )
 
 // MessageSender is the existing registration SMTP transport contract. Keeping
-// the seam structural avoids coupling login proofs to signup's service graph.
+// the seam structural avoids coupling contact proofs to signup's service graph.
 type MessageSender interface {
 	Send(context.Context, string, []byte) error
 }
@@ -24,53 +24,25 @@ type Email struct {
 	purpose   string
 }
 
-// NewEmail validates the system sender and reuses the existing SMTP transport.
-func NewEmail(from string, transport MessageSender) (*Email, error) {
-	if missing(transport) || !emailaddress.ValidMailbox(from) || len(from) > 254 || strings.IndexFunc(from, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-		return nil, ErrInvalid
-	}
-	return &Email{from: from, transport: transport}, nil
-}
-
 // NewDeletionEmail creates an explicitly deletion-only message adapter for the
-// existing SMTP transport. Configure it as Config.DeletionEmail, not login email.
+// existing SMTP transport.
 func NewDeletionEmail(from string, transport MessageSender) (*Email, error) {
-	email, err := NewEmail(from, transport)
-	if err != nil {
-		return nil, err
-	}
-	email.purpose = PurposeAccountDeletion
-	return email, nil
+	return newContactEmail(from, transport, PurposeAccountDeletion)
 }
 
 // NewPasswordChangeEmail creates password-change-only copy with no login fallback.
 func NewPasswordChangeEmail(from string, transport MessageSender) (*Email, error) {
-	email, err := NewEmail(from, transport)
-	if err != nil {
-		return nil, err
-	}
-	email.purpose = PurposePasswordChange
-	return email, nil
+	return newContactEmail(from, transport, PurposePasswordChange)
 }
 
 // NewFirstPasskeyEmail never reuses sign-in or other action-proof copy.
 func NewFirstPasskeyEmail(from string, transport MessageSender) (*Email, error) {
-	email, err := NewEmail(from, transport)
-	if err != nil {
-		return nil, err
-	}
-	email.purpose = PurposeFirstPasskey
-	return email, nil
+	return newContactEmail(from, transport, PurposeFirstPasskey)
 }
 
 // NewMFAEnrollmentEmail creates enrollment-only copy, never disable authority.
 func NewMFAEnrollmentEmail(from string, transport MessageSender) (*Email, error) {
-	email, err := NewEmail(from, transport)
-	if err != nil {
-		return nil, err
-	}
-	email.purpose = PurposeMFAEnrollment
-	return email, nil
+	return newContactEmail(from, transport, PurposeMFAEnrollment)
 }
 
 // NewContactChangeEmail selects action authorization, not new ownership copy.
@@ -89,12 +61,10 @@ func NewContactOwnershipEmail(from string, transport MessageSender) (*Email, err
 }
 
 func newContactEmail(from string, transport MessageSender, purpose string) (*Email, error) {
-	email, err := NewEmail(from, transport)
-	if err != nil {
-		return nil, err
+	if missing(transport) || !emailaddress.ValidMailbox(from) || len(from) > 254 || strings.IndexFunc(from, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return nil, ErrInvalid
 	}
-	email.purpose = purpose
-	return email, nil
+	return &Email{from: from, transport: transport, purpose: purpose}, nil
 }
 
 // SendCode submits one fixed-purpose message with exact code, recipient and deadline.
@@ -103,8 +73,7 @@ func (e *Email) SendCode(ctx context.Context, destination, code string, expiresA
 	if e == nil || !validDestination(ChannelEmail, destination) || !validCode(code) || !expiresAt.After(time.Now()) {
 		return ErrInvalid
 	}
-	subject := "Your account sign-in code"
-	body := "Enter this code only in the browser where you started signing in:\r\n%s\r\n\r\nThis sign-in code expires at %s. It cannot verify a signup or change your contacts. If you did not request it, ignore this message.\r\n"
+	var subject, body string
 	switch e.purpose {
 	case PurposeAccountDeletion:
 		subject = "Your account-deletion request code"
@@ -127,6 +96,8 @@ func (e *Email) SendCode(ctx context.Context, destination, code string, expiresA
 	case PurposeContactOwnership:
 		subject = "Verify your new contact email"
 		body = "Enter this code only in the browser where you requested this new contact email:\r\n%s\r\n\r\nThis code proves ownership of this exact new email address and expires at %s. It is not authorization to modify an account, remove a contact, sign in or verify a signup. If you did not request this address, do not share or enter this code.\r\n"
+	default:
+		return ErrInvalid
 	}
 	message := []byte(fmt.Sprintf("From: <%s>\r\nTo: <%s>\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n", e.from, destination, subject) + fmt.Sprintf(body, code, expiresAt.UTC().Format(time.RFC3339Nano)))
 	defer clear(message)

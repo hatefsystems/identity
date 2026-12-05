@@ -122,7 +122,7 @@ func buildContactMaintenance(environment string, pool *pgxpool.Pool, admission *
 				}
 			}
 		}
-		codes, err = contactcode.New(codeConfig, store, sms, nil)
+		codes, err = contactcode.New(codeConfig, store, sms)
 		if err != nil {
 			return nil, nil, err
 		}

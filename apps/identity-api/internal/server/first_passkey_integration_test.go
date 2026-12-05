@@ -146,7 +146,7 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codes, err := contactcode.New(codeConfig, codeStore, sms, nil)
+	codes, err := contactcode.New(codeConfig, codeStore, sms)
 	if err != nil {
 		t.Fatal(err)
 	}

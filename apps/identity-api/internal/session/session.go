@@ -49,13 +49,14 @@ type UV string
 
 // Authentication methods and UV states retain unknown evidence explicitly.
 const (
-	UVUnknown         UV = "unknown"
-	UVNotApplicable   UV = "not_applicable"
-	UVVerified        UV = "verified"
-	UVNotVerified     UV = "not_verified"
-	MethodPassword       = "password"
-	MethodContactCode    = "contact_code"
-	MethodPasskey        = "passkey"
+	UVUnknown       UV = "unknown"
+	UVNotApplicable UV = "not_applicable"
+	UVVerified      UV = "verified"
+	UVNotVerified   UV = "not_verified"
+	MethodPassword     = "password"
+	MethodPasskey      = "passkey"
+	// MethodContactCode identifies retired Redis evidence, not an eligible primary.
+	MethodContactCode = "contact_code"
 )
 
 // Evidence records only proof earned during sign-in. Zero values preserve

@@ -54,7 +54,6 @@ func enabledActionProofCompositionEnvironment(t *testing.T) {
 	productionStartupEnvironment(t)
 	for name, value := range map[string]string{
 		"LOGIN_ENABLED":                       "false",
-		"LOGIN_EMAIL_ENABLED":                 "false",
 		"SMS_ENABLED":                         "true",
 		"SMS_PROVIDER":                        "smsir",
 		"SMS_IR_KEY_MODE":                     "live",
@@ -133,7 +132,7 @@ func TestEnabledActionProofSMSCompositionKeepsPurposeChannelsIndependent(t *test
 				t.Setenv("PASSWORD_CHANGE_SMS_IR_TEMPLATE_ID", "")
 			}
 			login, err := config.LoadLogin("production")
-			if err != nil || login.Enabled || login.EmailEnabled {
+			if err != nil || login.Enabled {
 				t.Fatal("composition fixture enabled login")
 			}
 
@@ -173,9 +172,19 @@ func TestEnabledActionProofSMSCompositionKeepsPurposeChannelsIndependent(t *test
 			}
 			if tc.firstSMS {
 				first, err := sms.ContactFirstPasskeyPolicy("+989123456789", "203.0.113.8")
-				login, loginErr := sms.ContactLoginPolicy("+989123456789", "203.0.113.8")
-				if err != nil || loginErr != nil || !reflect.DeepEqual(first, login) {
+				if err != nil || first.CodeTTL != 90*time.Second || first.MaxAttempts != 2 || first.LockoutTTL != 30*time.Minute || first.LockoutKey == "" || len(first.Budgets) != 4 {
 					t.Fatal("first-passkey composition lost shared SMS spend policy")
+				}
+				for i, budget := range first.Budgets {
+					if budget.Key == "" || budget.Limit != [...]int{1, 3, 6, 10}[i] || budget.Window != [...]time.Duration{time.Minute, time.Hour, time.Hour, 24 * time.Hour}[i] {
+						t.Fatal("first-passkey SMS spend policy changed a configured scope")
+					}
+				}
+				if tc.deletionSMS {
+					deletion, err := sms.ContactDeletionPolicy("+989123456789", "203.0.113.8")
+					if err != nil || !reflect.DeepEqual(first, deletion) {
+						t.Fatal("first-passkey and deletion must share SMS spend policy")
+					}
 				}
 			}
 			if tc.passwordSMS {

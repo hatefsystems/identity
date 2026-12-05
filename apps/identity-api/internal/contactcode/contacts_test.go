@@ -33,10 +33,10 @@ func ownershipFixture(t *testing.T, channel string) (fixture, OwnershipBinding, 
 	cfg := Config{ContactOwnershipEmail: sender}
 	var sms *smsotp.Config
 	if channel == ChannelSMS {
-		sms = &smsotp.Config{GlobalPerDay: 20, CodeTTL: time.Minute, MaxAttempts: 2}
+		sms = &smsotp.Config{GlobalPerDay: 20, CodeTTL: time.Minute, MaxAttempts: 2, PasswordChangeSender: smsSender{&captureSender{}}}
 		cfg.ContactOwnershipEmail = nil
 	}
-	f := newFixture(t, cfg, sms, false)
+	f := newFixture(t, cfg, sms, true)
 	f.svc.store = bindingTestStore{f.store}
 	b := OwnershipBinding{DeletionBinding: DeletionBinding{f.id, 9, "earning-session", f.jkt}, Target: "email", Destination: "new@example.test"}
 	if channel == ChannelSMS {
@@ -87,13 +87,13 @@ func TestPreparedOwnershipIsPrivateFrozenAndOneShot(t *testing.T) {
 			if err != nil || rec.Destination != "" || len(rec.DestinationMAC) != 64 || !rec.ExpiresAt.Equal(deadline) {
 				t.Fatal("exact private activated record lost", err)
 			}
-			if _, err := f.svc.Verify(t.Context(), handle, binding.JKT, sender.last().code); err != ErrNoActiveCode {
-				t.Fatal("ownership became login authority", err)
+			if _, err := f.svc.VerifyPasswordChange(t.Context(), binding.DeletionBinding, handle, sender.last().code); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
+				t.Fatal("ownership became password-change authority or spent an attempt", err)
 			}
 			if err := f.svc.DispatchOwnership(t.Context(), p, func(context.Context) error { return nil }); err != ErrNoActiveCode || sender.calls() != 1 {
 				t.Fatal("preparation submitted twice", err)
 			}
-			redisOnly, err := New(Config{HashKey: f.svc.cfg.HashKey}, f.store, nil, nil)
+			redisOnly, err := New(Config{HashKey: f.svc.cfg.HashKey}, f.store, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +101,7 @@ func TestPreparedOwnershipIsPrivateFrozenAndOneShot(t *testing.T) {
 				t.Fatal("maintenance accepted a store without SQL claims", err)
 			}
 			// No transport/service policy is needed by a finite ownership reader.
-			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil, nil)
+			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,7 +270,7 @@ func TestContactActionCodesFreezeTargetsAndHaveFiniteDisabledReaders(t *testing.
 				if _, err := f.svc.VerifyContactAction(t.Context(), binding, handle, sender.last().code, otherAction); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
 					t.Fatal("cross-action OTP burned or authorized", err)
 				}
-				reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil, nil)
+				reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -293,10 +293,10 @@ func TestOwnershipSharesQuotasAndPreservesCapturedAttemptPolicy(t *testing.T) {
 	if err := f.svc.DispatchOwnership(t.Context(), p, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.Request(t.Context(), f.id, 9, f.jkt, ChannelSMS, binding.Destination, "203.0.113.8"); err != ErrRateLimited {
-		t.Fatal("ownership bypassed shared login/SMS spend", err)
+	if _, _, err := f.requestPassword(ChannelSMS, binding.Destination, "203.0.113.8"); err != ErrRateLimited {
+		t.Fatal("password change bypassed shared ownership/SMS spend", err)
 	}
-	reader, err := New(Config{HashKey: f.svc.cfg.HashKey, MaxAttempts: 3}, bindingTestStore{f.store}, nil, nil)
+	reader, err := New(Config{HashKey: f.svc.cfg.HashKey, MaxAttempts: 3}, bindingTestStore{f.store}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +349,8 @@ func TestT27RecordExtensionsKeepExistingEncoding(t *testing.T) {
 	if err != nil || strings.Contains(string(encoded), "Action") || strings.Contains(string(encoded), "Target") || strings.Contains(string(encoded), "DestinationMAC") {
 		t.Fatal("new zero fields changed existing canonical payload/HMAC")
 	}
-	if _, err := f.svc.Verify(t.Context(), handle, f.jkt, f.email.last().code); err != nil {
-		t.Fatal("existing login path changed", err)
+	if _, err := f.verifyPassword(handle, f.email.last().code); err != nil {
+		t.Fatal("existing password-change proof failed", err)
 	}
 	for _, phone := range []string{"+442071234567", "+98912345678", "+9891234567890", "09123456789", "+98912345678x"} {
 		if OwnershipDestinationSupported("phone", phone) {
@@ -419,7 +419,7 @@ func TestContactSMSActionTemplatesNeverFallBackToOwnership(t *testing.T) {
 			if sender.calls() != 1 {
 				t.Fatal("SMS action used wrong action template")
 			}
-			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil, nil)
+			reader, err := New(Config{HashKey: f.svc.cfg.HashKey}, bindingTestStore{f.store}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

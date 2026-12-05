@@ -308,8 +308,10 @@ wording review; screen reader, keyboard/platform-authenticator and native zoom
 review; native hidden-tab/bfcache behavior where not observed; deployed HTTPS
 nonce/Server Action/font/cookie behavior and ingress/log-redaction checks; mailbox,
 SMTP provider and compatible queue rollout/rollback review. Mark each unperformed
-or unavailable check explicitly. Public authentication offers implemented passkey
-sign-in and registration, including its separate email-verification tab. Password
+or unavailable check explicitly. Public authentication offers explicit passkey
+sign-in and, when enabled, username-and-password sign-in. Registration and its
+separate email-verification tab cannot sign the user in. There is no delivered-code
+login or automatic switch to another method. Password
 reset and general authenticator-login URLs remain localized availability notices
 with supported next actions; disconnected forms are covered only by test fixtures.
 Separate MFA Backup Code and lost-factor repair UI, invitations, password-reset delivery and OAuth consent/error

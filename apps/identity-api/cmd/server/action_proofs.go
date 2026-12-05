@@ -159,7 +159,7 @@ func buildActionProofs(pool *pgxpool.Pool, admission *contactadmission.Store, se
 	default:
 		codeConfig.DeletionEmail = email
 	}
-	codes, err := contactcode.New(codeConfig, store, sms, nil)
+	codes, err := contactcode.New(codeConfig, store, sms)
 	if err != nil {
 		return nil, err
 	}

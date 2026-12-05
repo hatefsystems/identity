@@ -1,10 +1,47 @@
 package contactcode
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestHistoricalLoginRecordDeniedWithoutSpendingAttempts(t *testing.T) {
+	f := newFixture(t, Config{}, nil, true)
+	rec := Record{
+		Result: Result{f.id, 9, ChannelEmail, "historical@example.test"}, Purpose: PurposeLogin,
+		JKT: f.jkt, Operation: capability(50), ExpiresAt: time.Now().UTC().Add(time.Minute).Truncate(time.Millisecond),
+		MaxAttempts: 3, LockoutTTL: 15 * time.Minute, CodeHash: strings.Repeat("a", 64),
+	}
+	budgets := []Budget{{Key: "test:budget", Limit: 1, Window: time.Minute}}
+	for _, store := range []Store{f.store, &SQLStore{}} {
+		if err := store.Reserve(f.ctx, rec, budgets, "test:lock", 1); err != ErrInvalid {
+			t.Fatal("historical login purpose admitted", err)
+		}
+		if err := store.Activate(f.ctx, rec); err != ErrNoActiveCode {
+			t.Fatal("historical login record activated", err)
+		}
+		if err := store.Consume(f.ctx, rec, strings.Repeat("b", 64), "test:lock"); err != ErrNoActiveCode {
+			t.Fatal("historical login record consumed", err)
+		}
+	}
+	if claim, err := (&SQLStore{}).Claim(f.ctx, rec, strings.Repeat("b", 64), "test:lock"); err != ErrNoActiveCode || claim.Record != (Record{}) {
+		t.Fatal("historical login record claimed", err)
+	}
+	if len(f.mr.Keys()) != 0 {
+		t.Fatal("retired purpose spent quota or created a lockout")
+	}
+	key := challengePrefix + rec.Operation
+	f.mr.HSet(key, "payload", recordPayload(rec), "expires_at", strconv.FormatInt(rec.ExpiresAt.UnixMilli(), 10), "attempts", "0", "active", "1")
+	f.mr.SetTTL(key, time.Minute)
+	if got, err := f.store.Get(f.ctx, rec.Operation); err != ErrNoActiveCode || got != (Record{}) {
+		t.Fatal("historical login record returned by the store", err)
+	}
+	if got, err := f.verifyPassword(rec.Operation, "000042"); err != ErrNoActiveCode || got != (Record{}) || f.mr.HGet(key, "attempts") != "0" {
+		t.Fatal("historical login record authorized a password change or spent an attempt", err)
+	}
+}
 
 func TestSnapshotMismatchCannotBurnOrConsume(t *testing.T) {
 	f := newFixture(t, Config{}, nil, true)
@@ -99,7 +136,7 @@ func TestCorruptQuotaTypeFailsBeforeAnyReservationWrite(t *testing.T) {
 	if err := f.client.Set(f.ctx, key, "bad", time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8"); err != ErrUnavailable {
+	if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "203.0.113.8"); err != ErrUnavailable {
 		t.Fatal("corrupt budget type accepted")
 	}
 	if len(f.mr.Keys()) != 1 || f.email.calls() != 0 {
@@ -113,7 +150,7 @@ func TestConcurrentWrongAttemptsCannotExceedCapturedLimit(t *testing.T) {
 	results := make(chan error, 20)
 	for range 20 {
 		go func() {
-			_, err := f.svc.Verify(f.ctx, handle, f.jkt, "invalid")
+			_, err := f.verifyPassword(handle, "invalid")
 			results <- err
 		}()
 	}

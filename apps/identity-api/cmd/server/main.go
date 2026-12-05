@@ -217,7 +217,7 @@ func run(logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
-	loginService, passwordLoginEnabled, err := buildLoginService(cfg.Environment, pool, redisClient, admission, usernameService, mfaService, smsotpService)
+	loginService, passwordLoginEnabled, err := buildLoginService(cfg.Environment, pool, redisClient, usernameService, mfaService)
 	if err != nil {
 		return err
 	}
@@ -563,7 +563,7 @@ func validateStartupInputs(cfg config.Config) ([]byte, error) {
 	}
 	hasDB := strings.TrimSpace(os.Getenv("DATABASE_URL")) != ""
 	hasRedis := strings.TrimSpace(os.Getenv("REDIS_URL")) != ""
-	usesContactAdmission := registrationCfg.Enabled || len(contactCfg.CodeKey) > 0 || loginCfg.Enabled || deletionProofCfg.Enabled || passwordProofCfg.Enabled || firstProofCfg.Enabled || mfaProofCfg.Enabled
+	usesContactAdmission := registrationCfg.Enabled || len(contactCfg.CodeKey) > 0 || deletionProofCfg.Enabled || passwordProofCfg.Enabled || firstProofCfg.Enabled || mfaProofCfg.Enabled
 	needsRedis := cfg.Environment != "development" || cfg.GRPC.Enabled || cfg.Admin.Enabled || privacyCfg.DeletionEnabled || registrationCfg.Enabled || usernameCfg.Enabled || loginCfg.Enabled
 	if !hasDB && (needsRedis || smsCfg.Enabled || usesContactAdmission || len(mfaProofCfg.BindingKey) > 0 || len(contactCfg.BindingKey) > 0) {
 		return nil, errors.New("main: DATABASE_URL is required")

@@ -159,6 +159,27 @@ precede security-changing writers; do not break real v1/v2 rollback readers.
 See [disaster recovery](disaster-recovery.md#36-security-authority-quarantine-and-reconciliation)
 for stale-replica, failover and restore quarantine requirements.
 
+## Contact Login Retirement (T20)
+
+The sign-in code routes and `LOGIN_EMAIL_ENABLED` no longer control a serving
+capability. Keep `LOGIN_ENABLED` for optional password login and retain
+`LOGIN_CODE_HMAC_KEY`, `LOGIN_SMTP_*` and the T19A admission key where admitted
+contact and action-proof consumers still use them. Do not reset shared quotas or
+turn off signup/maintenance delivery to retire login.
+
+Before any separately authorized rollout, inventory and fence every old issuer
+and consumer, including direct listeners, in-flight calls, restart and rollback
+images, and downstream relying parties. Drain old work against its original
+acceptance windows. Updated readers deny historical contact login challenges,
+contact pending MFA and contact-primary session parents without importing them
+into SQL, purging Redis, or rewriting evidence. Unused state expires under its
+existing policy. Already accepted external tokens and relying-party sessions
+require a separate inventory and changeover decision; a local API rejection does
+not revoke them remotely. Do not roll back to a revision that reopens contact
+login. These changes do not activate SQL session authority, retire T27 or unblock
+T41C. The [CP02 changeover](t16a-cp02-session-authority-review.md#retention-fencing-and-operating-limits)
+and T42D restore acceptance remain independently required.
+
 ## First-Passkey Proofs (T25)
 
 The fixed-purpose fallback is default-off. Enable `FIRST_PASSKEY_PROOFS_ENABLED`

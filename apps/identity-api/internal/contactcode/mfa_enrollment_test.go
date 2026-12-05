@@ -13,27 +13,25 @@ import (
 func TestMFAEnrollmentPurposeAndSharedContactSpend(t *testing.T) {
 	for _, channel := range []string{ChannelEmail, ChannelSMS} {
 		t.Run(channel, func(t *testing.T) {
-			sender := &captureSender{}
+			sender, deletion := &captureSender{}, &captureSender{}
 			cfg := Config{PerDestinationPerMinute: 3}
 			var sms *smsotp.Config
 			destination := "owner@example.test"
 			if channel == ChannelEmail {
 				cfg.MFAEnrollmentEmail = sender
+				cfg.DeletionEmail = deletion
 			} else {
-				sms = &smsotp.Config{MFAEnrollmentSender: smsSender{sender}}
+				sms = &smsotp.Config{MFAEnrollmentSender: smsSender{sender}, DeletionSender: smsSender{deletion}}
 				destination = "+989123456789"
 			}
-			f := newFixture(t, cfg, sms, true)
+			f := newFixture(t, cfg, sms, false)
 			binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
-			if !f.svc.MFAEnrollmentChannelEnabled(channel) || f.svc.DeletionChannelEnabled(channel) || f.svc.PasswordChangeChannelEnabled(channel) || f.svc.FirstPasskeyChannelEnabled(channel) {
-				t.Fatal("MFA enrollment enabled another purpose's transport")
+			if !f.svc.MFAEnrollmentChannelEnabled(channel) || !f.svc.DeletionChannelEnabled(channel) || f.svc.PasswordChangeChannelEnabled(channel) || f.svc.FirstPasskeyChannelEnabled(channel) {
+				t.Fatal("purpose channels were not isolated")
 			}
 			handle, expires, err := f.svc.RequestMFAEnrollment(f.ctx, binding, channel, destination, strings.Repeat("a", 64), "203.0.113.8")
-			if err != nil || sender.calls() != 1 || f.email.calls() != 0 || f.sms.calls() != 0 {
+			if err != nil || sender.calls() != 1 || deletion.calls() != 0 || f.sms.calls() != 0 {
 				t.Fatal("MFA enrollment used foreign delivery", err)
-			}
-			if _, err := f.svc.Verify(f.ctx, handle, f.jkt, sender.last().code); err != ErrNoActiveCode {
-				t.Fatal("MFA enrollment authorized login")
 			}
 			for _, verify := range []func(DeletionBinding) (Record, error){
 				func(b DeletionBinding) (Record, error) {
@@ -82,8 +80,8 @@ func TestMFAEnrollmentPurposeAndSharedContactSpend(t *testing.T) {
 				t.Fatal("MFA enrollment code replayed")
 			}
 			f.svc.cfg.PerDestinationPerMinute = 1
-			if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, channel, destination, "198.51.100.8"); err != ErrRateLimited {
-				t.Fatal("login bypassed shared MFA contact spend")
+			if _, _, err := f.svc.RequestDeletion(f.ctx, binding, channel, destination, strings.Repeat("a", 64), "198.51.100.8"); err != ErrRateLimited || deletion.calls() != 0 {
+				t.Fatal("deletion bypassed shared MFA contact spend")
 			}
 		})
 	}
@@ -94,7 +92,7 @@ func TestMFAEnrollmentDisabledUnknownDeliveryAndLockout(t *testing.T) {
 	binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
 	for _, channel := range []string{ChannelEmail, ChannelSMS, "unknown"} {
 		if f.svc.MFAEnrollmentChannelEnabled(channel) || f.svc.MFAEnrollmentChallengeTTL(channel) != 0 {
-			t.Fatal("login enabled MFA enrollment channel")
+			t.Fatal("another purpose enabled MFA enrollment channel")
 		}
 		if _, _, err := f.svc.RequestMFAEnrollment(f.ctx, binding, channel, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8"); err != ErrDisabled {
 			t.Fatal("disabled channel issued authority")
@@ -136,30 +134,22 @@ func TestMFAEnrollmentDisabledUnknownDeliveryAndLockout(t *testing.T) {
 			t.Fatal("MFA enrollment attempts escaped shared lockout")
 		}
 	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
-		t.Fatal("login bypassed MFA enrollment lockout")
+	if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
+		t.Fatal("password change bypassed MFA enrollment lockout")
 	}
 }
 
 func TestMFAEnrollmentRejectsEveryOtherContactCodePurpose(t *testing.T) {
-	for _, purpose := range []string{PurposeLogin, PurposeAccountDeletion, PurposePasswordChange, PurposeFirstPasskey} {
+	for _, purpose := range []string{PurposeAccountDeletion, PurposePasswordChange, PurposeFirstPasskey} {
 		t.Run(purpose, func(t *testing.T) {
 			sender := &captureSender{}
 			f := newFixture(t, Config{MFAEnrollmentEmail: sender, DeletionEmail: sender, PasswordChangeEmail: sender, FirstPasskeyEmail: sender}, nil, true)
 			binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
-			var handle, code string
-			var err error
-			if purpose == PurposeLogin {
-				handle, _, err = f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "203.0.113.8")
-				code = f.email.last().code
-			} else {
-				handle, _, err = f.svc.requestAction(f.ctx, binding, purpose, ChannelEmail, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8")
-				code = sender.last().code
-			}
+			handle, _, err := f.svc.requestAction(f.ctx, binding, purpose, ChannelEmail, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.svc.VerifyMFAEnrollment(f.ctx, binding, handle, code); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
+			if _, err := f.svc.VerifyMFAEnrollment(f.ctx, binding, handle, sender.last().code); err != ErrNoActiveCode || f.mr.HGet(challengePrefix+handle, "attempts") != "0" {
 				t.Fatal("foreign-purpose challenge authorized MFA or spent attempt", err)
 			}
 		})

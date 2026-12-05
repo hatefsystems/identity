@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
@@ -122,9 +119,9 @@ func requireLoginNoCookie(t *testing.T, response *httptest.ResponseRecorder) {
 	}
 }
 
-func (f *loginHTTPFixture) pending(t *testing.T) login.Result {
+func (f *loginHTTPFixture) passkeyPending(t *testing.T) login.Result {
 	t.Helper()
-	result, err := f.service.Prepare(t.Context(), session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(session.MethodPassword, session.UVNotApplicable, "fixture-credential", time.Now().UTC())})
+	result, err := f.service.Prepare(t.Context(), session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: session.PrimaryEvidence(session.MethodPasskey, session.UVVerified, "fixture-credential", time.Now().UTC())})
 	if err != nil || result.Issue != nil || result.Preauthentication == "" {
 		t.Fatalf("create MFA preauth: %v", err)
 	}
@@ -251,11 +248,9 @@ func TestLoginHTTPMFAHasNoSessionUntilCompletionAndPersistsEarnedEvidence(t *tes
 
 func TestLoginHTTPMFAAttemptExhaustionAndDefaultOffCompletion(t *testing.T) {
 	f := newLoginHTTPFixture(t, false)
-	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/login/code/request", "/api/v1/auth/login/code/verify"} {
-		response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, path, `{}`), 404)
-		requireLoginNoCookie(t, response)
-	}
-	first := f.pending(t)
+	response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login", `{"username":"fixture_user","password":"secret"}`), 404)
+	requireLoginNoCookie(t, response)
+	first := f.passkeyPending(t)
 	for _, code := range []string{"111111", "222222", "333333", "123456"} {
 		response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login/mfa", loginHTTPBody(t, map[string]string{"preauthentication": first.Preauthentication, "code": code})), 401)
 		requireLoginNoCookie(t, response)
@@ -266,10 +261,17 @@ func TestLoginHTTPMFAAttemptExhaustionAndDefaultOffCompletion(t *testing.T) {
 	if f.factor.calls != 3 {
 		t.Fatal("MFA limit reset")
 	}
-	second := f.pending(t)
+	second := f.passkeyPending(t)
 	finished := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login/mfa", loginHTTPBody(t, map[string]string{"preauthentication": second.Preauthentication, "code": "123456"})), 204)
-	if len(finished.Result().Cookies()) != 1 {
-		t.Fatal("default-off new methods disabled existing MFA completion")
+	cookies := finished.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("disabled password login also disabled passkey MFA completion")
+	}
+	resolve := httptest.NewRequest(http.MethodGet, "/", nil)
+	resolve.AddCookie(cookies[0])
+	current, err := f.manager.Resolve(resolve)
+	if err != nil || current.Evidence.PrimaryMethod != session.MethodPasskey || current.Evidence.UV != session.UVVerified || !current.Evidence.Admits(session.ProfileNormal, true, false) {
+		t.Fatalf("completed passkey MFA lost typed UV or TOTP evidence: %v", err)
 	}
 }
 
@@ -303,256 +305,42 @@ func TestLoginHTTPFinishAndErrorClassificationNeverSetsFailureCookie(t *testing.
 	}
 }
 
-type loginHTTPContacts struct {
-	proof  *contactproof.Evidence
-	onRead func()
-}
-
-func (c *loginHTTPContacts) Contact(_ context.Context, _ uuid.UUID, _ string) (*contactproof.Evidence, error) {
-	if c.onRead != nil {
-		c.onRead()
-	}
-	if c.proof == nil {
-		return nil, nil
-	}
-	proof := *c.proof
-	return &proof, nil
-}
-
-type loginHTTPCodeSender struct{ code string }
-
-func (s *loginHTTPCodeSender) SendCode(_ context.Context, _, code string, _ time.Time) error {
-	s.code = code
-	return nil
-}
-
-func (f *loginHTTPFixture) contactResult(t *testing.T, mfaEnabled bool) (login.Result, *loginHTTPContacts) {
-	t.Helper()
-	f.user.IsMfaEnabled = mfaEnabled
-	f.users.byID[f.user.ID] = f.user
-	client := redis.NewClient(&redis.Options{Addr: f.redis.Addr(), MaxRetries: -1})
-	t.Cleanup(func() { _ = client.Close() })
-	pending, err := login.NewRedisPending(client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := contactcode.NewRedisStore(client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sender := &loginHTTPCodeSender{}
-	codes, err := contactcode.New(contactcode.Config{HashKey: []byte(strings.Repeat("k", 32))}, store, nil, sender)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contacts := &loginHTTPContacts{proof: &contactproof.Evidence{AccountID: f.user.ID, Channel: contactproof.Email, Destination: "original@example.invalid"}}
-	f.service, err = login.New(login.Deps{Usernames: f.names, Users: f.users, Contacts: contacts, Codes: codes, Pending: pending, TOTP: f.factor, Replay: stepup.NewMemoryReplayGuard(), Accounts: &boundaryAccounts{}, Limiter: loginHTTPLimiter{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.server.deps.Login = f.service
-	handle, _, err := f.service.RequestCode(t.Context(), "fixture_user", contactcode.ChannelEmail, f.browser.jkt, "203.0.113.8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := f.service.VerifyCode(t.Context(), handle, f.browser.jkt, sender.code)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return result, contacts
-}
-
-type loginHTTPIssuanceAccounts struct {
-	boundaryAccounts
-	locked           atomic.Bool
-	entered, release chan struct{}
-}
-
-func (a *loginHTTPIssuanceAccounts) WithActive(ctx context.Context, _ string, _ int64, fn func() error) error {
-	if a.entered != nil {
-		close(a.entered)
-		select {
-		case <-a.release:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	a.locked.Store(true)
-	defer a.locked.Store(false)
-	return fn()
-}
-
-type loginHTTPCreateCounter struct {
-	session.Store
-	creates atomic.Int32
-}
-
-func (s *loginHTTPCreateCounter) Create(ctx context.Context, hash string, current session.Session) error {
-	s.creates.Add(1)
-	return s.Store.Create(ctx, hash, current)
-}
-
-func TestLoginHTTPContactInvalidationNeverIssuesSession(t *testing.T) {
-	for _, mfaEnabled := range []bool{false, true} {
-		phases := []string{"before_issuance", "concurrent_issuance"}
-		if mfaEnabled {
-			phases = append(phases, "before_mfa")
-		}
-		for _, phase := range phases {
-			for _, change := range []string{"destination_changed", "evidence_revoked"} {
-				method := "normal"
-				if mfaEnabled {
-					method = "mfa"
-				}
-				t.Run(method+"_"+phase+"_"+change, func(t *testing.T) {
-					f := newLoginHTTPFixture(t, true)
-					result, contacts := f.contactResult(t, mfaEnabled)
-					invalidate := func() {
-						if change == "destination_changed" {
-							contacts.proof.Destination = "replacement@example.invalid"
-						} else {
-							contacts.proof = nil
-						}
-					}
-					if mfaEnabled {
-						preauth := httptest.NewRecorder()
-						f.server.finishLogin(preauth, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil), result)
-						if preauth.Code != 200 {
-							t.Fatal("contact first factor did not return MFA-only response")
-						}
-						requireLoginNoCookie(t, preauth)
-						if phase == "before_mfa" {
-							invalidate()
-							response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login/mfa", loginHTTPBody(t, map[string]string{"preauthentication": result.Preauthentication, "code": "123456"})), 401)
-							requireLoginNoCookie(t, response)
-							return
-						}
-						var err error
-						result, err = f.service.CompleteMFA(t.Context(), result.Preauthentication, f.browser.jkt, "123456")
-						if err != nil {
-							t.Fatal(err)
-						}
-					}
-					if result.Issue == nil || result.Issue.CheckPrimaryFactor == nil {
-						t.Fatal("completed contact factor omitted final issuance check")
-					}
-					accounts := &loginHTTPIssuanceAccounts{}
-					store := &loginHTTPCreateCounter{Store: session.NewMemoryStore()}
-					codec, err := session.NewCookieCodec(session.CookieConfig{Name: "__Host-session", Secure: true, TTL: time.Hour})
-					if err != nil {
-						t.Fatal(err)
-					}
-					manager, err := session.NewManager(store, codec, session.ManagerConfig{AbsoluteTTL: time.Hour, IdleTTL: time.Hour, AccountState: accounts})
-					if err != nil {
-						t.Fatal(err)
-					}
-					f.server.deps.SessionManager = manager
-					var reads, outsideLock atomic.Int32
-					contacts.onRead = func() {
-						reads.Add(1)
-						if !accounts.locked.Load() {
-							outsideLock.Add(1)
-						}
-					}
-					response := httptest.NewRecorder()
-					if phase == "concurrent_issuance" {
-						accounts.entered, accounts.release = make(chan struct{}), make(chan struct{})
-						defer func() {
-							select {
-							case <-accounts.release:
-							default:
-								close(accounts.release)
-							}
-						}()
-						ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-						defer cancel()
-						done := make(chan struct{})
-						go func() {
-							defer close(done)
-							f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil).WithContext(ctx), result)
-						}()
-						select {
-						case <-accounts.entered:
-						case <-done:
-							t.Fatal("issuance bypassed final account-lock barrier")
-						case <-ctx.Done():
-							t.Fatal("issuance barrier timed out")
-						}
-						invalidate()
-						close(accounts.release)
-						select {
-						case <-done:
-						case <-ctx.Done():
-							t.Fatal("final issuance did not finish")
-						}
-					} else {
-						invalidate()
-						f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil), result)
-					}
-					if response.Code != 401 || store.creates.Load() != 0 || reads.Load() == 0 || outsideLock.Load() != 0 {
-						t.Fatalf("revoked contact passed final locked issuance: status=%d creates=%d checks=%d outside_lock=%d", response.Code, store.creates.Load(), reads.Load(), outsideLock.Load())
-					}
-					requireLoginNoCookie(t, response)
-				})
-			}
-		}
-	}
-}
-
-func TestLoginHTTPContactIssuanceRequiresOriginalProcessLocalCheck(t *testing.T) {
-	f := newLoginHTTPFixture(t, true)
-	result, _ := f.contactResult(t, false)
-	encoded, err := json.Marshal(result.Issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var detached session.IssueParams
-	if err := json.Unmarshal(encoded, &detached); err != nil {
-		t.Fatal(err)
-	}
-	if detached.CheckPrimaryFactor != nil {
-		t.Fatal("process-local contact check entered serialized state")
-	}
-	response := httptest.NewRecorder()
-	f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil), login.Result{Issue: &detached})
-	if response.Code != 401 {
-		t.Fatal("detached contact evidence issued a session without its final proof check")
-	}
-	requireLoginNoCookie(t, response)
-}
-
-func TestLoginHTTPUnchangedContactIssuesSessionWithoutPrivateBinding(t *testing.T) {
-	for _, mfaEnabled := range []bool{false, true} {
-		name := "normal"
-		if mfaEnabled {
-			name = "mfa"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newLoginHTTPFixture(t, true)
-			result, contacts := f.contactResult(t, mfaEnabled)
-			if mfaEnabled {
-				var err error
-				result, err = f.service.CompleteMFA(t.Context(), result.Preauthentication, f.browser.jkt, "123456")
-				if err != nil {
-					t.Fatal(err)
+func TestLoginHTTPContactCodeRoutesAreNotMounted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{{"password_enabled", true}, {"password_disabled", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoginHTTPFixture(t, tc.enabled)
+			for _, request := range []struct{ path, body string }{
+				{"/api/v1/auth/login/code/request", `{"username":"fixture_user","channel":"email"}`},
+				{"/api/v1/auth/login/code/request", `{"username":"fixture_user","channel":"sms"}`},
+				{"/api/v1/auth/login/code/verify", `{"challenge":"opaque","code":"123456"}`},
+			} {
+				response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, request.path, request.body), http.StatusNotFound)
+				requireLoginNoCookie(t, response)
+				if response.Header().Get(dpop.HeaderNonce) != "" {
+					t.Fatal("retired route entered browser proof admission")
 				}
 			}
-			response := httptest.NewRecorder()
-			f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/code/verify", nil), result)
-			if response.Code != 204 || len(response.Result().Cookies()) != 1 {
-				t.Fatal("unchanged contact failed normal session issuance")
-			}
-			request := httptest.NewRequest(http.MethodGet, "/", nil)
-			request.AddCookie(response.Result().Cookies()[0])
-			current, err := f.manager.Resolve(request)
-			if err != nil || current.Evidence.PrimaryMethod != session.MethodContactCode || current.Evidence.TOTP != mfaEnabled {
-				t.Fatalf("contact session changed earned evidence: %v", err)
-			}
-			encoded, err := json.Marshal(current)
-			if err != nil || strings.Contains(string(encoded), contacts.proof.Destination) || strings.Contains(string(encoded), "CheckPrimaryFactor") {
-				t.Fatalf("private contact binding entered normal session state: %v", err)
+			if f.names.calls != 0 || f.factor.calls != 0 || len(f.redis.Keys()) != 0 {
+				t.Fatal("retired route reached login authority")
 			}
 		})
+	}
+}
+
+func TestLoginHTTPHistoricalContactEvidenceCannotIssueSession(t *testing.T) {
+	f := newLoginHTTPFixture(t, true)
+	for _, totp := range []bool{false, true} {
+		p := &session.IssueParams{UserID: f.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: f.browser.jkt,
+			Evidence: session.Evidence{PrimaryMethod: session.MethodContactCode, UV: session.UVNotApplicable, TOTPSet: true, TOTP: totp, AuthenticatedAt: time.Now().UTC()}}
+		response := httptest.NewRecorder()
+		f.server.finishLogin(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/mfa", nil), login.Result{Issue: p})
+		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), `"invalid_credentials"`) {
+			t.Fatalf("retired contact evidence was not rejected: status=%d", response.Code)
+		}
+		requireLoginNoCookie(t, response)
 	}
 }
 
@@ -575,8 +363,6 @@ func TestLoginAdmissionBoundsNonceAllocationAcrossAllRoutes(t *testing.T) {
 	f.server.deps.WebAuthnLimiter, f.server.deps.DPoPValidator = limiter, validator
 	routes := []struct{ path, body string }{
 		{"/api/v1/auth/login", `{"username":"fixture_user","password":"incorrect"}`},
-		{"/api/v1/auth/login/code/request", `{"username":"fixture_user","channel":"email"}`},
-		{"/api/v1/auth/login/code/verify", `{"challenge":"opaque","code":"123456"}`},
 		{"/api/v1/auth/login/mfa", `{"preauthentication":"opaque","code":"123456"}`},
 	}
 	for attempt := range 120 {

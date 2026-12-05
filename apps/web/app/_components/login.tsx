@@ -4,16 +4,16 @@ import { Button } from '@hatef/ui';
 import { useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import { AuthLink } from '../(auth)/_components/auth-card';
 import { AuthField, AuthForm } from '../(auth)/_components/form-controls';
 import { TotpForm } from '../(auth)/_components/forms';
 import { useAuthForm, type FormOutcome } from '../(auth)/_lib/use-auth-form';
-import { validateTotp, type FieldErrors } from '../(auth)/_lib/validation';
-import { normalizeNumericInput } from '../_lib/numeric-input';
+import type { FieldErrors } from '../(auth)/_lib/validation';
 import { PortalClient } from '../_lib/portal/client';
 import { browserKey } from '../_lib/portal/dpop';
 import { PortalError, throwIfAborted } from '../_lib/portal/errors';
 import { invalidateOtherTabs } from '../_lib/portal/invalidation';
-import { LoginCoordinator, type LoginChannel, type LoginState } from '../_lib/portal/login-coordinator';
+import { LoginCoordinator, type LoginState } from '../_lib/portal/login-coordinator';
 import { safeReturnPath } from '../_lib/portal/validation';
 import type { Message } from '../../i18n/messages';
 import { useMessage } from '../../i18n/use-message';
@@ -25,62 +25,23 @@ function validateUsername({ username }: { username: string }): FieldErrors<{ use
   return {};
 }
 
-function Credentials({ submit, method }: {
-  submit: (username: string, value: string) => Promise<FormOutcome>;
-  method: 'password' | 'contact';
-}) {
+function PasswordCredentials({ submit }: { submit: (username: string, password: string) => Promise<FormOutcome> }) {
   const t = useTranslations('auth');
-  const [channel, setChannel] = useState<LoginChannel>('email');
   const form = useAuthForm({ username: '', password: '' }, (values) => ({
     ...validateUsername(values),
-    ...(method === 'password' && !values.password ? { password: { key: 'auth.validation.passwordRequired' as const } } : {}),
-  }), (values) => submit(values.username, method === 'password' ? values.password : channel), true);
-  const channelId = 'login-delivery-channel';
+    ...(!values.password ? { password: { key: 'auth.validation.passwordRequired' as const } } : {}),
+  }), ({ username, password }) => submit(username, password), true);
 
   return <AuthForm {...form}
-    label={t(method === 'password' ? 'forms.login.label' : 'login.contactLabel')}
-    submitLabel={t(method === 'password' ? 'forms.login.submit' : 'login.requestCode')}
+    label={t('forms.login.label')} submitLabel={t('forms.login.submit')}
     messages={{ pending: t('login.pending'), success: t('forms.login.success'), error: t('login.failure') }}>
     <AuthField {...form.field('username')} label={t('login.username')} hint={t('login.usernameHint')}
       autoComplete="username" autoCapitalize="none" spellCheck={false} required />
-    {method === 'password' ? <AuthField {...form.field('password')} label={t('fields.password')}
-      type="password" autoComplete="current-password" required /> : <div className="space-y-2">
-      <label htmlFor={channelId} className="text-sm font-medium">{t('login.channel')}</label>
-      <select id={channelId} name="channel" value={channel} disabled={form.status === 'pending'}
-        onChange={(event) => setChannel(event.target.value as LoginChannel)}
-        className="h-11 w-full rounded-md border border-slate-500 bg-background px-3 text-sm dark:border-slate-400">
-        <option value="email">{t('login.email')}</option>
-        <option value="sms">{t('login.sms')}</option>
-      </select>
-      <p className="text-sm leading-relaxed text-muted-foreground">{t('login.destinationHint')}</p>
-    </div>}
-  </AuthForm>;
-}
-
-function DeliveredCode({ submit, channel }: {
-  submit: (code: string) => Promise<FormOutcome>;
-  channel: LoginChannel;
-}) {
-  const t = useTranslations('auth');
-  const form = useAuthForm({ code: '' }, validateTotp, ({ code }) => submit(code), true);
-  const code = form.field('code');
-  return <AuthForm {...form}
-    onSubmit={(event) => {
-      const input = event.currentTarget.elements.namedItem('code');
-      if (input instanceof HTMLInputElement) input.value = normalizeNumericInput(input.value);
-      void form.onSubmit(event);
-    }}
-    label={t('login.deliveredLabel')} submitLabel={t('login.verifyDelivered')}
-    messages={{ pending: t('login.pending'), success: t('forms.login.success'), error: t('login.codeFailure') }}>
-    <p className="rounded-md bg-muted/50 p-3 text-sm leading-relaxed">
-      {t(channel === 'email' ? 'login.emailRequested' : 'login.smsRequested')}
-    </p>
-    <AuthField {...code} onChange={(event) => {
-      event.target.value = normalizeNumericInput(event.target.value);
-      code.onChange(event);
-    }} label={t('login.deliveredCode')} hint={t('login.deliveredHint')}
-      inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" spellCheck={false}
-      className="text-center font-mono text-lg tracking-[0.35em] md:text-lg" required />
+    <AuthField {...form.field('password')} label={t('fields.password')}
+      type="password" autoComplete="current-password" required />
+    <div className="flex justify-end">
+      <AuthLink href="/forgot-password">{t('forms.login.forgot')}</AuthLink>
+    </div>
   </AuthForm>;
 }
 
@@ -93,7 +54,6 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
   const router = useRouter();
   const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
   const [hydrated, setHydrated] = useState(false);
-  const [method, setMethod] = useState<'password' | 'contact'>('password');
   const [state, setState] = useState<LoginState>(() => initialCoordinator?.state ?? { stage: 'credentials' });
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<Message>('');
@@ -148,7 +108,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     if (notice || state.stage !== 'credentials') feedback.current?.focus();
   }, [notice, state.stage]);
 
-  async function perform(operation: 'password' | 'request' | 'delivered' | 'mfa', value: string, username = ''): Promise<FormOutcome> {
+  async function perform(operation: 'password' | 'mfa', value: string, username = ''): Promise<FormOutcome> {
     if (busy.current) return 'error';
     busy.current = true;
     setPending(true);
@@ -173,12 +133,10 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
       const coordinator = lifetime.coordinator;
       try {
         if (operation === 'password') await coordinator.password(username, value);
-        else if (operation === 'request') await coordinator.requestCode(username, value as LoginChannel);
-        else if (operation === 'delivered') await coordinator.verifyCode(value);
         else await coordinator.verifyTotp(value);
       } finally {
         // A lost response from a session-issuing mutation may have changed the cookie.
-        if (operation !== 'request') invalidateOtherTabs();
+        invalidateOtherTabs();
       }
       throwIfAborted(lifetime.controller.signal);
       const next = coordinator.state;
@@ -226,16 +184,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
           state.stage === 'mfa' ? t(sqlSessions ? 'login.mfaUnavailable' : 'login.mfaRequired') : null}
     </div>
     {hydrated && !terminal && <>
-      {state.stage === 'credentials' && <>
-        {!sqlSessions && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label={t('login.methods')}>
-          <Button type="button" variant="outline" disabled={pending} aria-pressed={method === 'password'}
-            onClick={() => setMethod('password')}>{t('login.passwordMethod')}</Button>
-          <Button type="button" variant="outline" disabled={pending} aria-pressed={method === 'contact'}
-            onClick={() => setMethod('contact')}>{t('login.contactMethod')}</Button>
-        </div>}
-        <Credentials key={method} method={method} submit={(username, value) => perform(method === 'password' ? 'password' : 'request', value, username)} />
-      </>}
-      {state.stage === 'delivered' && <DeliveredCode channel={state.channel} submit={(code) => perform('delivered', code)} />}
+      {state.stage === 'credentials' && <PasswordCredentials submit={(username, password) => perform('password', password, username)} />}
       {!sqlSessions && state.stage === 'mfa' && <TotpForm clearAfterSubmit submit={({ code }) => perform('mfa', code)} />}
     </>}
     {hydrated && state.stage !== 'credentials' && state.stage !== 'session' && <Button type="button" variant="outline"

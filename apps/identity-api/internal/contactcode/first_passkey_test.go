@@ -13,27 +13,25 @@ import (
 func TestFirstPasskeyPurposeAndSharedContactSpend(t *testing.T) {
 	for _, channel := range []string{ChannelEmail, ChannelSMS} {
 		t.Run(channel, func(t *testing.T) {
-			sender := &captureSender{}
+			sender, deletion := &captureSender{}, &captureSender{}
 			cfg := Config{PerDestinationPerMinute: 3}
 			var sms *smsotp.Config
 			destination := "owner@example.test"
 			if channel == ChannelEmail {
 				cfg.FirstPasskeyEmail = sender
+				cfg.DeletionEmail = deletion
 			} else {
-				sms = &smsotp.Config{FirstPasskeySender: smsSender{sender}}
+				sms = &smsotp.Config{FirstPasskeySender: smsSender{sender}, DeletionSender: smsSender{deletion}}
 				destination = "+989123456789"
 			}
-			f := newFixture(t, cfg, sms, true)
+			f := newFixture(t, cfg, sms, false)
 			binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
-			if !f.svc.FirstPasskeyChannelEnabled(channel) || f.svc.DeletionChannelEnabled(channel) || f.svc.PasswordChangeChannelEnabled(channel) {
+			if !f.svc.FirstPasskeyChannelEnabled(channel) || !f.svc.DeletionChannelEnabled(channel) || f.svc.PasswordChangeChannelEnabled(channel) {
 				t.Fatal("purpose channels were not isolated")
 			}
 			handle, expires, err := f.svc.RequestFirstPasskey(f.ctx, binding, channel, destination, strings.Repeat("a", 64), "203.0.113.8")
-			if err != nil || sender.calls() != 1 || f.email.calls() != 0 || f.sms.calls() != 0 {
+			if err != nil || sender.calls() != 1 || deletion.calls() != 0 || f.sms.calls() != 0 {
 				t.Fatal("first passkey used foreign delivery", err)
-			}
-			if _, err := f.svc.Verify(f.ctx, handle, f.jkt, sender.last().code); err != ErrNoActiveCode {
-				t.Fatal("first passkey authorized login")
 			}
 			if _, err := f.svc.VerifyDeletion(f.ctx, binding, handle, sender.last().code); err != ErrNoActiveCode {
 				t.Fatal("first passkey authorized deletion")
@@ -68,8 +66,8 @@ func TestFirstPasskeyPurposeAndSharedContactSpend(t *testing.T) {
 				t.Fatal("first-passkey OTP replayed")
 			}
 			f.svc.cfg.PerDestinationPerMinute = 1
-			if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, channel, destination, "198.51.100.8"); err != ErrRateLimited {
-				t.Fatal("login bypassed shared contact spend")
+			if _, _, err := f.svc.RequestDeletion(f.ctx, binding, channel, destination, strings.Repeat("a", 64), "198.51.100.8"); err != ErrRateLimited || deletion.calls() != 0 {
+				t.Fatal("deletion bypassed shared contact spend")
 			}
 		})
 	}
@@ -80,7 +78,7 @@ func TestFirstPasskeyDisabledUnknownDeliveryDeadlineAndLockout(t *testing.T) {
 	binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
 	for _, channel := range []string{ChannelEmail, ChannelSMS, "unknown"} {
 		if f.svc.FirstPasskeyChannelEnabled(channel) || f.svc.FirstPasskeyChallengeTTL(channel) != 0 {
-			t.Fatal("login enabled first-passkey channel")
+			t.Fatal("another purpose enabled first-passkey channel")
 		}
 		if _, _, err := f.svc.RequestFirstPasskey(f.ctx, binding, channel, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8"); err != ErrDisabled {
 			t.Fatal("disabled channel issued authority")
@@ -118,7 +116,7 @@ func TestFirstPasskeyDisabledUnknownDeliveryDeadlineAndLockout(t *testing.T) {
 			t.Fatal("first-passkey attempt limit was not shared")
 		}
 	}
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
-		t.Fatal("login bypassed first-passkey lockout")
+	if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
+		t.Fatal("password change bypassed first-passkey lockout")
 	}
 }

@@ -277,7 +277,7 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactOwnershipEmail: d}, store, sms, nil)
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactOwnershipEmail: d}, store, sms)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func (s *admissionStore) Claim(ctx context.Context, rec contactcode.Record, hash
 }
 func (f managerFixture) codesWithStore(t *testing.T, store contactcode.Store) *contactcode.Service {
 	t.Helper()
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactOwnershipEmail: f.delivery}, store, nil, nil)
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactOwnershipEmail: f.delivery}, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +771,7 @@ func TestContactManagerAbsentContactsGatesRepairAndReaderShutdownIntegration(t *
 	started = f.start(t, "email", email)
 	// Reader shutdown does not change captured code policy or require a provider.
 	f.service.deps.Codes = f.codesWithStore(t, f.store)
-	reader, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32)}, f.store, nil, nil)
+	reader, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32)}, f.store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1262,7 +1262,7 @@ func (f managerFixture) passwordProofs(t *testing.T) *actionproof.Service {
 	}
 	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names}
 	f.service.deps.Policy = policy
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactChangeEmail: f.delivery, ContactRemovalEmail: f.delivery, ContactOwnershipEmail: f.delivery}, f.store, nil, nil)
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactChangeEmail: f.delivery, ContactRemovalEmail: f.delivery, ContactOwnershipEmail: f.delivery}, f.store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -201,24 +201,32 @@ func TestAdminEvidenceEligibilityAndDisabledAdminAuthorityIntegration(t *testing
 		params := session.IssueParams{
 			UserID: actor.String(), AuthVersion: f.actors["support"].AuthVersion, AuthVersionSet: true, DPoPJKT: f.browser.jkt, Evidence: evidence,
 		}
-		if evidence.PrimaryMethod == session.MethodContactCode {
-			params.CheckPrimaryFactor = func(ctx context.Context) error {
-				proof, err := contactproof.Read(ctx, q, f.enc, actor, contactproof.Email)
-				if err != nil {
-					return err
-				}
-				if proof == nil || proof.Destination != email {
-					return session.ErrAccountIneligible
-				}
-				return nil
-			}
-		}
 		current, err := f.sessions.IssueContext(t.Context(), w, params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.actors["evidence"], f.cookies["evidence"] = current, w.Result().Cookies()[0]
 		want := http.StatusForbidden
+		switch {
+		case evidence.PrimaryMethod == session.MethodContactCode:
+			if !errors.Is(err, session.ErrAccountIneligible) || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("contact evidence minted a privileged cookie: %v", err)
+			}
+			var raw, hash string
+			raw, hash, err = session.NewToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			current = f.actors["support"]
+			current.ID, current.Evidence = uuid.NewString(), evidence
+			current.CreatedAt, current.LastSeenAt = evidence.AuthenticatedAt, evidence.AuthenticatedAt
+			if err := f.sessionStore.Create(t.Context(), hash, current); err != nil {
+				t.Fatal(err)
+			}
+			f.cookies["evidence"] = &http.Cookie{Name: f.sessions.CookieName(), Value: raw, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+			want = http.StatusUnauthorized
+		case err != nil:
+			t.Fatal(err)
+		default:
+			f.cookies["evidence"] = w.Result().Cookies()[0]
+		}
+		f.actors["evidence"] = current
 		if evidence.AdminEligible() {
 			want = http.StatusOK
 		}

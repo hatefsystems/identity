@@ -1096,8 +1096,6 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         'POST /api/v1/auth/deletion/reclaim/options',
         'POST /api/v1/auth/deletion/reclaim/',
         'POST /api/v1/auth/login',
-        'POST /api/v1/auth/login/code/request',
-        'POST /api/v1/auth/login/code/verify',
         'POST /api/v1/auth/webauthn/login/verify',
       ].includes(key), 'Unsupported response capture');
       assert(!captures.has(key), 'Response capture already armed');
@@ -1224,7 +1222,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     secrets.push(smtpUsername, smtpPassword);
     const mail = await startMailSink({
       ...tls, username: smtpUsername, password: smtpPassword, from: smtpFrom,
-      runID, origin, acceptLogin: login, acceptFirstPasskey: firstPasskey, onSecrets: (values) => secrets.push(...values),
+      runID, origin, acceptFirstPasskey: firstPasskey, onSecrets: (values) => secrets.push(...values),
     });
     cleanup.push(() => mail.close());
     const workerDatabase = fixture('notifier-role');
@@ -1291,12 +1289,13 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       SMS_ENABLED: 'false',
       REGISTRATION_ENABLED: 'false',
       LOGIN_ENABLED: login ? 'true' : 'false',
-      LOGIN_EMAIL_ENABLED: login ? 'true' : 'false',
       FIRST_PASSKEY_PROOFS_ENABLED: firstPasskey ? 'true' : 'false',
       FIRST_PASSKEY_PROOFS_EMAIL_ENABLED: firstPasskey ? 'true' : 'false',
       FIRST_PASSKEY_PROOFS_SMS_ENABLED: 'false',
       ...(firstPasskey ? { FIRST_PASSKEY_PROOFS_BINDING_KEY: randomBytes(32).toString('base64') } : {}),
-      ...(login ? {
+      // First-passkey ownership proofs retain their admitted delivery settings.
+      // Password login itself requires no contact-code sender.
+      ...(firstPasskey ? {
         LOGIN_CODE_HMAC_KEY: randomBytes(32).toString('base64'),
         LOGIN_SMTP_HOST: '127.0.0.1', LOGIN_SMTP_PORT: String(mail.port),
         LOGIN_SMTP_TLS_MODE: 'implicit', LOGIN_SMTP_USERNAME: smtpUsername,
@@ -1370,7 +1369,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         SESSION_AUTHORITY_DATABASE: database, SESSION_AUTHORITY_ROLE:'session_fixture_api',
         SESSION_AUTHORITY_FENCE_ID:fence, SESSION_AUTHORITY_FENCE_FILE:mount,
         SESSION_AUTHORITY_SCOPE_KEY:randomBytes(32).toString('base64url'),
-        SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',LOGIN_EMAIL_ENABLED:'false',
+        SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',
       });
       const digest = spawnSync(apiBinary,[],{cwd:backend, env:{...cleanEnvironment(),...apiEnvironment,SESSION_AUTHORITY_MODE:'sql-fingerprint'},
         encoding:'utf8',timeout:10000,maxBuffer:8192});
@@ -1523,11 +1522,6 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       else delete apiEnvironment.ADMIN_LOOKUP_FIXTURE_ID;
       await restartAPIs();
     };
-    const setLoginEmail = async (enabled) => {
-      assert(login && typeof enabled === 'boolean', 'Invalid owned login channel configuration');
-      apiEnvironment.LOGIN_EMAIL_ENABLED = enabled ? 'true' : 'false';
-      await restartAPIs();
-    };
     const assertPrivateLogs = () => {
       for (const { label, output } of children) {
         const summary = privateLogSummary(output.join(''), secrets);
@@ -1547,7 +1541,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     lifecycle.check();
     starting = false;
-    return { runID, origin, tlsSPKI, fixture, mail, captureJSON, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, setLoginEmail, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
+    return { runID, origin, tlsSPKI, fixture, mail, captureJSON, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
   } catch (error) {
     try { diagnostics(); } finally { await close(); }
     throw error;

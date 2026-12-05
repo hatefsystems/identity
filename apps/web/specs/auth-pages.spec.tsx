@@ -233,15 +233,20 @@ describe('explicit login rollout availability', () => {
     expect(screen.getByRole('button', { name: 'Continue with a passkey' })).toBeTruthy();
     expect(container.querySelector('input, form')).toBeNull();
   });
-  it.each(['en', 'fa-IR'] as const)('exposes username/password and delivered-code controls only for true in %s', async (locale) => {
+  it.each(['en', 'fa-IR'] as const)('exposes only explicit primary methods and existing password-loss guidance when enabled in %s', async (locale) => {
     mockPageLocale = locale;
     process.env.NEXT_PUBLIC_LOGIN_ENABLED = 'true';
     const { container } = render(await LoginPage(), { locale });
+    expect(screen.getByText(locale === 'en' ? 'Use your username and password or a passkey.' : 'با نام کاربری و گذرواژه یا کلید عبور وارد شوید.')).toBeTruthy();
     expect(screen.getByLabelText(locale === 'en' ? 'Username' : 'نام کاربری')).toBeTruthy();
     expect(screen.getByLabelText(locale === 'en' ? 'Password' : 'گذرواژه')).toBeTruthy();
-    expect(screen.getByRole('button', { name: locale === 'en' ? 'Username and delivered code' : 'نام کاربری و کد ارسال‌شده' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locale === 'en' ? 'Sign in with password' : 'ورود با گذرواژه' })).toBeTruthy();
     expect(screen.getByRole('link', { name: locale === 'en' ? 'Continue with a passkey' : 'ادامه با کلید عبور' }).getAttribute('href')).toBe('/login/webauthn');
-    expect(container.querySelector('input[name="email"], input[name="phone"]')).toBeNull();
+    expect(screen.getByRole('link', { name: locale === 'en' ? 'Forgot password?' : 'گذرواژه را فراموش کرده‌اید؟' }).getAttribute('href')).toBe('/forgot-password');
+    expect(screen.queryByRole('button', { name: locale === 'en' ? 'Username and delivered code' : 'نام کاربری و کد ارسال‌شده' })).toBeNull();
+    expect(container.querySelectorAll('form')).toHaveLength(1);
+    expect([...container.querySelectorAll('input')].map((field) => field.name)).toEqual(['username', 'password']);
+    expect(container.querySelector('select[name="channel"], a[href="/recover-account"], a[href="/reset-password"]')).toBeNull();
   });
   it('renders no username/password/code controls or submitting form before hydration', async () => {
     process.env.NEXT_PUBLIC_LOGIN_ENABLED = 'true';

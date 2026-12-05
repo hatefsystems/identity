@@ -46,14 +46,14 @@ func TestDeletionChannelsRequireExplicitPurposeDelivery(t *testing.T) {
 	binding := DeletionBinding{f.id, 9, uuid.NewString(), f.jkt}
 	for _, channel := range []string{ChannelEmail, ChannelSMS, "unknown"} {
 		if f.svc.DeletionChannelEnabled(channel) || f.svc.DeletionChallengeTTL(channel) != 0 {
-			t.Fatal("login sender enabled deletion delivery")
+			t.Fatal("another purpose's sender enabled deletion delivery")
 		}
 		if handle, expires, err := f.svc.RequestDeletion(f.ctx, binding, channel, "owner@example.test", strings.Repeat("a", 64), "203.0.113.8"); err != ErrDisabled || handle != "" || !expires.IsZero() {
 			t.Fatal("missing deletion sender returned a capability")
 		}
 	}
 	if len(f.mr.Keys()) != 0 || f.email.calls() != 0 || f.sms.calls() != 0 {
-		t.Fatal("disabled deletion spent capacity or used sign-in delivery")
+		t.Fatal("disabled deletion spent capacity or used another purpose's delivery")
 	}
 	var absent *Service
 	if absent.DeletionChannelEnabled(ChannelEmail) || absent.DeletionChallengeTTL(ChannelSMS) != 0 {
@@ -62,7 +62,7 @@ func TestDeletionChannelsRequireExplicitPurposeDelivery(t *testing.T) {
 	var typedNil *captureSender
 	cfg := f.svc.cfg
 	cfg.DeletionEmail = typedNil
-	svc, err := New(cfg, f.store, f.phones, f.email)
+	svc, err := New(cfg, f.store, f.phones)
 	if err != nil || svc.DeletionChannelEnabled(ChannelEmail) {
 		t.Fatal("typed nil deletion sender enabled delivery")
 	}
@@ -76,8 +76,7 @@ func TestDeletionChannelsRequireExplicitPurposeDelivery(t *testing.T) {
 		} else {
 			d.svc.sms = nil
 		}
-		// Deletion email operates without any login email sender as well.
-		d.svc.email = nil
+		d.svc.cfg.PasswordChangeEmail = nil
 		if d.svc.DeletionChallengeTTL(channel) != ttl {
 			t.Fatal("deletion loosened channel lifetime")
 		}
@@ -87,7 +86,7 @@ func TestDeletionChannelsRequireExplicitPurposeDelivery(t *testing.T) {
 			t.Fatal("deletion did not return the complete frozen purpose-bound record")
 		}
 		if sender.calls() != 1 || d.email.calls() != 0 || d.sms.calls() != 0 {
-			t.Fatal("deletion used sign-in delivery or resent")
+			t.Fatal("deletion used another purpose's delivery or resent")
 		}
 		if rec, err := d.svc.VerifyDeletion(d.ctx, d.binding, handle, sender.last().code); err != ErrNoActiveCode || rec != (Record{}) {
 			t.Fatal("deletion proof replayed")
@@ -134,17 +133,18 @@ func TestDeletionRequestRejectsUnboundedOrMalformedBindings(t *testing.T) {
 	}
 }
 
-func TestDeletionAndLoginPurposeExchangesDoNotSpendAttempts(t *testing.T) {
+func TestDeletionAndPasswordChangePurposeExchangesDoNotSpendAttempts(t *testing.T) {
 	f := newDeletionFixture(t, Config{PerDestinationPerMinute: 2}, nil)
-	login, _ := f.request(t, ChannelEmail, "owner@example.test")
-	loginCode := f.email.last().code
+	f.binding = f.passwordBinding()
+	password, _ := f.request(t, ChannelEmail, "owner@example.test")
+	passwordCode := f.email.last().code
 	deletion, _ := f.requestDeletion(t, ChannelEmail, "owner@example.test")
 	deletionCode := f.mail.last().code
-	if result, err := f.svc.Verify(f.ctx, deletion, f.jkt, deletionCode); err != ErrNoActiveCode || result != (Result{}) {
-		t.Fatal("deletion authenticated login")
+	if result, err := f.verifyPassword(deletion, deletionCode); err != ErrNoActiveCode || result != (Record{}) {
+		t.Fatal("deletion authorized password change")
 	}
-	if result, err := f.svc.VerifyDeletion(f.ctx, f.binding, login, loginCode); err != ErrNoActiveCode || result != (Record{}) {
-		t.Fatal("login authenticated deletion")
+	if result, err := f.svc.VerifyDeletion(f.ctx, f.binding, password, passwordCode); err != ErrNoActiveCode || result != (Record{}) {
+		t.Fatal("password change authorized deletion")
 	}
 	for _, field := range []string{"account", "version", "session", "jkt"} {
 		other := f.binding
@@ -175,11 +175,11 @@ func TestDeletionAndLoginPurposeExchangesDoNotSpendAttempts(t *testing.T) {
 		}
 	}
 	f.mr.HSet(challengePrefix+deletion, "payload", recordPayload(rec))
-	if f.mr.HGet(challengePrefix+deletion, "attempts") != "0" || f.mr.HGet(challengePrefix+login, "attempts") != "0" {
+	if f.mr.HGet(challengePrefix+deletion, "attempts") != "0" || f.mr.HGet(challengePrefix+password, "attempts") != "0" {
 		t.Fatal("foreign purpose or binding spent an attempt")
 	}
-	if _, err := f.svc.Verify(f.ctx, login, f.jkt, loginCode); err != nil {
-		t.Fatal("purpose exchange corrupted login")
+	if _, err := f.verifyPassword(password, passwordCode); err != nil {
+		t.Fatal("purpose exchange corrupted password change")
 	}
 	if _, err := f.svc.VerifyDeletion(f.ctx, f.binding, deletion, deletionCode); err != nil {
 		t.Fatal("binding mismatch corrupted deletion")
@@ -248,19 +248,21 @@ func TestDeletionHMACAndSnapshotBindAllFrozenFields(t *testing.T) {
 }
 
 func TestDeletionOriginalDeadlineAndSharedLockout(t *testing.T) {
-	for _, initiator := range []string{PurposeLogin, PurposeAccountDeletion} {
+	for _, initiator := range []string{PurposePasswordChange, PurposeAccountDeletion} {
 		f := newDeletionFixture(t, Config{}, nil)
-		handle, expires := f.requestDeletion(t, ChannelEmail, "owner@example.test")
-		if initiator == PurposeLogin {
-			f = newDeletionFixture(t, Config{}, nil)
+		var handle string
+		var expires time.Time
+		if initiator == PurposePasswordChange {
 			handle, expires = f.request(t, ChannelEmail, "owner@example.test")
+		} else {
+			handle, expires = f.requestDeletion(t, ChannelEmail, "owner@example.test")
 		}
 		key := challengePrefix + handle
 		deadline, ttl := f.mr.HGet(key, "expires_at"), f.mr.TTL(key)
 		for i, code := range []string{"", "12345", "\u06f1\u06f2\u06f3\u06f4\u06f5\u06f6"} {
 			var err error
-			if initiator == PurposeLogin {
-				_, err = f.svc.Verify(f.ctx, handle, f.jkt, code)
+			if initiator == PurposePasswordChange {
+				_, err = f.verifyPassword(handle, code)
 			} else {
 				_, err = f.svc.VerifyDeletion(f.ctx, f.binding, handle, code)
 			}
@@ -275,8 +277,8 @@ func TestDeletionOriginalDeadlineAndSharedLockout(t *testing.T) {
 		if _, _, err := f.svc.RequestDeletion(f.ctx, f.binding, ChannelEmail, "owner@example.test", f.evidence, "198.51.100.8"); err != ErrLockedOut {
 			t.Fatal("deletion bypassed shared destination lockout")
 		}
-		if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
-			t.Fatal("login bypassed shared deletion lockout")
+		if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrLockedOut {
+			t.Fatal("password change bypassed shared deletion lockout")
 		}
 		if !expires.After(time.Now()) || f.mr.Exists(key) || f.client.ZCard(f.ctx, capacityKey).Val() != 0 {
 			t.Fatal("attempt exhaustion left usable challenge or pending capacity")
@@ -301,7 +303,7 @@ func TestDeletionOriginalDeadlineAndSharedLockout(t *testing.T) {
 	}
 }
 
-func TestDeletionAndLoginShareEveryContactBudgetAndCapacity(t *testing.T) {
+func TestDeletionAndPasswordChangeShareEveryContactBudgetAndCapacity(t *testing.T) {
 	for _, quota := range []string{"destination_minute", "destination_hour", "source", "capacity", "global"} {
 		t.Run(quota, func(t *testing.T) {
 			cfg := Config{PerDestinationPerMinute: 5, PerDestinationPerHour: 5}
@@ -338,8 +340,8 @@ func TestDeletionAndLoginShareEveryContactBudgetAndCapacity(t *testing.T) {
 	}
 	f := newDeletionFixture(t, Config{}, nil)
 	f.requestDeletion(t, ChannelEmail, "owner@example.test")
-	if _, _, err := f.svc.Request(f.ctx, f.id, 9, f.jkt, ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrRateLimited || f.email.calls() != 0 {
-		t.Fatal("login received separate budget after deletion")
+	if _, _, err := f.requestPassword(ChannelEmail, "owner@example.test", "198.51.100.8"); err != ErrRateLimited || f.email.calls() != 0 {
+		t.Fatal("password change received separate budget after deletion")
 	}
 }
 

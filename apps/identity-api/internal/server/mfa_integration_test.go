@@ -735,7 +735,7 @@ func TestMFAPasswordContactFrozenPendingLifecycleIntegration(t *testing.T) {
 	f := newRealPasswordFixture(t, true)
 	q := db.New(f.pool)
 	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), MFAEnrollmentEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, nil, nil)
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), MFAEnrollmentEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1010,7 +1010,7 @@ func mfaGapProofService(t *testing.T, f *realPasswordFixture, channel string) (*
 	} else {
 		email = loginEmailCapture{f.delivery}
 	}
-	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), MFAEnrollmentEmail: email, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, sms, nil)
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), MFAEnrollmentEmail: email, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, sms)
 	if err != nil {
 		t.Fatal(err)
 	}

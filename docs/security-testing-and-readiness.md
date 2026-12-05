@@ -364,6 +364,130 @@ checksum-bound API image
 `sha256:279c92437992164b161c77f4ae6d570af21b092041ffe80854da180de3538347`.
 Compose, frontend and quality checks passed.
 
+## T20 Contact Ownership Without Login
+
+**T20-C01 remains open.** The implementation base is `faee40ed5b07bc315470b291132d0e5dec6a6647`.
+T14, T19 and T19A were merged via PRs #13, #14 and #15; the verified T16A
+foundation came from PR #12 under approved CP02 revision 1. T19A's verified PR
+run passed. The [latest main run](https://github.com/hatefsystems/identity/actions/runs/47301334562)
+passed 32 jobs, failed exact-image registration browser acceptance in
+`flow-desktop-light` before an observed API reply, and did not publish. That
+failure is baseline evidence, not a T20 result or a waiver.
+
+| Baseline finding | Surface | T20 boundary |
+| --- | --- | --- |
+| High: contact proof as primary | [Legacy HTTP login](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/server/login.go#L18-L106) mounted request/verify and the [coordinator](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/login/service.go#L203-L299) returned a cookie issue or `mfa_required` from `contact_code`. | Retire both routes and the internal contact login purpose. Keep only admitted ownership writers and consumers. |
+| High: historical MFA promotion | The [pending reader](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/login/pending.go#L114-L132) accepted the historical contact binding. [MFA completion](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/login/service.go#L301-L359) could complete it with TOTP even after new login was disabled. | Reject the historical shape and untyped contact evidence before independent factor or replay work. Keep typed primary-bound TOTP. |
+| High: historical normal authority | [Session issuance and cookie lookup](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/session/manager.go#L172-L237), [owner/SID lookup](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/session/manager.go#L288-L302) and [token parent lookup](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/identity-api/internal/oidc/token/service.go#L622-L637) accepted live contact-origin parents. Admin separately denied their factor eligibility. | Reject contact-primary issuance, cookie and owner/SID resolution, activity, human token parent admission and Step-up. The Redis record's evidence is not upgraded. |
+| Medium: misleading login client | The [login view](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/web/app/_components/login.tsx#L21-L84) and [coordinator](https://github.com/hatefsystems/identity/blob/faee40ed5b07bc315470b291132d0e5dec6a6647/apps/web/app/_lib/portal/login-coordinator.ts#L61-L86) offered delivered code and treated its response as sign-in or MFA. | Remove the branch in both catalogs and client. Keep explicit primary choices, and no unavailable reset or ARC handoff. |
+
+The private protobuf service has no contact-login method. Named passkey and the
+alternate WebAuthn session issuer require a passkey assertion; the shared
+session guard is still decisive. OAuth authorization redirects do not by
+themselves issue a code; user-code exchange, refresh, and private gRPC token
+validation must all reject retired parents. Tested contact-record restoration is
+not a claim that arbitrary compromise of the trusted legacy Redis session store
+cannot fabricate unrelated primary evidence. The primary SQL authority and
+independent restore acceptance remain T16A/T21A/T42D work, not enabled here.
+
+Retain the exact login and ownership fault results on the implementation SHA.
+In particular GATE03's automated layouts, keyboard and privacy evidence cannot
+stand in for independent Persian wording, native assistive technology/zoom or
+physical-device observations. Deployed ingress and actual provider receipts are
+not implied by disposable captured delivery. Do not close T20-C01 on prior
+T14/T19/T19A results or on a green shared workflow alone.
+
+### T20 continuation checkpoint (2026-12-05)
+
+Recovered the clean `t20` branch at
+`b6090e529784f96476791df31b9b4ded234281a7`, fetched `origin`, and confirmed
+that its only implementation commit follows the unchanged main baseline above.
+No previous-computer uncommitted work or local test evidence was assumed.
+The continuation is tracked in [draft PR #16](https://github.com/hatefsystems/identity/pull/16).
+
+The [first exact-head dispatch](https://github.com/hatefsystems/identity/actions/runs/47486907039)
+and [initial PR run](https://github.com/hatefsystems/identity/actions/runs/47487005743)
+exposed two T20 verification defects: the retired-contact integration matrix
+omitted its `pgx` import, and removing login delivery configuration from the
+browser harness also removed the shared configuration needed by its explicitly
+enabled first-passkey ownership proofs. The continuation adds the import and
+provides the existing SMTP/HMAC configuration only for that proof scenario.
+It does not restore contact-login routes or introduce new proof purposes.
+
+Local toolchain: Node 24.18.0, npm 11.21.0, Nx 23.1.0 and Go 1.26.5 with
+`GOTOOLCHAIN=local`; the host default Go 1.27.3 was excluded. Regenerated stale
+checkout SQL/protobuf outputs with the resolved Nx targets before compilation.
+Initial local attempts against the stale generated SQL failed compilation and
+are not test passes; their run-owned containers were removed. Shared development
+PostgreSQL, Redis and NATS were not adopted by the disposable harness.
+
+Focused checks passed: `go test -race -count=1` through `nx exec` for
+`./internal/login ./internal/session ./internal/stepup ./internal/contactcode`;
+integration-tagged server compilation (`go test -race -tags=integration -run '^$'`,
+which executes no tests); and the browser harness helper suite (186 tests,
+zero failures/skips). Full integration acceptance, including those new tests,
+still requires the final-source workflow. The separate owned infrastructure
+fault command is `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/t19a-faults.mjs"`.
+Retain its source/generated fingerprints, all eight fault transitions, one-test
+zero-skip result and confirmed teardown before treating X01 as passed.
+
+The historical registration failure was a timeout at
+`registration-browser.mjs:2634`, in `setBrowserTheme`, before any registration
+API reply. Its artifact confirms zero provider calls and completed teardown.
+The initial T20 runs could not retest that gate because the integration-vet
+failure prevented production API image export. This is neither a waiver nor
+proof that the browser failure is fixed. The final workflow and criterion-level
+outcomes are recorded on PR #16 after observation. Keep T20-C01 open until all
+mandatory evidence is available. Independent GATE03 observations remain missing;
+G11/G12 provider/platform and deployed activation evidence remain separately owned.
+
+The next [PR run](https://github.com/hatefsystems/identity/actions/runs/47487833210)
+passed integration compilation/vet, then rejected three new negative-test cookie
+fixtures under gosec G124. The fixtures now declare Secure, HttpOnly and
+SameSite=Strict consistently with the real cookie; no lint exclusion or security
+assertion was changed. Final results remain on PR #16. The separate fault suite
+passed on `d1223821d6cfeb4a51def9facab21ce0be87aa6f`: one test, zero failures/skips,
+all eight infrastructure transitions and confirmed teardown. Its source digest
+was `10c589349cc612a18ae5af632b278a967c8e1b45671962cb6036579028ed6ade`.
+A fresh local production web build and narrow HTTPS/Chromium theme-save
+reproduction also passed in both locales; full exact-image registration remains
+required. The owner confirmed that no independent external observations are
+currently available. Preserve their existing task/release ownership and do not
+infer completion from these automated results.
+
+### T20 remaining GATE03 review (2026-12-05)
+
+The [review and precise manual acceptance checklist](t20-gate03-acceptance-review.md)
+binds the unchanged implementation to
+`f896b4d30cd5c77af89880e6e30364b6b8644985` and the
+[successful 33-job run](https://github.com/hatefsystems/identity/actions/runs/47488547272).
+The earlier registration failure did not recur in that final exact-image run.
+No runtime defect or presentation change was confirmed during this review.
+
+An AI review of 84 Persian catalog leaves, English source meanings and live
+login/MFA/unavailable-reset component selection found no confirmed blocking
+security-semantic defect. Qualified independent human wording review remains
+**NOT RUN**. Source cleanup handlers and previous automated Back navigation were
+reviewed, but are not new native bfcache evidence.
+
+Orca 46.1 and Firefox 161.0 are installed and a Linux Wayland session exists.
+The supported browser tool returned `The browser access host is unavailable`;
+native-app control is disabled in this session. Actual Orca speech/navigation,
+native 200%/400% zoom, native Back/Forward private-content clearing and persisted
+bfcache restoration are **NOT RUN**, not passed or silently N/A. No synthetic
+test, AX dump or emulated viewport substitutes for them. The checklist records
+the required human observations and sanitized evidence/sign-off format.
+
+**T20-C01 remains open.** Existing policy supplies no standing acceptance-open
+technical-merge exception; explicit owner merge authority is separate from task
+acceptance. Any proposed merge-only exception must be explicitly recorded by
+the owner, acknowledge the unmet mandatory requirements and preserve C01 and
+production blocks. This review grants no exception or merge recommendation.
+The owner marked PR #16 ready for review after the earlier checkpoint; that
+non-draft state is preserved and does not constitute acceptance or merge
+authorization. This scope does not review physical authenticators, provider
+delivery, deployed ingress or downstream release gates.
+
 ## T14 Exact Contact Verification Evidence
 
 **T14-C01 completed, 2026-12-03.** T14 was implemented with verification pending.

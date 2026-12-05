@@ -148,6 +148,92 @@ func sqlRequest(t *testing.T, s *Server, browser *portalTestClient, method, path
 	return w
 }
 
+func TestSQLSessionRetiredContactNoAuthorityIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	a := f.account(t, "dual", true)
+	dsn, _, identity := sessionRoleFixture(t, f)
+	contact, _ := f.historicalContactCode(t, a, "email", *a.user.Email, "login")
+	pending := f.historicalContactPending(t, a, contactproof.Email, *a.user.Email, true)
+	var replicas []*Server
+	for range 2 {
+		p, err := session.OpenSessionPrimary(f.ctx, dsn, identity)
+		if err != nil {
+			t.Fatal("SQL API role readiness", err)
+		}
+		t.Cleanup(p.Close)
+		srv := sqlReplica(t, f, p, nil)
+		deps := srv.deps
+		// Even an explicitly supplied Redis login service cannot open a
+		// second authentication or bootstrap lane in SQL authority mode.
+		deps.Login, deps.SessionManager = f.service, f.manager
+		replicas = append(replicas, New(srv.cfg, srv.logger, deps))
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	for _, call := range []struct {
+		path string
+		body map[string]string
+	}{
+		{retiredCodeRequest, map[string]string{"username": a.name, "channel": "email"}},
+		{retiredCodeVerify, map[string]string{"challenge": contact, "code": fixtureContactOTP}},
+		// SQL mode does not yet mount MFA completion (T21A). The Redis-mode
+		// HTTP suite exercises the shared route's bound historical 401.
+		{loginMFAPath, map[string]string{"preauthentication": pending, "code": realLoginCode(t, a)}},
+	} {
+		ready, start := make(chan struct{}, 2), make(chan struct{})
+		result := make(chan *httptest.ResponseRecorder, 2)
+		for _, srv := range replicas {
+			req := httptest.NewRequest(http.MethodPost, call.path, strings.NewReader(loginHTTPBody(t, call.body))).WithContext(ctx)
+			f.browser.prepare(req)
+			req.Header.Set(dpop.HeaderProof, f.browser.proof(t, req, ""))
+			go func() {
+				ready <- struct{}{}
+				<-start
+				r := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(r, req)
+				result <- r
+			}()
+		}
+		for range replicas {
+			<-ready
+		}
+		close(start)
+		for range replicas {
+			select {
+			case r := <-result:
+				requireLoginHTTPDenial(t, r, http.StatusNotFound)
+			case <-ctx.Done():
+				t.Fatal("SQL replica did not reject a retired contact path")
+			}
+		}
+	}
+	for i, handle := range []string{contact, pending} {
+		cookie := &http.Cookie{Name: session.DefaultCookieName, Value: handle, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+		for _, method := range []string{http.MethodHead, http.MethodGet} {
+			intent := ""
+			if method == http.MethodGet {
+				// Supply a well-formed intent so cookie authority, not syntax,
+				// decides the bootstrap request.
+				intent = uuid.NewString()
+			}
+			r := sqlRequest(t, replicas[i], f.browser, method, "/api/v1/users/me", nil, cookie, intent, method == http.MethodGet)
+			requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+		}
+	}
+	// Read committed inventories from an independent owner connection, never
+	// via the two request-serving transactions or their restricted roles.
+	var issued bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT
+		EXISTS(SELECT FROM session_auth.attempt) OR EXISTS(SELECT FROM session_auth.primary_evidence) OR
+		EXISTS(SELECT FROM session_auth.preauth) OR EXISTS(SELECT FROM session_auth.accepted_step) OR
+		EXISTS(SELECT FROM session_auth.code_burn) OR EXISTS(SELECT FROM session_auth.completion) OR
+		EXISTS(SELECT FROM session_auth.browser_session) OR EXISTS(SELECT FROM session_auth.contact_code) OR
+		EXISTS(SELECT FROM session_auth.admission_charge WHERE budget LIKE 'contact-%')`).Scan(&issued); err != nil || issued {
+		t.Fatal("contact rejection committed SQL authority or code admission", err)
+	}
+	f.requireNoRedisLoginAuthority(t, []realLoginAccount{a}, "contact:login:challenge:"+contact, loginPendingRedisKey(t, pending))
+}
+
 func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	f := newRealLoginFixture(t, false, false)
 	user := f.account(t, "password", false)
@@ -299,7 +385,7 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, &pendingCookie, "", false); r.Code != http.StatusUnauthorized || r.Header().Get(portalSessionHeader) != "" {
 		t.Fatal("preauthentication reached normal discovery")
 	}
-	for _, path := range []string{"/api/v1/auth/login/mfa", "/api/v1/auth/login/code/request", "/api/v1/auth/webauthn/register/verify"} {
+	for _, path := range []string{loginMFAPath, "/api/v1/auth/webauthn/register/verify"} {
 		r := sqlRequest(t, s1, f.browser, "POST", path, []byte("{}"), cookie, sid, false)
 		if r.Code != 404 && r.Code != 405 {
 			t.Fatalf("unintegrated route %s status %d", path, r.Code)

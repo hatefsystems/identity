@@ -16,14 +16,10 @@ const api = { request: jest.fn(), bootstrap: jest.fn(), dispose: jest.fn() };
 const copy = {
   en: {
     username: 'Username', password: 'Password', passwordForm: 'Password sign in',
-    contact: 'Username and delivered code', request: 'Request a sign-in code', channel: 'Delivery channel',
-    delivered: 'Delivered sign-in code', verifyDelivered: 'Delivered sign-in code verification',
     totp: 'Authenticator code', verifyTotp: 'Authenticator verification', restart: 'Start a new sign-in',
   },
   'fa-IR': {
     username: 'نام کاربری', password: 'گذرواژه', passwordForm: 'ورود با گذرواژه',
-    contact: 'نام کاربری و کد ارسال‌شده', request: 'درخواست کد ورود', channel: 'راه ارسال',
-    delivered: 'کد ارسال‌شدهٔ ورود', verifyDelivered: 'تأیید کد ارسال‌شدهٔ ورود',
     totp: 'کد رمزساز', verifyTotp: 'تأیید با رمزساز', restart: 'آغاز ورود جدید',
   },
 };
@@ -94,47 +90,43 @@ it('starts a fresh SQL client on a deliberate password retry', async () => {
   expect(api.request).toHaveBeenCalledTimes(2);
 });
 
-it.each(['email', 'sms'] as const)('preserves %s delivery state, original expiry and control identity across locale switches; completes converted codes in place', async (channel) => {
+it('preserves password drafts and bound authenticator state across locale switches; completes converted TOTP in place', async () => {
   const view = (locale: 'en' | 'fa-IR') => <I18nTestProvider locale={locale}><Login /></I18nTestProvider>;
   const result = render(view('en'));
-  fireEvent.click(screen.getByRole('button', { name: copy.en.contact }));
-  enter(copy.en.username, 'username');
-  fireEvent.change(screen.getByLabelText(copy.en.channel), { target: { value: channel } });
-  const expiry = new Date(Date.now() + 180000).toISOString();
-  answer({ status: 'code_requested', challenge: 'private-challenge', expires_at: expiry }, 202);
-  fireEvent.submit(screen.getByRole('form', { name: copy.en.request }));
-  const input = await screen.findByLabelText<HTMLInputElement>(copy.en.delivered);
-  expect(api.request.mock.calls[0][2].body).toEqual({ username: 'username', channel });
-  expect(input.dir).toBe('ltr');
-  expect(input.inputMode).toBe('numeric');
-  expect(api.bootstrap).not.toHaveBeenCalled();
-  enter(copy.en.delivered, '0۱٢۳4۵');
+  const username = enter(copy.en.username, 'username');
+  const password = enter(copy.en.password, 'password');
   result.rerender(view('fa-IR'));
-  expect(screen.getByLabelText(copy['fa-IR'].delivered)).toBe(input);
-  expect(input.value).toBe('012345');
-  expect(api.request).toHaveBeenCalledTimes(1);
-  expect(browserKey).toHaveBeenCalledTimes(1);
-  expect(result.container.textContent).not.toContain('private-challenge');
-  expect(result.container.innerHTML).not.toContain(expiry);
-  expect(window.location.href).not.toContain('private-challenge');
+  expect(screen.getByLabelText(copy['fa-IR'].username)).toBe(username);
+  expect(screen.getByLabelText(copy['fa-IR'].password)).toBe(password);
+  expect(username.value).toBe('username');
+  expect(password.value).toBe('password');
+  expect(api.request).not.toHaveBeenCalled();
+  expect(browserKey).not.toHaveBeenCalled();
 
-  answer({ status: 'mfa_required', preauthentication: 'private-preauth', expires_at: new Date(Date.now() + 300000).toISOString() }, 200);
-  fireEvent.submit(screen.getByRole('form', { name: copy['fa-IR'].verifyDelivered }));
+  const expiry = new Date(Date.now() + 300000).toISOString();
+  answer({ status: 'mfa_required', preauthentication: 'private-preauth', expires_at: expiry }, 200);
+  fireEvent.submit(screen.getByRole('form', { name: copy['fa-IR'].passwordForm }));
   const totp = await screen.findByLabelText<HTMLInputElement>(copy['fa-IR'].totp);
-  expect(api.request.mock.calls[1][2].body).toEqual({ challenge: 'private-challenge', code: '012345' });
-  expect(screen.queryByLabelText(copy['fa-IR'].delivered)).toBeNull();
+  expect(api.request.mock.calls[0][2].body).toEqual({ username: 'username', password: 'password' });
+  expect(screen.queryByLabelText(copy['fa-IR'].password)).toBeNull();
+  expect(totp.dir).toBe('ltr');
+  expect(totp.inputMode).toBe('numeric');
   expect(result.container.textContent).toContain('هنوز نشستی صادر نشده است');
   expect(result.container.innerHTML).not.toContain('private-preauth');
+  expect(result.container.innerHTML).not.toContain(expiry);
+  expect(window.location.href).not.toContain('private-preauth');
   expect(api.bootstrap).not.toHaveBeenCalled();
   expect(window.location.pathname).toBe('/login');
+  enter(copy['fa-IR'].totp, '0۱٢۳4۵');
   result.rerender(view('en'));
   expect(screen.getByLabelText(copy.en.totp)).toBe(totp);
-  expect(api.request).toHaveBeenCalledTimes(2);
+  expect(totp.value).toBe('012345');
+  expect(api.request).toHaveBeenCalledTimes(1);
   totp.value = '۰۱٢۳٤۵';
   answer(undefined, 204);
   fireEvent.submit(screen.getByRole('form', { name: copy.en.verifyTotp }));
   await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard'));
-  expect(api.request.mock.calls[2][2].body).toEqual({ preauthentication: 'private-preauth', code: '012345' });
+  expect(api.request.mock.calls[1][2].body).toEqual({ preauthentication: 'private-preauth', code: '012345' });
   expect(api.bootstrap).toHaveBeenCalledTimes(1);
   expect(browserKey).toHaveBeenCalledTimes(1);
 });
