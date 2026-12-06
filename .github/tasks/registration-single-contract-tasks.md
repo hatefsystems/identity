@@ -992,7 +992,7 @@ SQL authority and T20 owns retirement of the existing opt-in contact-login path.
 
 | Section                         | Requirement                                                                                                                                                    |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: CP02 approved. SQL foundation verified on t16a. T21A integration pending.                                         |
+| ID/title                        | T16A - Persist SQL-Earned Session Authority. Status: CP02 approved. SQL foundation and ordinary MFA integration verified automatically; T16A-C01 open.                                         |
 | Objective                       | Make primary PostgreSQL the deciding authority for evidence, normal/preauth/session issuance, expiry and revocation.                                           |
 | Scope                           | Existing session/login services, durable evidence/session IDs/versions/deadlines, primary-only reads, full-policy issuance and fresh-login barrier-reset hook. |
 | Explicit out of scope           | Redis authority, replica-earned evidence, SQL+Redis atomicity, token prerequisite T42A or automatic reauthentication after unknown commit.                     |
@@ -1021,7 +1021,7 @@ T16A owns the verified foundation and then the integrated session acceptance pas
 The foundation verifies storage, locking, durable admission, normal/preauth
 isolation, parent lookup and the finalizer on disposable SQL. T21A supplies the
 real MFA adapter for integrated acceptance. Dormant delivery or a closed route
-does not pass positive criteria. The [source-bound foundation evidence](../../docs/security-testing-and-readiness.md#t16a-sql-session-foundation-verification) records observed results. Full-policy acceptance awaits T21A.
+does not pass positive criteria. The [source-bound foundation evidence](../../docs/security-testing-and-readiness.md#t16a-sql-session-foundation-verification) records observed results. Ordinary full-policy automated integration is recorded under T21A; independent T16A acceptance remains open.
 
 ### T17
 
@@ -1228,7 +1228,7 @@ independent native accessibility, zoom/navigation and Persian review. See
 
 | Section                         | Requirement                                                                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T21A - Persist SQL MFA Completion and TOTP Replay. Status: Implemented on t21a; verification pending; T21A-C01 open.                                                                                   |
+| ID/title                        | T21A - Persist SQL MFA Completion and TOTP Replay. Status: Ordinary SQL implementation verified automatically on t21a; independent T21A-C01 acceptance open.                                                                                   |
 | Objective                       | Make TOTP unseen/consumption and full-policy completion durable under loss/restart.                                                                   |
 | Scope                           | Primary-SQL preauth/evidence completion, account/factor-generation/time-step replay claims and deciding session issuance.                             |
 | Explicit out of scope           | Redis-unseen fallback, broad token issuance, resetting auth_time or barrier through refresh, and TOTP-window loosening.                               |

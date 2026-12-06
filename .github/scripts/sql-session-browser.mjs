@@ -18,7 +18,15 @@ import {
   setBrowserLocale,
   setBrowserTheme,
 } from './browser-localization.mjs';
-import { freshTOTP, clean, newContext, noJavaScript, visit } from './web-portal.browser.mjs';
+import {
+  addAuthenticator,
+  signIn,
+  freshTOTP,
+  clean,
+  newContext,
+  noJavaScript,
+  visit,
+} from './web-portal.browser.mjs';
 
 const sessionRoute = '/api/v1/users/me';
 const loginRoute = '/api/v1/auth/login';
@@ -32,6 +40,11 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
   let redisDown = false;
   try {
     const page = await context.newPage();
+    let privateReads = 0;
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === sessionRoute && ['HEAD', 'GET'].includes(req.method()))
+        privateReads++;
+    });
     await watchPrivateMount(page);
     await visit(page, harness.origin, '/login');
     await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
@@ -90,10 +103,16 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
         0
       );
       assert.equal(await page.getByTestId('portal-ready').count(), 0);
+      assert.equal(privateReads, 0, 'Uncertain MFA attempted private bootstrap');
       await page
         .getByRole('button', { name: localizedText('Start a new sign-in'), exact: true })
         .click();
       await page.getByLabel(localizedText('Username'), { exact: true }).waitFor();
+      assert.equal(
+        privateReads,
+        0,
+        'Explicit restart bootstrapped before fresh primary verification'
+      );
     } else {
       await page.waitForURL(harness.origin + '/dashboard');
       await ready(page);
@@ -122,6 +141,26 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
     await clean(page, observed);
   } finally {
     if (redisDown) harness.sqlControl.setCache('up');
+    await context.close();
+  }
+}
+
+async function passkeyMFA(browser, harness, locale, account) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  try {
+    const page = await context.newPage();
+    await addAuthenticator(page, account.credentials[0]);
+    await signIn(page, harness.origin, '/login/webauthn', { harness, fixture: account, mfa: true });
+    assert.equal(
+      harness.sqlControl.query(
+        `SELECT count(*) FROM session_auth.primary_evidence p JOIN session_auth.completion c USING(attempt_id,account) WHERE p.account='${account.user_id}' AND p.method='passkey' AND p.uv AND p.credential_ref IS NOT NULL AND c.mechanism='totp' AND p.verified<=c.factor_at`
+      ),
+      '1',
+      'Actual assertion UV and original primary were not preserved'
+    );
+    await clean(page, observed);
+  } finally {
     await context.close();
   }
 }
@@ -445,6 +484,7 @@ try {
     locale,
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
+    passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
     mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
     uncertainMFA: harness.fixture('login-seed', {
       scenario: 'password-only',
@@ -455,6 +495,7 @@ try {
   const locales = [];
   for (const test of cases) {
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
+    await passkeyMFA(browser, harness, test.locale, test.passkeyMFA);
     await mfaCompletion(
       browser,
       harness,
