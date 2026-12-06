@@ -1337,6 +1337,23 @@ func TestT23CompetingEmailAndPhoneRemovalPreservesVerifiedContactIntegration(t *
 		t.Fatal(err)
 	}
 	current := f.freshSession(t)
+	independent := f
+	q := db.New(f.pool)
+	account, err := q.CreateUser(f.ctx, db.CreateUserParams{Email: new(uuid.NewString() + "@contactmanager.invalid"), Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testaccount.AssignUsername(f.ctx, t, f.pool, f.service.deps.Policy, account)
+	testaccount.VerifyEmail(f.ctx, t, q, f.service.deps.Cipher, account)
+	testaccount.CreatePasskey(f.ctx, t, q, account.ID)
+	independent.user = account
+	independent.sess = independent.freshSession(t)
+	otherPhone := randomPhone()
+	pending := independent.start(t, contactproof.Phone, otherPhone)
+	if _, err := f.service.Finish(f.ctx, independent.sess, contactproof.Phone, pending.VerificationID, f.delivery.code(otherPhone)); err != nil {
+		t.Fatal(err)
+	}
+	otherSession := independent.freshSession(t)
 	ctx, cancel := context.WithTimeout(f.ctx, 8*time.Second)
 	defer cancel()
 	otherPool, err := pgxpool.NewWithConfig(ctx, f.pool.Config())
@@ -1390,6 +1407,14 @@ func TestT23CompetingEmailAndPhoneRemovalPreservesVerifiedContactIntegration(t *
 		case <-ticker.C:
 		}
 	}
+	changed, err := other.Remove(ctx, otherSession, contactproof.Phone, f.grant(otherSession))
+	if err != nil || !changed {
+		t.Fatal("the concurrently locked account blocked an unrelated safe write", err)
+	}
+	unrelated, err := db.New(otherPool).GetUserByID(ctx, account.ID)
+	if err != nil || len(unrelated.PhoneEncrypted) != 0 || unrelated.AuthVersion != otherSession.AuthVersion+1 {
+		t.Fatal("unrelated account write did not commit independently", err)
+	}
 	if err := blocker.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1399,7 +1424,7 @@ func TestT23CompetingEmailAndPhoneRemovalPreservesVerifiedContactIntegration(t *
 	if err := <-emailResult; !errors.Is(err, ErrEmailRemovalUnavailable) && !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("competing email removal escaped the T27 gate or version fence", err)
 	}
-	q := db.New(otherPool)
+	q = db.New(otherPool)
 	user, err := q.GetUserByID(ctx, f.user.ID)
 	if err != nil {
 		t.Fatal(err)

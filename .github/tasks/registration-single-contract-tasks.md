@@ -1252,7 +1252,7 @@ The [T21A delivery record](../../docs/security-testing-and-readiness.md#t21a-dur
 
 | Section                         | Requirement                                                                                                                                             |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T22 - Authorize One Sensitive Action. Status: Implementation and verification in progress on `t22`; T22-C01 open.                                        |
+| ID/title                        | T22 - Authorize One Sensitive Action. Status: Implemented and merged in PR #19. T22-C01 remains open.                                        |
 | Objective                       | Keep password-plus-old-contact authority action-scoped for eligible ordinary password-only accounts.                                                    |
 | Scope                           | Dedicated fresh password/contact proof purpose, exact action/target/account/session/JKT/version/deadline and caller-owned consumption.                  |
 | Explicit out of scope           | General password Step-up, code-family issuance via reused proof, repair grant, privileged/admin/legal use or new-contact-as-old-ownership.              |
