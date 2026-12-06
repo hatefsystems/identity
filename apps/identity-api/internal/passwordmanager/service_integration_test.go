@@ -336,30 +336,69 @@ func TestPasswordRemovalRacesFinalPasskeyRemovalIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	wa.SetAccountPolicy(f.policy)
-	start, done := make(chan struct{}), make(chan error, 2)
+	ctx, cancel := context.WithTimeout(f.ctx, 8*time.Second)
+	defer cancel()
+	reader, err := pgxpool.NewWithConfig(ctx, f.pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reader.Close)
+	blocker, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(ctx, blocker)
+	if err := pglock.LockAccount(ctx, blocker, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	pid := blocker.Conn().PgConn().PID()
+	done := make(chan error, 2)
 	go func() {
-		<-start
-		_, err := svc.Mutate(f.ctx, sess, "remove", "", Authorization{Grant: passwordGrant(sess)}, "203.0.113.8")
+		_, err := svc.Mutate(ctx, sess, "remove", "", Authorization{Grant: passwordGrant(sess)}, "203.0.113.8")
 		done <- err
 	}()
 	go func() {
-		<-start
-		done <- wa.DeleteCredential(session.WithSession(f.ctx, sess), user.ID, credentials[0].ID)
+		done <- wa.DeleteCredential(session.WithSession(ctx, sess), user.ID, credentials[0].ID)
 	}()
-	close(start)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var queued int
+		err := reader.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event='advisory' AND $1::integer=ANY(pg_blocking_pids(pid))`, pid).Scan(&queued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued == 2 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("competing factor removal skipped the account lock", err)
+		case <-ctx.Done():
+			t.Fatal("both factor removals did not enter PostgreSQL contention")
+		case <-ticker.C:
+		}
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	winners := 0
 	for range 2 {
 		select {
 		case err := <-done:
 			if err == nil {
 				winners++
+			} else if !errors.Is(err, ErrUnauthorized) && !errors.Is(err, webauthn.ErrAccountNotActive) {
+				t.Fatal("competing factor removal failed outside the version fence", err)
 			}
-		case <-f.ctx.Done():
+		case <-ctx.Done():
 			t.Fatal("final-factor race timed out")
 		}
 	}
-	after, err := q.GetUserByID(f.ctx, user.ID)
-	count, countErr := q.CountWebauthnCredentialsByUser(f.ctx, user.ID)
+	committed := db.New(reader)
+	after, err := committed.GetUserByID(ctx, user.ID)
+	count, countErr := committed.CountWebauthnCredentialsByUser(ctx, user.ID)
 	if err != nil || countErr != nil || winners != 1 || after.AuthVersion != user.AuthVersion+1 || count == 0 && after.PasswordHash == nil {
 		t.Fatalf("race lost final primary credential: wins=%d version=%d keys=%d error=%v/%v", winners, after.AuthVersion, count, err, countErr)
 	}

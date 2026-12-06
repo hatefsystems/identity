@@ -103,8 +103,10 @@ for MFA versus an internal verified-contact replacement and expiration during
 contact evidence evaluation. The portal fixture installed and verified
 protection on owned services. A separate tagged race run observed both a
 contended subject and a successful unrelated subject write in the same
-database before the held account lock was released. The disposable resources
-were removed after each run.
+database before the held account lock was released. The password and last-passkey removal test also waited for
+two transactions to queue on the same PostgreSQL advisory lock. An independent
+connection observed one committed removal, one retained primary and one
+auth-version increment. The disposable resources were removed after each run.
 
 ## Acceptance checkpoint
 
