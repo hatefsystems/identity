@@ -68,14 +68,28 @@ teardown of their owned services. The reports remain outside the repository
 under the run-owned temporary artifact directories. Neither run establishes
 GATE01 or GATE02.
 
-The targeted local integration run exercised first-key HTTP with email and SMS,
-the final-password and final-passkey race, two competing passkey removals,
-passkey removal racing with MFA disable, and contact replacement racing with
-removal on actual PostgreSQL advisory locks. It also exercised T23 HTTP
-password removal with a separate state reader. These cases passed in that
-diagnostic run. Other cases revealed fixture errors in contact evidence,
-restricted fixture reads and state conflict mapping. Only reruns on the
-delivered revision can establish acceptance.
+The targeted run on the implementation source of
+`456cf55879a3d9c525d48d8d3fad5fc38abc3808` passed 91 distinct Go test
+cases across six packages with zero skips. Nx ran the selection twice.
+It exercised first-key HTTP with email and SMS, real password removal with an
+independent SQL reader, competing factor and contact changes, rollback,
+and T22's wire faults immediately before and after commit. The competing
+email/phone test observed two PostgreSQL backends waiting on one account.
+Phone removal committed once and the retained email still had its exact proof.
+The isolated PostgreSQL, Redis, NATS and Docker network teardown completed.
+
+| Local check | Scope and result |
+| --- | --- |
+| Go race | `npm exec -- nx exec -p identity-api -- go -C "$PWD/apps/identity-api" test -race -count=1` across the eight changed runtime packages. Passed on the initial implementation. |
+| Tagged vet and fixture unit tests | Integration-tagged vet on affected Go packages and `go test -tags=portalfixture -count=1 ./cmd/portal-fixture` through Nx. Passed. |
+| Real services | `go test -tags=integration -count=1 -v -p=2 -run` with the focused T23 and inherited consumer selection via Nx on services from `startPortalServices`. Passed. Diagnostic log SHA-256 `962460bbb67bcc0ae58af382731e9d0d8fff93e58b175ff4136569cb18b228f9`. |
+| Harness | `npm exec -- nx exec -p schemas -- node --test "$PWD/.github/scripts/portal-harness.test.mjs"`. 186 passed, zero failed or skipped. |
+| Documentation | `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/check-documentation.mjs" --references-only`. 31 documents and 807 links checked on the initial implementation. |
+
+Go 1.26.5 and Node 24.18.0 were used locally. The pinned linter is
+golangci-lint 2.12.2. The first tagged lint pass surfaced fixture helper
+style and selector issues, addressed in the following checkpoint.
+[Draft PR and hosted checks](https://github.com/hatefsystems/identity/pull/20)
 
 ## Acceptance checkpoint
 
@@ -85,7 +99,7 @@ delivered revision can establish acceptance.
 | T23-S01 | Resulting-state implementation present. Full protected mutation and concurrent negatives pending. |
 | T23-U01 | Resulting-state and credential material matrices added. Exact-source execution pending. |
 | T23-I01 | Existing writers integrated. Complete HTTP and independent-connection inventory pending. |
-| T23-X01 | Existing rollback, contention and wire-loss tests require verification with the guard. Explicit contact and cross-writer contention remains pending. |
+| T23-X01 | Targeted PostgreSQL contention, rollback and lost-acknowledgement cases passed. Complete source-bound hosted and endpoint evidence remains open. |
 | T23-B01 | N/A for the backend guard. Shared regression gates still apply. |
 | T23-D01 | Guard and T27A distinction documented. |
 | T23-C01 | Open, pending exact-source GATE01/GATE02 and complete endpoint coverage. |

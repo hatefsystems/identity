@@ -23,6 +23,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
+// Policy installs a synthetic namespace in a disposable test database.
 func Policy(ctx context.Context, t *testing.T, pool *pgxpool.Pool, cipher contactproof.Cipher) accountpolicy.Policy {
 	t.Helper()
 	n, err := username.New(username.Policy{
@@ -52,6 +53,7 @@ func Policy(ctx context.Context, t *testing.T, pool *pgxpool.Pool, cipher contac
 	return accountpolicy.Policy{Usernames: names, ContactCipher: cipher}
 }
 
+// AssignUsername gives a fixture its immutable protected identifier.
 func AssignUsername(ctx context.Context, t *testing.T, pool *pgxpool.Pool, policy accountpolicy.Policy, user db.User) {
 	t.Helper()
 	name := make([]rune, 32)
@@ -72,6 +74,7 @@ func AssignUsername(ctx context.Context, t *testing.T, pool *pgxpool.Pool, polic
 	}
 }
 
+// VerifyEmail stores exact verification evidence for the fixture mailbox.
 func VerifyEmail(ctx context.Context, t *testing.T, q *db.Queries, cipher contactproof.Cipher, user db.User) {
 	t.Helper()
 	proof, err := contactproof.Seal(ctx, cipher, user.ID, contactproof.Email, *user.Email, contactproof.EmailLink, time.Now().Add(-time.Minute), contactproof.OriginRegistration)
@@ -83,6 +86,7 @@ func VerifyEmail(ctx context.Context, t *testing.T, q *db.Queries, cipher contac
 	}
 }
 
+// CreatePasskey stores usable fixture public material and its account handle.
 func CreatePasskey(ctx context.Context, t *testing.T, q *db.Queries, id uuid.UUID) []byte {
 	t.Helper()
 	if _, err := q.SetWebauthnUserHandle(ctx, db.SetWebauthnUserHandleParams{

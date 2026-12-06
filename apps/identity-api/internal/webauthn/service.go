@@ -977,7 +977,7 @@ func (s *Service) ListCredentialsWithPolicy(ctx context.Context, userID uuid.UUI
 			}
 			check := result.CheckResulting
 			if tx == nil {
-				check = result.State.Check
+				check = result.Check
 			}
 			out = append(out, CredentialPolicy{WebauthnCredential: row, CanRemove: check() == nil})
 		}
@@ -1211,7 +1211,7 @@ func (s *Service) DeleteCredential(ctx context.Context, userID uuid.UUID, creden
 		}
 		check := result.CheckResulting
 		if tx == nil {
-			check = result.State.Check
+			check = result.Check
 		}
 		if err := check(); err != nil {
 			return err
