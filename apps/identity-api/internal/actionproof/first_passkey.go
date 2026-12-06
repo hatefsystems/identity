@@ -145,7 +145,7 @@ func (s *Service) ConsumeFirstPasskeyStartTx(ctx context.Context, tx pgx.Tx, ses
 	if err != nil {
 		return FirstPasskeyAuthorization{}, ErrUnavailable
 	}
-	if !consumed.ExpiresAt.Valid || consumed.ExpiresAt.InfinityModifier != 0 || !time.Now().Before(consumed.ExpiresAt.Time) || consumed.Channel != row.Channel || !hmac.Equal(consumed.ContactBinding, row.ContactBinding) {
+	if !consumed.ExpiresAt.Valid || consumed.ExpiresAt.InfinityModifier != 0 || !consumed.ExpiresAt.Time.Equal(row.ExpiresAt.Time) || !time.Now().Before(consumed.ExpiresAt.Time) || consumed.Channel != row.Channel || !hmac.Equal(consumed.ContactBinding, row.ContactBinding) {
 		return FirstPasskeyAuthorization{}, ErrUnauthorized
 	}
 	return FirstPasskeyAuthorization{consumed.ExpiresAt.Time, consumed.Channel, append([]byte(nil), consumed.ContactBinding...)}, nil

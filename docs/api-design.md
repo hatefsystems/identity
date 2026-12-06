@@ -109,6 +109,31 @@ Endpoints for phishing-resistant logins, Multi-Factor Authentication, and short-
 
 Every pending WebAuthn challenge is tagged with its ceremony flow and applicable account/session/key bindings. Shared Redis atomically checks bindings before single-use consumption, allowing start on one API replica and completion on another. Wrong bindings do not burn legitimate state; concurrent valid finishes have one winner. The versioned store has native TTLs (configured default five minutes, maximum fifteen), bounded 64-KiB serialized state and two-second operation deadlines. Redis faults fail closed without process-local fallback. Anonymous login options/verification and reclaim-options admission share a 30-request/IP-subnet/minute budget before allocating challenge/nonce state; the explicit nonce retry also counts. Memory storage is for isolated tests/development only.
 
+#### Scoped Password And Old-Contact Authority (T22)
+
+The [closed action-proof inventory](t22-action-proof-verification.md#admitted-inventory-and-account-categories)
+defines the existing deletion, password-change, first-passkey, MFA-enrollment,
+contact-change and contact-removal purposes. A proof is specific to the earning
+account, normal SID/JKT, security version, action/target and exact verified old
+contact. It cannot be used as login, generic Step-up, recovery, new-contact
+ownership, ARC or MFA Backup Code issuance authority. T28A owns dedicated family
+issuance purposes. Existing stronger UV/TOTP scopes remain operation-specific.
+
+Fixed-purpose challenges freeze their absolute expiry before password/admission
+work and account-lock waits, using the existing channel/purpose ceiling and the
+minimum original supplied/live session absolute/idle deadline. A successful touch
+of that session cannot extend the ceremony. Challenge and verification response
+shapes remain unchanged. A new challenge requires another fresh exact-byte
+password verification; there is no resend API which renews an earned proof.
+Configured TOTP material also excludes the password-only fallback, even if its
+enabled flag is false. Contact target and new-destination ownership remain
+separate; present-email removal stays blocked.
+
+Unknown proof issuance returns no tentative proof. Unknown mutation returns no
+confirmed success and must not automatically replay or restore proof state.
+T22A retains comprehensive final SQL-session/evidence checks across consumers;
+this contract does not activate production SQL session authority.
+
 #### First Passkey On A Password Account (T25)
 
 This backend and typed-client contract adds no password/OTP dialog, dashboard

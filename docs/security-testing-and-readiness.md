@@ -255,6 +255,17 @@ No production data or live provider receipt is involved. T27 stays enforced,
 T16A-C01 remains open pending T21A, and T41C stays blocked. This work does not
 activate the SQL session authority or implement downstream recovery/issuance.
 
+## T22 Scoped Sensitive Action Proofs
+
+T22 implementation and verification are in progress on `t22`; T22-C01 remains
+open. The [source and criterion record](t22-action-proof-verification.md) contains
+the admitted purpose/account matrix, assessed gaps, actual PostgreSQL-backed
+proof and HTTP fixtures, independent replica race, wire-level lost-COMMIT tests,
+and pending final gates. T22-B01 remains N/A for the service; T38C owns its UI.
+This record does not complete T22A's final live SQL authority checks, T28A's
+saved-code issuance purposes, or any other outstanding acceptance criterion.
+T27 remains enforced and T41C remains blocked.
+
 ## T19A Durable Contact Admission
 
 **T19A-C01 completed, 2026-12-04.** PR #14 merged at

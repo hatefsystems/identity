@@ -440,6 +440,7 @@ func newProofFixture(t *testing.T) proofFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolateCodeVerifier(f.service)
 	f.seal(t, time.Now().UTC().Add(-time.Minute))
 	phone, err := f.cipher.Encrypt(t.Context(), []byte("+989123456789"))
 	if err != nil {
@@ -451,6 +452,28 @@ func newProofFixture(t *testing.T) proofFixture {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// Unit-only cryptographic/dispatch fixture. Production claimCode requires SQL;
+// the actual claim/spend/rollback/race evidence lives in integration tests.
+func isolateCodeVerifier(s *Service) {
+	s.verifyCode = func(ctx context.Context, binding contactcode.DeletionBinding, handle, code, purpose string) (verifiedCode, error) {
+		var rec contactcode.Record
+		var err error
+		switch purpose {
+		case contactcode.PurposeAccountDeletion:
+			rec, err = s.deps.Codes.VerifyDeletion(ctx, binding, handle, code)
+		case contactcode.PurposePasswordChange:
+			rec, err = s.deps.Codes.VerifyPasswordChange(ctx, binding, handle, code)
+		case contactcode.PurposeFirstPasskey:
+			rec, err = s.deps.Codes.VerifyFirstPasskey(ctx, binding, handle, code)
+		case contactcode.PurposeMFAEnrollment:
+			rec, err = s.deps.Codes.VerifyMFAEnrollment(ctx, binding, handle, code)
+		default:
+			err = ErrInvalid
+		}
+		return verifiedCode{rec, func(context.Context, pgx.Tx) error { return nil }}, err
+	}
 }
 
 func (f proofFixture) seal(t *testing.T, at time.Time) {

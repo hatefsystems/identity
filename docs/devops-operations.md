@@ -1,5 +1,15 @@
 # Hatef Identity Platform - DevOps & Operational Playbook
 
+For T22 action-proof verification, use the
+[delivery and verification record](t22-action-proof-verification.md#verification-checkpoint)
+and the repository task-verification skill. Existing SQL contact admission,
+purpose-specific tables/keys/senders and finite cleanup paths are reused; there
+is no new migration, TTL, grant or activation switch. Preserve durable proof and
+budget state during restart and rollback. Never retry an unknown mutation or
+recreate a spent proof. Diagnostic Redis fixtures do not authorize runtime
+fallback from SQL. T22-C01 and T22A acceptance remain separate, T27 remains
+enforced, and T41C production activation stays blocked.
+
 This playbook describes MVP operating requirements and later Kubernetes designs,
 not deployed gates, executed acceptance or production approval.
 
