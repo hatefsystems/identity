@@ -18,13 +18,89 @@ import {
   setBrowserLocale,
   setBrowserTheme,
 } from './browser-localization.mjs';
-import { clean, newContext, noJavaScript, visit } from './web-portal.browser.mjs';
+import { freshTOTP, clean, newContext, noJavaScript, visit } from './web-portal.browser.mjs';
 
 const sessionRoute = '/api/v1/users/me';
 const loginRoute = '/api/v1/auth/login';
 const ready = (page) => page.getByTestId('portal-ready').waitFor();
 const fixtureAccount = (harness) =>
   harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
+
+async function mfaCompletion(browser, harness, locale, account, uncertain) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  try {
+    const page = await context.newPage();
+    await visit(page, harness.origin, '/login');
+    await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
+    await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
+    const primary = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === loginRoute && r.status() === 200
+    );
+    await page
+      .getByRole('button', { name: localizedText('Sign in with password'), exact: true })
+      .click();
+    await primary;
+    const code = await freshTOTP(harness, account);
+    await page.getByLabel(localizedText('Authenticator code'), { exact: true }).fill(code.code);
+    let calls = 0;
+    let interceptionFailed = false;
+    const interceptions = [];
+    const cdp = await context.newCDPSession(page);
+    cdp.on('Fetch.requestPaused', (event) => {
+      const task = (async () => {
+        try {
+          if (event.responseStatusCode === 204) {
+            calls++;
+            if (uncertain)
+              await cdp.send('Fetch.failRequest', {
+                requestId: event.requestId,
+                errorReason: 'Failed',
+              });
+            else await cdp.send('Fetch.continueRequest', { requestId: event.requestId });
+          } else {
+            if (event.responseStatusCode !== 401) interceptionFailed = true;
+            await cdp.send('Fetch.continueRequest', { requestId: event.requestId });
+          }
+        } catch {
+          interceptionFailed = true;
+        }
+      })();
+      interceptions.push(task);
+    });
+    await cdp.send('Fetch.enable', {
+      patterns: [{ urlPattern: '*/api/v1/auth/login/mfa', requestStage: 'Response' }],
+    });
+    await page.getByRole('button', { name: localizedText('Verify code'), exact: true }).click();
+    if (uncertain) {
+      await page
+        .getByLabel(localizedText('Authenticator code'), { exact: true })
+        .waitFor({ state: 'hidden' });
+      await page
+        .getByRole('button', { name: localizedText('Start a new sign-in'), exact: true })
+        .waitFor();
+      assert.equal(
+        await page.getByLabel(localizedText('Authenticator code'), { exact: true }).count(),
+        0
+      );
+      assert.equal(await page.getByTestId('portal-ready').count(), 0);
+      await page
+        .getByRole('button', { name: localizedText('Start a new sign-in'), exact: true })
+        .click();
+      await page.getByLabel(localizedText('Username'), { exact: true }).waitFor();
+    } else {
+      await page.waitForURL(harness.origin + '/dashboard');
+      await ready(page);
+    }
+    await Promise.all(interceptions);
+    assert.equal(interceptionFailed, false, 'MFA response interception failed');
+    await cdp.send('Fetch.disable');
+    assert.equal(calls, 1, 'MFA was retransmitted');
+    await clean(page, observed);
+  } finally {
+    await context.close();
+  }
+}
 
 async function watchPrivateMount(page) {
   await page.addInitScript(() => {
@@ -345,9 +421,19 @@ try {
     locale,
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
+    mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
+    uncertainMFA: harness.fixture('login-seed', {
+      scenario: 'password-only',
+      totp: true,
+      role: 'ordinary',
+    }),
   }));
   const locales = [];
-  for (const test of cases) locales.push(await journey(browser, harness, test.locale, test));
+  for (const test of cases) {
+    await mfaCompletion(browser, harness, test.locale, test.mfa, false);
+    await mfaCompletion(browser, harness, test.locale, test.uncertainMFA, true);
+    locales.push(await journey(browser, harness, test.locale, test));
+  }
   harness.assertHealthy();
   harness.assertPrivateLogs();
   const requests = harness.routeEvidence.get('GET ' + sessionRoute);

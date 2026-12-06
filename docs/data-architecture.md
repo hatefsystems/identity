@@ -1022,3 +1022,33 @@ The panel changes no schema, signed canonical bytes, stored hashes, retention po
 Lookup discloses only core event/reference/time/sequence metadata plus explicitly selected supported fields. It never returns the raw identity, blind index/version, full audit payload or action content. Each page retains the original high-water/observation and rechecks current retention/holds; empty results do not establish no historical activity, one real-world person or complete historical pepper coverage. Preservation presence flags observe current account/payload existence, including soft-deleted/unindexed/expired rows, not completeness. A lookup and a later hold are separate transactions.
 
 The external controlled intake record must retain the exact normalized create tuple for explicit recovery; the browser stores no durable drafts, identifiers, cursors or operation keys. Deploying or rolling back the panel never drops holds, contexts, tombstones, accepted audit/outbox intent or chain data and never resets policy clocks. Baseline audit/narrative/replay/ledger policy approval, privacy notices and ROPA/DPIA/DSAR duties remain operator gates; this boundary does not close Task 5.3/5.4/5.5 or add a Class C purge policy.
+
+
+### T21A durable factor completion
+
+Migration 16 establishes generation 1 for existing enrolled-factor history and
+advances the supported session policy to revision 2. Older SQL binaries reject
+the changed manifest; no Redis authority is imported. New successful MFA
+enrollment and actual removal advance the factor generation in their existing
+credential transaction. Unrelated authentication-version changes and envelope
+key rotation retain that generation. SQL factor-management/replacement routes
+remain closed until their owners integrate shared admission and replay.
+
+The T21A adapter reserves the exact handle and JKT through T16A before decrypting
+and matching the enrolled secret. It snapshots the generation under the account
+lock, then performs cryptography outside the transaction. Its deciding transaction
+uses policy/account/user/source/preauth order, reads the current generation and
+enabled state, inserts the shared accepted step and invokes `CompleteNormalTx`.
+The account lock serializes generation writers; no additional factor-row lock
+or new UPDATE grant is needed by the restricted session reader. Accepted-step
+uniqueness omits purpose, so an admitted step in another purpose conflicts.
+The finalizer rechecks live account/category/version/policy/key/claim and exact
+matcher/decision windows. Deferred graph checks and the earliest deadline are
+checked immediately before commit. Delivery material stays invocation-local.
+
+The migrator performs the initial backfill using its existing account-read
+privileges. Credential writers require INSERT/UPDATE on factor generations in
+addition to their current MFA mutation grants; the restricted SQL browser role
+retains SELECT only. Deployment role approval and fencing remain activation gates.
+Historical Redis login remains a separate unchanged authority mode; mixing old
+and new factor consumers in one activated installation is prohibited by CP02.

@@ -181,11 +181,11 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     <div ref={feedback} tabIndex={-1} className="focus:outline-none" role="status" aria-live="polite" aria-atomic="true">
       {notice ? message(notice) : state.stage === 'expired' ? t('login.expired') :
         state.stage === 'closed' ? t('login.closed') : state.stage === 'session' ? t('login.checkingSession') :
-          state.stage === 'mfa' ? t(sqlSessions ? 'login.mfaUnavailable' : 'login.mfaRequired') : null}
+          state.stage === 'mfa' ? t('login.mfaRequired') : null}
     </div>
     {hydrated && !terminal && <>
       {state.stage === 'credentials' && <PasswordCredentials submit={(username, password) => perform('password', password, username)} />}
-      {!sqlSessions && state.stage === 'mfa' && <TotpForm clearAfterSubmit clearWhenHidden submit={({ code }) => perform('mfa', code)} />}
+      {state.stage === 'mfa' && <TotpForm clearAfterSubmit clearWhenHidden submit={({ code }) => perform('mfa', code)} />}
     </>}
     {hydrated && state.stage !== 'credentials' && state.stage !== 'session' && <Button type="button" variant="outline"
       disabled={pending} onClick={restart} className="min-h-11 w-full">{t('login.restart')}</Button>}

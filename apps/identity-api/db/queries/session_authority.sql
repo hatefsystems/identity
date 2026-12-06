@@ -83,7 +83,7 @@ AND (sqlc.narg(subject)::uuid IS NULL OR s.account=sqlc.narg(subject)::uuid)
 AND (sqlc.narg(jkt)::bytea IS NULL OR p.key=sqlc.narg(jkt)::bytea)
 AND s.revoked IS NULL AND clock_timestamp() < least(s.idle_until,s.absolute_until,sqlc.arg(consumer_until)::timestamptz)
 AND u.status='active' AND u.deleted_at IS NULL AND u.is_mfa_enabled=p.requires_mfa
-AND p.category='ordinary' AND pol.rules_hash=sqlc.arg(policy_digest)::bytea AND pol.revision=1
+AND p.category='ordinary' AND pol.rules_hash=sqlc.arg(policy_digest)::bytea AND pol.revision=2
 AND NOT EXISTS (SELECT FROM public.user_roles r WHERE r.user_id=s.account)
 AND ((NOT p.requires_mfa AND c.mechanism='none') OR
     (p.requires_mfa AND c.mechanism='totp' AND EXISTS (SELECT FROM session_auth.factor_generation f
@@ -158,3 +158,10 @@ WHERE b.protected_until<=excluded.charged;
 -- name: RecordAcceptedStep :exec
 INSERT INTO session_auth.accepted_step(account,generation,step,accepted,valid_through,purpose,source_id)
 VALUES($1,$2,$3,$4,$5,$6,$7);
+
+-- name: CurrentTOTPGeneration :one
+SELECT generation FROM session_auth.factor_generation WHERE account=$1 AND enabled;
+
+-- name: AdvanceTOTPGeneration :exec
+INSERT INTO session_auth.factor_generation AS f(account,generation,enabled) VALUES($1,1,$2)
+ON CONFLICT(account) DO UPDATE SET generation=f.generation+1,enabled=excluded.enabled;

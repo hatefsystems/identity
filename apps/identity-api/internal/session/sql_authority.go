@@ -26,6 +26,9 @@ var policyManifest []byte
 // AuthorityDigest identifies the complete supported SQL admission policy.
 func AuthorityDigest() [32]byte { return sha256.Sum256(policyManifest) }
 
+// SQLPolicyRevision fences the integrated ordinary MFA policy.
+const SQLPolicyRevision int64 = 2
+
 const policyGuard int64 = 5400001
 const preauthCapacityGuard int64 = 5400002
 
@@ -73,6 +76,7 @@ type Metadata struct {
 type SQLDelivery struct {
 	Subject, SID           uuid.UUID
 	Cookie, Pending        string
+	PrimaryMethod          string
 	Expires, DecisionUntil time.Time
 }
 
@@ -128,7 +132,7 @@ func lockPolicy(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	d := AuthorityDigest()
-	if p.Revision != 1 || !bytes.Equal(p.RulesHash, d[:]) {
+	if p.Revision != SQLPolicyRevision || !bytes.Equal(p.RulesHash, d[:]) {
 		return ErrStoreUnavailable
 	}
 	return nil
@@ -179,7 +183,7 @@ func RejectSQLSource(ctx context.Context, primary PrimaryDB, account uuid.NullUU
 		if err != nil {
 			return err
 		}
-		if row.Account != account || row.PolicyRevision != 1 || row.State != "verifying" || owner == uuid.Nil || row.Reserved != optionalID(owner) {
+		if row.Account != account || row.PolicyRevision != SQLPolicyRevision || row.State != "verifying" || owner == uuid.Nil || row.Reserved != optionalID(owner) {
 			return ErrAccountIneligible
 		}
 		n, err := q.RejectSessionAttempt(ctx, db.RejectSessionAttemptParams{AttemptID: source, Reserved: optionalID(owner)})
@@ -264,7 +268,7 @@ func (a *SQLAuthority) DecidePrimaryTx(ctx context.Context, tx pgx.Tx, p Primary
 		return SQLDelivery{}, err
 	}
 	if src.State != "verifying" || p.Reservation == uuid.Nil || src.Reserved != optionalID(p.Reservation) ||
-		len(p.Key) != 32 || !bytes.Equal(src.Binding, p.SourceBinding) || !bytes.Equal(src.Key, p.Key) || src.PolicyRevision != 1 {
+		len(p.Key) != 32 || !bytes.Equal(src.Binding, p.SourceBinding) || !bytes.Equal(src.Key, p.Key) || src.PolicyRevision != SQLPolicyRevision {
 		return SQLDelivery{}, ErrAccountIneligible
 	}
 	boundMethod := src.Flow == "password" && p.Method == MethodPassword || src.Flow == "named" && p.Method == MethodPasskey
@@ -339,7 +343,7 @@ func (a *SQLAuthority) runFreshHook(ctx context.Context, tx pgx.Tx, result SQLDe
 	if a.FreshLoginHookTx == nil {
 		return nil
 	}
-	return a.FreshLoginHookTx(ctx, tx, FreshLogin{Account: result.Subject, Attempt: source, SID: result.SID, Version: version, PolicyRevision: 1, Verified: verified, Completed: completed})
+	return a.FreshLoginHookTx(ctx, tx, FreshLogin{Account: result.Subject, Attempt: source, SID: result.SID, Version: version, PolicyRevision: SQLPolicyRevision, Verified: verified, Completed: completed})
 }
 
 func earlier(a, b time.Time) time.Time {
@@ -401,7 +405,7 @@ func (a *SQLAuthority) CompleteNormalTx(ctx context.Context, tx pgx.Tx, subject,
 	if err != nil {
 		return SQLDelivery{}, err
 	}
-	if !p.RequiresMfa || !u.IsMfaEnabled || p.Account != subject || !bytes.Equal(p.Key, key) || p.PolicyRevision != 1 {
+	if !p.RequiresMfa || !u.IsMfaEnabled || p.Account != subject || !bytes.Equal(p.Key, key) || p.PolicyRevision != SQLPolicyRevision {
 		return SQLDelivery{}, ErrAccountIneligible
 	}
 	if err = a.eligible(ctx, q, u, p.Version); err != nil {

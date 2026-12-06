@@ -89,7 +89,7 @@ func (a *SQLAuthority) ReservePreauth(ctx context.Context, primary PrimaryDB, ha
 		if err != nil {
 			return err
 		}
-		if src.State != "pending" || src.Version == nil || src.PolicyRevision != 1 || !bytes.Equal(src.Key, key) || !u.IsMfaEnabled {
+		if src.State != "pending" || src.Version == nil || src.PolicyRevision != SQLPolicyRevision || !bytes.Equal(src.Key, key) || !u.IsMfaEnabled {
 			return ErrAccountIneligible
 		}
 		if err := a.eligible(ctx, q, u, *src.Version); err != nil {

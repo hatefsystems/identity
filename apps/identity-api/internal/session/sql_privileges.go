@@ -109,7 +109,7 @@ func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, moni
 	}
 	p, err := db.New(c).SessionAuthorityPolicy(ctx)
 	digest := AuthorityDigest()
-	if err != nil || p.Revision != 1 || !bytes.Equal(digest[:], p.RulesHash) {
+	if err != nil || p.Revision != SQLPolicyRevision || !bytes.Equal(digest[:], p.RulesHash) {
 		return ErrStoreUnavailable
 	}
 	return nil

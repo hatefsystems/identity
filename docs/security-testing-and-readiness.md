@@ -994,3 +994,48 @@ into current application acceptance.
 | Paths/anchors/tasks/invariants/commands   | Passed temporary Markdown-parser/current-target/source-range checker: no failures, 71 IDs/64 executable records/960 sections/512 criteria, 280 acyclic dependencies, complete index and local references. Manual documentation consistency completed; historical commands are not current runtime evidence. |
 | Mermaid                                   | Passed all three changed/new diagrams using owner-authorized isolated Mermaid 11.17.2/jsdom 27.4.0. No repository dependency or browser/database startup; syntax is not browser/physical/runtime acceptance.                                                                                                |
 | Runtime/local CI/security/manual/deployed | **Not Run**, intentionally outside documentation-only scope. No runtime, exploit, provider receipt, physical device, independent review or launch pass claimed.                                                                                                                                             |
+
+
+## T21A durable MFA completion
+
+Baseline: `0bc3b5d65a8e9348803f10300b2ad22870223ace` (main, merged
+[PR #17](https://github.com/hatefsystems/identity/pull/17)). The T21 checkpoint
+`5b7450fe94067f9cbbf87f318b91481e69774032` was rechecked against
+[run 47531664284](https://github.com/hatefsystems/identity/actions/runs/47531664284):
+33 successful jobs and only intentionally skipped publication. The clean task
+branch `t21a` starts from that main merge; no stacking is required.
+
+T16A reservation, shared code burn, primary-only transactions and finalizer are
+reused. T19A-C01 is recorded complete. CP02 permits ordinary integration while
+T16A-C01/T21-C01 stay open. T17A hardware and independent backup policy remains
+incomplete, so privileged admission is denied. T22A, T23A, T28B and T42 retain
+their owners. T27 stays enforced and T41C stays blocked.
+
+| Criterion/gate | Delivery and acceptance disposition |
+| --- | --- |
+| T21A-F01 | Implemented: actual software TOTP, shared account/generation/step claim and one normal finalizer transaction. Final-source verification pending. |
+| T21A-S01 | Implemented SQL-only authority, live generation/account checks and terminal uncertainty. Complete adversarial inventory remains required. |
+| T21A-U01 | Existing actual matcher/window and reservation/key-rotation vectors reused; final focused and hosted checks pending. |
+| T21A-I01 | Added real SQL-role/two-pool HTTP completion, restart via a new pool and persisted primary/TOTP truth assertions. Final-source verification pending. |
+| T21A-X01 | Added competing actual completions and both lost commit-acknowledgement outcomes. Broader post-wait, replacement and cross-purpose actual-consumer inventory remains required. |
+| T21A-B01 | Added bilingual real SQL TOTP completion and response-loss/explicit-restart browser cases using Chromium response interception. Final-source verification pending; independent native observations unavailable. |
+| T21A-D01 | Updated backlog, schema/policy/generation, API/client and this readiness record. Final reference check pending. |
+| T21A-C01 | Open. Mandatory evidence and independent review are incomplete. |
+| GATE01 | Open pending final source identities, complete applicable hosted inventory and task-specific adversarial evidence. |
+| GATE02 | Open pending combined source verification; existing strict cookies, nonce-backed DPoP, same-origin and intent guards retained. |
+| GATE03 | Open pending bilingual automated verification and independent native accessibility, zoom, app-switch/bfcache and qualified Persian review. |
+
+Development checks used Node 24.18.0/npm 11.21.0 and installed Go 1.26.10 with
+`GOTOOLCHAIN=local`; the host default Go 1.27.3 was excluded. Nx targets were
+resolved before checks. Focused package race tests passed before the policy
+revision change and therefore are not final-source evidence. Early disposable
+runs exposed a migrator-role backfill permission error and a revision-1 lookup
+predicate after the revision-2 policy fence; both were corrected. A browser
+interceptor initially used a separate TLS client; it now uses Chromium's pinned
+connection without reading bodies or credential headers. Failed/preliminary
+runs do not satisfy acceptance. The draft PR carries exact commit/run identities,
+observed final commands, counts, skips, generated fingerprints and teardown.
+
+Implementation is staged for disposable verification. Acceptance, merge
+readiness, deployment and production activation are not granted. T16A-C01,
+T21-C01 and T21A-C01 remain open until each mandatory criterion is observed.

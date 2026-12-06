@@ -56,6 +56,7 @@ These are current schema capabilities, not migrations implementing SEC01-SEC16.
 | 13      | `00013_reject_whitespace_only_email.sql`                |
 | 14      | `00014_session_authority.sql`                          |
 | 15      | `00015_contact_admission.sql`                          |
+| 16      | `00016_totp_generation.sql`                           |
 
 Current `migrate up` applies known packaged versions through 15 in
 `public.identity_schema_version`. ALL legacy `public.goose_db_version` targets

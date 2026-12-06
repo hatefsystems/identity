@@ -43,7 +43,7 @@ Discoverable-passkey sign-in issues normal browser sessions. Current, separately
 
 - `POST /api/v1/auth/login`: Current `{username,password}` sign-in when `LOGIN_ENABLED` and admitted username authority are configured. Supported password and admitted immutable username are required; populated fields alone are not authority. Returns normal `204` cookie only when full current policy permits, otherwise `{status:"mfa_required",preauthentication,expires_at}` without normal cookie.
 - `POST /api/v1/auth/login/code/request` and `POST /api/v1/auth/login/code/verify` are retired and not mounted (`404`), for both email and SMS, regardless of provider or password-login configuration. Clients must not retry, switch methods automatically or interpret an ownership-verification response as sign-in.
-- `POST /api/v1/auth/login/mfa`: Current `{preauthentication,code}` requires the original browser JKT and typed password or actual-UV passkey primary. The three-attempt Redis ceremony is bound to the original account and authentication version and expires within five minutes of primary verification. The six ASCII digits are verified against the account's enabled authenticator. Historical contact pending records are rejected before factor verification. Completion preserves primary evidence and `auth_time`, records the matcher time and accepted step, and checks current account and factor policy after the account lock. Normal cookie delivery requires a confirmed outcome before the original preauth deadline, matched-step expiry, and primary-based session ceiling. The staged SQL foundation keeps this route closed pending T21A's durable verifier, replay and completion integration. T28B owns backup completion.
+- `POST /api/v1/auth/login/mfa`: Current `{preauthentication,code}` requires the original browser JKT and typed password or actual-UV passkey primary. The three-attempt Redis ceremony is bound to the original account and authentication version and expires within five minutes of primary verification. The six ASCII digits are verified against the account's enabled authenticator. Historical contact pending records are rejected before factor verification. Completion preserves primary evidence and `auth_time`, records the matcher time and accepted step, and checks current account and factor policy after the account lock. Normal cookie delivery requires a confirmed outcome before the original preauth deadline, matched-step expiry, and primary-based session ceiling. In staged SQL mode the T21A adapter mounts this route only with explicitly provisioned shared versioned replay keys. Production activation remains closed. T28B owns backup completion.
 - `POST /api/v1/auth/logout`: Revokes the current live bound session and clears its cookie. Requires browser proof and matching session intent while a live session exists. Missing/expired-cookie logout remains an idempotent `204`, with exact Origin still required. Dependency failure is not successful revocation.
 
 #### First-Party Browser Boundary (Task 7.3)
@@ -1072,7 +1072,7 @@ session listing, owner-scoped revocation and logout. Successful direct login
 returns 204, a host-only Strict Secure HttpOnly cookie and single canonical UUID
 headers `X-Portal-Subject` and `X-Portal-Session`. An MFA-required primary
 returns the existing bounded preauthentication response. Public MFA completion
-requires T21A integration. Human OAuth, administration, repair, contact-code
+requires the T21A adapter and explicitly provisioned shared replay keys. Human OAuth, administration, repair, contact-code
 issuance and unintegrated protected operations are closed in this mode.
 
 A warm browser sends the original key, the public SID in `X-Portal-Session`
@@ -1083,3 +1083,27 @@ role, version, key and deadlines. HEAD has no body. Neither bootstrap request
 renews idle activity. A mismatch ends the handoff and clears private state.
 Only an explicit pre-handler DPoP nonce challenge permits one retry. A lost
 commit acknowledgement returns uncertainty and withholds all delivery material.
+
+
+### T21A SQL MFA completion
+
+The disposable SQL path uses the same MFA request and bounded error vocabulary.
+`SESSION_AUTHORITY_CODE_KEY` (32 bytes, canonical base64url) and
+`SESSION_AUTHORITY_CODE_VERSION` (positive integer) explicitly install the
+adapter. Both previous values may be supplied using
+`SESSION_AUTHORITY_PREVIOUS_CODE_KEY` and
+`SESSION_AUTHORITY_PREVIOUS_CODE_VERSION`. Every enabled consumer and replica
+must share the versions throughout rotation overlap. Keys and versions join
+the installation fingerprint. Missing keys leave the route unmounted; invalid
+or duplicate keys/versions reject startup. No environment is activated by this change.
+
+Reservation commits the original three-attempt charge and shared 90-second
+code burn. The actual enrolled secret is matched outside SQL locks with the
+policy's 30-second period and one-step drift. A final primary transaction claims
+`(account, factor generation, step)`, consumes that exact preauth and invokes
+T16A's normal finalizer. It preserves primary method, credential, actual UV and
+original authentication time. Decision and delivery retain their original bounds.
+A conclusive wrong code may release only its own claim. After a reserved match,
+an unavailable/failed final decision or unknown commit returns `outcome_unknown`
+without cookie or binding headers. No retry or reconciliation endpoint issues
+replacement authority. Other SQL TOTP consumers remain closed.

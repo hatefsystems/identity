@@ -23,6 +23,7 @@ type SQLLogin struct {
 	Admission *session.SQLAdmission
 	Authority *session.SQLAuthority
 	Usernames *username.Store
+	MFA       *SQLMFA
 }
 
 // Password reserves an admitted username attempt before verifying the password.
@@ -63,7 +64,7 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 			return err
 		}
 		q := db.New(tx)
-		p := db.BeginSessionAttemptParams{AttemptID: id, RequestHash: hash, Flow: "decoy", PolicyRevision: 1, Key: key, Binding: hash}
+		p := db.BeginSessionAttemptParams{AttemptID: id, RequestHash: hash, Flow: "decoy", PolicyRevision: session.SQLPolicyRevision, Key: key, Binding: hash}
 		if user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && user.PasswordHash != nil {
 			p.Flow = "password"
 			account = uuid.NullUUID{UUID: user.ID, Valid: true}
@@ -85,7 +86,7 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		if err = q.BeginSessionAttempt(ctx, p); err != nil {
 			return err
 		}
-		if _, err = q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: id, Owner: reservation, Jkt: key, Revision: 1}); err != nil {
+		if _, err = q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: id, Owner: reservation, Jkt: key, Revision: session.SQLPolicyRevision}); err != nil {
 			return err
 		}
 		return session.CheckDecisionDeadlineTx(ctx, tx, p.Deadline.Time)

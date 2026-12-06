@@ -1220,7 +1220,7 @@ introduced here, and unrelated development retains its own dependency policy.
 T21 consumes the verified T16A foundation under CP02's implementation-order
 rule. T16A-C01 remains dependent on the real T21A adapter. Existing T18 primary
 boundaries support this work without closing T18-wide acceptance. SQL public MFA
-completion stays closed. T21-C01 stays open for durable acceptance and
+completion requires explicitly provisioned shared replay keys; production activation stays closed. T21-C01 stays open for durable acceptance and
 independent native accessibility, zoom/navigation and Persian review. See
 [T21 implementation and evidence](../../docs/security-testing-and-readiness.md#t21-primary-bound-independent-mfa).
 
@@ -1228,7 +1228,7 @@ independent native accessibility, zoom/navigation and Persian review. See
 
 | Section                         | Requirement                                                                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T21A - Persist SQL MFA Completion and TOTP Replay. Status: Planned.                                                                                   |
+| ID/title                        | T21A - Persist SQL MFA Completion and TOTP Replay. Status: Implemented on t21a; verification pending; T21A-C01 open.                                                                                   |
 | Objective                       | Make TOTP unseen/consumption and full-policy completion durable under loss/restart.                                                                   |
 | Scope                           | Primary-SQL preauth/evidence completion, account/factor-generation/time-step replay claims and deciding session issuance.                             |
 | Explicit out of scope           | Redis-unseen fallback, broad token issuance, resetting auth_time or barrier through refresh, and TOTP-window loosening.                               |
@@ -1245,6 +1245,8 @@ independent native accessibility, zoom/navigation and Persian review. See
 | Completion criteria             | T21A-C01: GATE01/GATE02/GATE03 with durable replay/one-winner/failure evidence, not cache existence.                                                  |
 
 Implement the shared factor consumer against the verified T16A reservation and finalizer contract. Run ordinary full-policy integration jointly on the combined revision before T16A-C01 or T21A-C01 claims that path. T17A policy denial is usable for ordinary-path development. Privileged release and every other listed acceptance dependency remain separately gated.
+
+The [T21A delivery record](../../docs/security-testing-and-readiness.md#t21a-durable-mfa-completion) tracks the combined source, real TOTP adapter and outstanding acceptance. T21A-C01, T16A-C01 and T21-C01 remain open. T27 remains enforced and T41C remains blocked.
 
 ### T22
 

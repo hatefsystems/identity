@@ -632,6 +632,9 @@ func seedCredentialAccount(ctx context.Context, pool interface {
 		if err != nil || affected != 1 {
 			return fixtureAccount{}, errors.New("cannot enable fixture TOTP factor")
 		}
+		if err := db.New(tx).AdvanceTOTPGeneration(ctx, db.AdvanceTOTPGenerationParams{Account: userID, Enabled: true}); err != nil {
+			return fixtureAccount{}, errors.New("cannot initialize fixture TOTP generation")
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fixtureAccount{}, errors.New("cannot commit fixture account")
