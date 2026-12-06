@@ -162,7 +162,10 @@ func TestT22HTTPReplicasOneUseIntegration(t *testing.T) {
 	}
 	close(start)
 	aStatus, bStatus := <-result, <-result
-	if !(aStatus == 204 && bStatus == 403 || aStatus == 403 && bStatus == 204) {
+	if aStatus > bStatus {
+		aStatus, bStatus = bStatus, aStatus
+	}
+	if aStatus != 204 || bStatus != 403 {
 		t.Fatalf("two replicas returned %d/%d; want one authorized no-op", aStatus, bStatus)
 	}
 	digest := sha256.Sum256([]byte(proof))

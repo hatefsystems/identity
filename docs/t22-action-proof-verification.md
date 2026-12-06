@@ -23,14 +23,14 @@ was skipped. This historical result cannot satisfy any final T22 gate.
 
 No new action purpose or authentication method is admitted by this delivery.
 
-| Purpose            | Immutable target and consumption                                                                                                                   | Additional existing admission                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `account_deletion` | The earning account's deletion action; dedicated proof table and `ConsumeTx`                                                                       | Proof service only. Actual deletion-specific integration remains T30A.                                                                                       |
-| `password_change`  | The earning account's existing password slot at the earned security version; `ConsumePasswordChangeTx` in the actual password mutation transaction | Change only; add/remove require stronger authority. An authorized no-op still spends the proof.                                                              |
-| `first_passkey`    | One first-passkey enrollment start for the earning account; `ConsumeFirstPasskeyStartTx`                                                           | Zero passkeys and supported existing password. Existing contract is independent of `LOGIN_ENABLED`. Pending enrollment freezes its own credential challenge. |
-| `mfa_enrollment`   | One MFA-enrollment start for the earning account; `ConsumeMFAEnrollmentStartTx`                                                                    | Usable enabled password login, protected admitted username, no enabled/configured TOTP, no passkeys.                                                         |
-| `contact_change`   | Earning account plus exactly `email` or `phone`; `ConsumeContactStartTx`                                                                           | Usable password login/username. Separate SQL operation freezes and verifies the proposed new destination.                                                    |
-| `contact_remove`   | Earning account plus exactly `email` or `phone`; removal-specific `ConsumeContactStartTx`                                                          | Present-email removal remains blocked by T27.                                                                                                                |
+| Purpose                    | Immutable target and consumption                                                                                                                   | Additional existing admission                                                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `account_deletion`         | The earning account's deletion action; dedicated proof table and `ConsumeTx`                                                                       | Proof service only. Actual deletion-specific integration remains T30A.                                                                                       |
+| `password_change`          | The earning account's existing password slot at the earned security version; `ConsumePasswordChangeTx` in the actual password mutation transaction | Change only; add/remove require stronger authority. An authorized no-op still spends the proof.                                                              |
+| `first_passkey_enrollment` | One first-passkey enrollment start for the earning account; `ConsumeFirstPasskeyStartTx`                                                           | Zero passkeys and supported existing password. Existing contract is independent of `LOGIN_ENABLED`. Pending enrollment freezes its own credential challenge. |
+| `mfa_enrollment`           | One MFA-enrollment start for the earning account; `ConsumeMFAEnrollmentStartTx`                                                                    | Usable enabled password login, protected admitted username, no enabled/configured TOTP, no passkeys.                                                         |
+| `contact_change`           | Earning account plus exactly `email` or `phone`; `ConsumeContactStartTx`                                                                           | Usable password login/username. Separate SQL operation freezes and verifies the proposed new destination.                                                    |
+| `contact_remove`           | Earning account plus exactly `email` or `phone`; removal-specific `ConsumeContactStartTx`                                                          | Present-email removal remains blocked by T27.                                                                                                                |
 
 The first four fixed purposes are separate from the contact-management inventory.
 The target is not an arbitrary client-supplied account or factor. Contact target
@@ -138,7 +138,8 @@ T30A deletion authority, T38C UI, T42D failover or T41C activation.
 ## Verification checkpoint
 
 Local toolchain: Node `24.18.0`, npm `11.21.0`, Go `1.26.5` with
-`GOTOOLCHAIN=local`, Nx `23.1.0`, Linux amd64, CGO and GCC. The host default Go
+`GOTOOLCHAIN=local`, Nx `23.1.0`, Linux amd64, CGO and GCC
+`13.3.0` (Ubuntu `13.3.0-6ubuntu2~24.04.1`). The host default Go
 `1.27.3` was not used. Full pinned golangci-lint runs in the hosted quality job;
 the discovered host linter was not the required version and was not substituted.
 
@@ -178,7 +179,7 @@ before competing version/contact/lifecycle changes or proof expiry are released.
 The pre-claim-spend checkpoint passed 69 unique tests/subtests across actionproof and
 server, zero failures/skips, including all selected actual password HTTP tests.
 The owned run `09fe37eac4521027584a25b059108f22` confirmed complete teardown.
-After the claim-spend correction, the next focused pass again passed 69
+After the claim-spend correction, the next focused pass passed 71
 unique tests/subtests with zero failures/skips and complete owned teardown
 (run `81d4deec05afc833996f21e60012b834`). Integration-tagged vet passed for
 actionproof, contactcode and server. The final fixture/lockout/Redis-forgery pass passed 30 unique tests/subtests
@@ -202,6 +203,55 @@ is the sole expected skipped job. See the [verification skill](../.agents/skills
 | T22-B01   | N/A for the service. T38C owns pinned-target/fresh-confirmation/uncertain-replay UI. Browser regressions still require hosted evidence.                                                                              |
 | T22-D01   | Inventory, scope, API/data/operations and T22A/T28A boundaries recorded in this delivery.                                                                                                                            |
 | T22-C01   | Open. Final hosted verification and the inherited network-under-account-lock boundary conflict need resolution before closure.                                                                                       |
+
+## Source-bound checkpoint and delivery
+
+Implementation checkpoint: `3bdd05a35de84df4abe107f4d7b6967a8e9ddd70`.
+Pushed remote identity was confirmed. [Draft PR #19](https://github.com/hatefsystems/identity/pull/19)
+targets `main`; merge and deployment are not authorized.
+
+The shared T19A fault gate ran on that clean checkpoint with
+`ACCEPTANCE_RUN_ID=t22-3bdd05a-contact-faults`:
+
+```sh
+npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/t19a-faults.mjs"
+```
+
+It passed one race-enabled test, zero failures/skips, observing all eight planned
+transitions: Redis flush, corruption, eviction, restart, partition, failover,
+PostgreSQL stop and recovery. SQL proof and budget state were preserved;
+`cleanup.completed=true` and absence of the owned Docker resources were observed.
+This is shared-admission infrastructure evidence. It does not turn the retained
+legacy session mode into SQL authority or certify T42D recovery safety.
+
+| Input                         | Files                | SHA-256                                                            |
+| ----------------------------- | -------------------- | ------------------------------------------------------------------ |
+| Source inventory              | Repository inventory | `24899fd9702816ea0e257279ed82145f613fcc1df4229f4d62ab087cb5992a47` |
+| SQL generated Go              | 34                   | `bf1f44d0686e3b283f2e9aad6576814a4d2557319a49bab8b01b807422d039cb` |
+| Protobuf generated Go         | 4                    | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| Protobuf generated TypeScript | 3                    | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+
+The first [PR run](https://github.com/hatefsystems/identity/actions/runs/47657536704)
+and [exact-SHA dispatch](https://github.com/hatefsystems/identity/actions/runs/47657602192)
+failed integration-tagged lint: `staticcheck QF1001` on the new HTTP one-winner
+assertion. Its correction sorts the two response statuses and still requires
+exactly one `204` and one `403`. No production behavior or assertion is relaxed.
+These failed runs remain historical evidence, not final acceptance. Other jobs
+are allowed to finish; final verification of the correction is pending. The
+corrected assertion passed its focused real HTTP race again. All six HTTP
+replica/commit-fault tests and subtests also passed with `-race`, zero failures
+or skips, and complete teardown (run `59ca7c0897ab95a739ce44b6ce2733b8`).
+
+The Markdown formatter warned on all six pre-existing edited documents at both
+the baseline and checkpoint. The new T22 record is formatted; `git diff --check`
+and the live-tree documentation reference checker passed. Historical tables were
+not reformatted wholesale. No lint gate or suppression was changed.
+
+Next dependency work: assess T23 against its exact `T13, T14, T16` inputs.
+T22A is not an unconditional next executable task: its dependency cell also
+requires T17A, whose approved hardware/backup policy and actual device evidence
+remain separate prerequisites. The session-lock conflict requires an approved
+scope/dependency resolution; it is not silently assigned to an unready task.
 
 No capacity or production-performance certification is claimed. No production
 data was accessed; no deployment, merge, recovery activation or shared Redis
