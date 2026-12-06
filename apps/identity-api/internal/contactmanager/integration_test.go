@@ -38,7 +38,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 )
 
 // Only EVAL keys belonging to this fixture are rewritten. Production scripts,
@@ -228,9 +228,9 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "INSERT INTO webauthn_credentials(id,user_id,public_key,attestation_type,aaguid) VALUES($1,$2,$3,'none',$4)", []byte(uuid.NewString()), u.ID, []byte("fixture-public-key"), uuid.Nil); err != nil {
-		t.Fatal(err)
-	}
+	policy := testaccount.Policy(ctx, t, pool, cipher)
+	testaccount.AssignUsername(ctx, t, pool, policy, u)
+	testaccount.CreatePasskey(ctx, t, q, u.ID)
 	if email != nil {
 		proof, err := contactproof.Seal(ctx, cipher, u.ID, "email", *email, contactproof.EmailLink, time.Now().Add(-time.Minute), contactproof.OriginRegistration)
 		if err != nil {
@@ -281,7 +281,7 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(Deps{DB: pool, Queries: q, Sessions: sessions, Cipher: cipher, Indexer: indexer, Codes: codes})
+	svc, err := New(Deps{DB: pool, Queries: q, Sessions: sessions, Cipher: cipher, Indexer: indexer, Codes: codes, Policy: policy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1228,39 +1228,8 @@ func (f managerFixture) passwordProofs(t *testing.T) *actionproof.Service {
 	if _, err := f.pool.Exec(f.ctx, "UPDATE users SET password_hash=$2 WHERE id=$1", f.user.ID, hash); err != nil {
 		t.Fatal(err)
 	}
-	normalizer, err := username.New(username.Policy{ID: uuid.New(), Normalization: username.NormalizationV1, MinLetters: 1, MaxCodePoints: 40, Folds: []username.Fold{{From: "\u064a", To: "\u06cc"}, {From: "\u0643", To: "\u06a9"}, {From: "\u0624", To: "\u0648"}, {From: "\u0626", To: "\u06cc"}}, ReservedNames: []string{}}, `[\x{0621}-\x{06CC}]+`, bytes.Repeat([]byte{0x71}, 32), "contactmanager-fixture-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := normalizer.Authority()
-	for _, stmt := range []struct {
-		sql  string
-		args []any
-	}{{"INSERT INTO username_policy_artifacts(policy_id,fingerprint,artifact) VALUES($1,$2,$3)", []any{a.PolicyID, a.Fingerprint[:], normalizer.CanonicalArtifact()}}, {"INSERT INTO username_lookup_keys(key_id,key_verifier) VALUES($1,$2)", []any{a.KeyID, a.KeyVerifier[:]}}, {"UPDATE username_active_policy SET policy_id=$1,fingerprint=$2,epoch=1,key_id=$3,key_verifier=$4,admission_state='open' WHERE singleton", []any{a.PolicyID, a.Fingerprint[:], a.KeyID, a.KeyVerifier[:]}}} {
-		if _, err := f.pool.Exec(f.ctx, stmt.sql, stmt.args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	names, err := username.NewStore(f.pool, f.service.deps.Cipher, normalizer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, err := normalizer.Normalize("\u0645\u0627\u0644\u06a9")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := f.pool.BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rollback(f.ctx, tx)
-	if err := names.Assign(f.ctx, tx, f.user.ID, f.sess.AuthVersion, value); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(f.ctx); err != nil {
-		t.Fatal(err)
-	}
-	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names}
+	policy := f.service.deps.Policy
+	policy.PasswordLoginEnabled = true
 	f.service.deps.Policy = policy
 	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{10}, 32), ContactChangeEmail: f.delivery, ContactRemovalEmail: f.delivery, ContactOwnershipEmail: f.delivery}, f.store, nil)
 	if err != nil {
@@ -1357,5 +1326,87 @@ func TestContactManagerSingleUseSQLProofRollbackStartAndFrozenFinishIntegration(
 				t.Fatal("proof-authorized contact changed auth/lifecycle more than once")
 			}
 		})
+	}
+}
+
+func TestT23CompetingEmailAndPhoneRemovalPreservesVerifiedContactIntegration(t *testing.T) {
+	f := realManager(t, true)
+	destination := randomPhone()
+	started := f.start(t, contactproof.Phone, destination)
+	if _, err := f.service.Finish(f.ctx, f.sess, contactproof.Phone, started.VerificationID, f.delivery.code(destination)); err != nil {
+		t.Fatal(err)
+	}
+	current := f.freshSession(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 8*time.Second)
+	defer cancel()
+	otherPool, err := pgxpool.NewWithConfig(ctx, f.pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(otherPool.Close)
+	otherDeps := f.service.deps
+	otherDeps.DB, otherDeps.Queries = otherPool, db.New(otherPool)
+	other, err := New(otherDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(ctx, blocker)
+	if err := pglock.LockAccount(ctx, blocker, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	pid := blocker.Conn().PgConn().PID()
+	phoneResult, emailResult := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := f.service.Remove(ctx, current, contactproof.Phone, f.grant(current))
+		phoneResult <- err
+	}()
+	go func() {
+		_, err := other.Remove(ctx, current, contactproof.Email, f.grant(current))
+		emailResult <- err
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var queued int
+		err := otherPool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event='advisory' AND $1::integer=ANY(pg_blocking_pids(pid))`, pid).Scan(&queued)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued == 2 {
+			break
+		}
+		select {
+		case err := <-phoneResult:
+			t.Fatal("phone removal did not wait on the account mutex", err)
+		case err := <-emailResult:
+			t.Fatal("email removal did not wait on the account mutex", err)
+		case <-ctx.Done():
+			t.Fatal("competing removals did not enter PostgreSQL contention")
+		case <-ticker.C:
+		}
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-phoneResult; err != nil {
+		t.Fatal("safe removal must commit", err)
+	}
+	if err := <-emailResult; !errors.Is(err, ErrEmailRemovalUnavailable) && !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("competing email removal escaped the T27 gate or version fence", err)
+	}
+	q := db.New(otherPool)
+	user, err := q.GetUserByID(ctx, f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := contactproof.Read(ctx, q, f.service.deps.Cipher, user.ID, contactproof.Email)
+	if err != nil || proof == nil || user.Email == nil || proof.Destination != *user.Email ||
+		len(user.PhoneEncrypted) != 0 || user.AuthVersion != current.AuthVersion+1 {
+		t.Fatal("competing requests did not preserve the retained verified contact and version", err)
 	}
 }

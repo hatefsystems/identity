@@ -400,6 +400,10 @@ safe consumer recovery merely because the restricted cookie cannot open the port
 
 #### Security Mutation Commit And Session Lifetime (T23)
 
+The account-locked resulting-state decision applies to real password, passkey,
+TOTP and contact changes. Policy conflicts can return `409 last_verified_contact`,
+`409 last_credential` or `409 last_factor`. See the [writer inventory and verification](t23-resulting-state-verification.md).
+
 Successful passkey enrollment/removal, actual TOTP enable/disable, and verified-phone/evidence replacement/removal advance `auth_version` once in the deciding transaction. They preserve `lifecycle_revision` and invalidate existing session/token/grant authority, including the initiating browser session. Admission captures the version; the transaction rechecks active status and that captured version under the shared account lock. Pending ceremonies, grants or requests admitted under an older version cannot finish later. Cosmetic credential renames do not revoke authority. True no-ops do not advance the version or revoke sessions.
 
 The committed handler marks self-invalidating success before response release; session middleware does not attempt to renew now-invalid authority or replace that successful result with a refresh/activity failure. `X-Identity-Auth-Invalidated: true` on a marked successful response is outcome metadata only, never authentication authority. The portal strictly decodes a successful mutation, clears private authority, and presents a whole localized saved-outcome message with one explicit return-to-login link. It does not fetch the old session again, automatically log out/replay, or reinterpret a later `401` as a failed mutation. Phone/TOTP no-op successes are unmarked and retain authority. Restricted recovery enrollment retains its existing single `next: login` outcome rather than adding a second redirect. Lost/unreadable responses remain uncertain, not confirmed success.

@@ -24,6 +24,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
@@ -123,7 +124,7 @@ func newPasswordDatabaseFixture(t *testing.T) passwordDatabaseFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return passwordDatabaseFixture{ctx, pool, accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names}}
+	return passwordDatabaseFixture{ctx, pool, accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names, ContactCipher: cipher}}
 }
 
 func (f passwordDatabaseFixture) account(t *testing.T, name int) (db.User, session.Session, *Service) {
@@ -133,9 +134,8 @@ func (f passwordDatabaseFixture) account(t *testing.T, name int) (db.User, sessi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.CreateWebauthnCredential(f.ctx, db.CreateWebauthnCredentialParams{ID: []byte(uuid.NewString()), UserID: user.ID, PublicKey: []byte("fixture-presence-only"), AttestationType: "none", UserPresent: true, UserVerified: true}); err != nil {
-		t.Fatal(err)
-	}
+	testaccount.CreatePasskey(f.ctx, t, q, user.ID)
+	testaccount.VerifyEmail(f.ctx, t, q, f.policy.ContactCipher, user)
 	if name > 0 {
 		value, err := f.policy.Usernames.Normalizer().Normalize(strings.Repeat("\u0633", name))
 		if err != nil {

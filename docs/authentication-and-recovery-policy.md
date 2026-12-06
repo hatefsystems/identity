@@ -340,3 +340,7 @@ conformity. Password-length/blocklist/cost/profile and lookup-secret binding
 requirements need specific assessment before any NIST/ASVS claim. A privileged
 Hatef label alone does not establish NIST AAL3, validated cryptographic modules,
 attestation provenance, backup independence or an RP's FAL responsibilities.
+
+The [T23 resulting-state policy](t23-resulting-state-verification.md) preserves
+a verified current contact during credential and contact management. T27A
+separately determines recovery eligibility for each verified destination.

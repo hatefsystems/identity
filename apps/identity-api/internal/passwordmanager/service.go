@@ -173,7 +173,7 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 		preflightCancel()
 		return false, ErrUnavailable
 	}
-	authority, err := s.deps.Policy.Guard(preflightCtx, preflight)
+	authority, err := s.deps.Policy.ManagementGuard(preflightCtx, preflight)
 	rollback(preflightCtx, preflight)
 	preflightCancel()
 	if err != nil {
@@ -204,7 +204,7 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 		return false, ErrUnavailable
 	}
 	defer rollback(ctx, tx)
-	currentAuthority, err := s.deps.Policy.Guard(ctx, tx)
+	currentAuthority, err := s.deps.Policy.ManagementGuard(ctx, tx)
 	if err != nil {
 		return false, err
 	}
@@ -233,15 +233,15 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 			return false, err
 		}
 	}
-	current.PasswordHash = proposed
-	state, err := s.deps.Policy.Read(ctx, tx, current, currentAuthority)
+	currentState, err := s.deps.Policy.ReadManagement(ctx, tx, current, currentAuthority)
 	if err != nil {
 		return false, err
 	}
+	state := currentState.WithPassword(proposed)
 	if operation != "remove" && !state.Password {
 		return false, ErrConflict
 	}
-	if err := state.Check(); err != nil {
+	if err := state.CheckResulting(); err != nil {
 		return false, err
 	}
 	if auth.Grant != nil {

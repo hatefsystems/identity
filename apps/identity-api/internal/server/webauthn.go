@@ -16,6 +16,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/google/uuid"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
@@ -667,6 +668,12 @@ func (s *Server) writeWebAuthnRegistrationError(w http.ResponseWriter, op string
 		errors.Is(err, webauthn.ErrRegistrationUnauthorized),
 		errors.Is(err, stepup.ErrNoGrant), errors.Is(err, stepup.ErrInvalidGrant), errors.Is(err, stepup.ErrGrantConsumed), errors.Is(err, stepup.ErrGrantNotForSession):
 		writeJSON(w, http.StatusForbidden, webauthnErrorResponse{Error: "insufficient_user_authentication"})
+	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):
+		writeJSON(w, http.StatusConflict, webauthnErrorResponse{Error: "last_verified_contact"})
+	case errors.Is(err, accountpolicy.ErrLastCredential):
+		writeJSON(w, http.StatusConflict, webauthnErrorResponse{Error: "last_credential"})
+	case errors.Is(err, accountpolicy.ErrLastFactor):
+		writeJSON(w, http.StatusConflict, webauthnErrorResponse{Error: "last_factor"})
 	case errors.Is(err, webauthn.ErrEnrollmentInProgress):
 		writeJSON(w, http.StatusConflict, webauthnErrorResponse{Error: "enrollment_in_progress"})
 	case errors.Is(err, actionproof.ErrOutcomeUnknown), errors.Is(err, webauthn.ErrRegistrationOutcomeUnknown):
@@ -736,6 +743,8 @@ func (s *Server) writeWebAuthnDeleteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, webauthn.ErrCredentialNotFound):
 		writeJSON(w, http.StatusNotFound, webauthnErrorResponse{Error: "credential_not_found"})
+	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):
+		writeJSON(w, http.StatusConflict, webauthnErrorResponse{Error: "last_verified_contact"})
 	case errors.Is(err, webauthn.ErrLastCredential):
 		writeJSON(w, http.StatusConflict, webauthnErrorResponse{Error: "last_credential"})
 	case errors.Is(err, webauthn.ErrLastFactor):

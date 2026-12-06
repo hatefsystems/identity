@@ -218,6 +218,12 @@ func run(args []string) error {
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND email LIKE $2)`, userID, "%@"+runID+".example.test").Scan(&owned); err != nil || !owned {
 		return errors.New("subject does not belong to this fixture run")
 	}
+	if args[0] == "protect-management" {
+		if err := protectManagementFixture(ctx, pool, userID); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]bool{"protected": true})
+	}
 	if args[0] == "email-absent" {
 		if err := seedMobileOnlyContact(ctx, pool, userID, runID); err != nil {
 			return err

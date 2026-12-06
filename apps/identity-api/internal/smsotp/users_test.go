@@ -21,6 +21,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
 type userTestDatabase struct {
@@ -122,6 +123,31 @@ func (tx *userTestTx) Rollback(ctx context.Context) error {
 	tx.rollbackDetached = ok && ctx.Err() == nil && time.Until(deadline) <= 5*time.Second
 	return nil
 }
+
+type testPhonePolicy struct{ store *PostgresUserStore }
+
+func (testPhonePolicy) ManagementGuard(context.Context, pgx.Tx) (username.GuardAuthority, error) {
+	return username.GuardAuthority{}, nil
+}
+
+func (p testPhonePolicy) ReadManagement(ctx context.Context, tx pgx.Tx, user db.User, _ username.GuardAuthority) (accountpolicy.ManagementState, error) {
+	state := accountpolicy.ManagementState{Username: "username", State: accountpolicy.State{Passkeys: 1}}
+	var err error
+	if user.Email != nil {
+		state.Email, err = contactproof.Read(ctx, db.New(tx), p.store.cipher, user.ID, contactproof.Email)
+		if err != nil && !errors.Is(err, contactproof.ErrInvalid) {
+			return state, err
+		}
+	}
+	if len(user.PhoneEncrypted) != 0 {
+		state.Phone, err = contactproof.Read(ctx, db.New(tx), p.store.cipher, user.ID, contactproof.Phone)
+		if err != nil && !errors.Is(err, contactproof.ErrInvalid) {
+			return state, err
+		}
+	}
+	return state, nil
+}
+
 func userStoreFixture(t *testing.T) (*PostgresUserStore, *userTestTx) {
 	t.Helper()
 	tx := &userTestTx{status: "active", version: 7, count: 1, evidence: map[string][]byte{}}
@@ -129,6 +155,7 @@ func userStoreFixture(t *testing.T) (*PostgresUserStore, *userTestTx) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.policy = testPhonePolicy{store: s}
 	return s, tx
 }
 func smsTestCipher(t *testing.T) *envelope.Encryptor {
@@ -198,7 +225,7 @@ func TestSMSPostgresStoreLocksBeforeFencedConditionalWrite(t *testing.T) {
 		}
 		wantSteps := 6
 		if remove {
-			wantSteps = 5
+			wantSteps = 4
 		}
 		if err != nil || len(tx.steps) != wantSteps || tx.steps[0] != "lock" || tx.steps[1] != "read" || tx.commits != 1 || !tx.rollbackDetached {
 			t.Fatalf("unfenced ordering: %v %+v", err, tx)
@@ -286,14 +313,14 @@ func TestSMSPhoneRemovalRequiresExactVerifiedEmail(t *testing.T) {
 				s.cipher = nil
 			}
 			changed, err := s.RemovePhoneIfCurrent(context.Background(), id, 7)
-			if condition == "unknown" || condition == "verified_email" {
+			if condition == "verified_email" {
 				if err != nil || !changed || strings.Count(strings.Join(tx.steps, ","), "revoke") != 1 {
 					t.Fatalf("authorized removal not revoked once: %v %v", err, tx.steps)
 				}
 				return
 			}
 			want := ErrUnavailable
-			if condition == "populated_email" || condition == "no_email" {
+			if condition != "phone_dependency" && condition != "email_dependency" {
 				want = accountpolicy.ErrLastVerifiedContact
 			}
 			if changed || !errors.Is(err, want) || tx.commits != 0 {
@@ -372,6 +399,10 @@ func TestSMSPhoneCommittedMarkerExcludesNoopRejectionAndRollback(t *testing.T) {
 			tx.phone, tx.index = encrypted, new("index")
 			if operation == "same" || operation == "reject" {
 				tx.evidence[contactproof.Phone] = proof
+			}
+			if operation == "remove" {
+				tx.email = new("current@example.invalid")
+				tx.evidence[contactproof.Email] = smsTestProof(t, s.cipher, id, contactproof.Email, *tx.email)
 			}
 			if operation == "absent" {
 				tx.phone, tx.index, tx.count = nil, nil, 0

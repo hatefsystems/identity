@@ -255,9 +255,14 @@ No production data or live provider receipt is involved. T27 stays enforced,
 T16A-C01 remains open pending T21A, and T41C stays blocked. This work does not
 activate the SQL session authority or implement downstream recovery/issuance.
 
+## T23 Resulting-State Security
+
+The [T23 implementation checkpoint](t23-resulting-state-verification.md) records
+resulting-state coverage and the open T23-C01 evidence requirements.
+
 ## T22 Scoped Sensitive Action Proofs
 
-T22 implementation and verification are in progress on `t22`; T22-C01 remains
+T22 implementation merged through PR #19. T22-C01 remains
 open. The [source and criterion record](t22-action-proof-verification.md) contains
 the admitted purpose/account matrix, assessed gaps, actual PostgreSQL-backed
 proof and HTTP fixtures, independent replica race, wire-level lost-COMMIT tests,

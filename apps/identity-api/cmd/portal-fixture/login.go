@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
@@ -98,11 +100,7 @@ func loginFixture(ctx context.Context, pool *pgxpool.Pool, runID, action string,
 		return nil, err
 	}
 	id := uuid.MustParse(account.UserID)
-	name := ""
-	alphabet := []rune{0x0627, 0x0628, 0x062a, 0x062b, 0x062c, 0x062d, 0x062e, 0x062f}
-	for _, b := range id {
-		name += string(alphabet[int(b)%len(alphabet)])
-	}
+	name := fixtureUsername(id)
 	phone := fmt.Sprintf("+989%09d", binary.BigEndian.Uint64(id[:8])%1_000_000_000)
 	secret := ""
 	var hash *string
@@ -171,4 +169,53 @@ func loginFixture(ctx context.Context, pool *pgxpool.Pool, runID, action string,
 		return nil, errors.New("cannot capture post-grant authority")
 	}
 	return loginAccount{account, name, secret, phone, version, input.TOTP || len(roles) > 0}, nil
+}
+
+// protectManagementFixture gives a run-owned passkey fixture the protected
+// identity its factor-management journey exercises.
+func protectManagementFixture(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) error {
+	cipher, err := fixtureEncryptor()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadUsername()
+	if err != nil || !cfg.Enabled {
+		return errors.New("management fixture requires admitted username authority")
+	}
+	names, err := username.NewStore(pool, cipher, cfg.Normalizer)
+	if err != nil {
+		return err
+	}
+	value, err := names.Normalizer().Normalize(fixtureUsername(id))
+	if err != nil {
+		return err
+	}
+	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := names.Guard(ctx, tx); err != nil {
+			return err
+		}
+		q := db.New(tx)
+		user, err := q.GetUserByID(ctx, id)
+		if err != nil || user.Email == nil {
+			return errors.New("management fixture requires current email")
+		}
+		if err := names.Assign(ctx, tx, id, user.AuthVersion, value); err != nil {
+			return err
+		}
+		proof, err := contactproof.Seal(ctx, cipher, id, contactproof.Email, *user.Email, contactproof.EmailLink, time.Now(), contactproof.OriginRegistration)
+		if err != nil {
+			return err
+		}
+		defer clear(proof)
+		return q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: id, Channel: contactproof.Email, EvidenceEncrypted: proof})
+	})
+}
+
+func fixtureUsername(id uuid.UUID) string {
+	var name strings.Builder
+	alphabet := []rune{0x0627, 0x0628, 0x062a, 0x062b, 0x062c, 0x062d, 0x062e, 0x062f}
+	for _, b := range id {
+		name.WriteRune(alphabet[int(b)%len(alphabet)])
+	}
+	return name.String()
 }

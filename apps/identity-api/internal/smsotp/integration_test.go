@@ -26,9 +26,11 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 )
 
 type smsIntegrationFixture struct {
+	policy accountpolicy.Policy
 	ctx    context.Context
 	pool   *pgxpool.Pool
 	redis  *redis.Client
@@ -112,7 +114,9 @@ func smsIntegration(t *testing.T) smsIntegrationFixture {
 		defer stop()
 		_ = client.Del(cleanup, lockoutKey(phone)).Err()
 	})
-	return smsIntegrationFixture{ctx, pool, client, store, users, phone, cipher}
+	policy := testaccount.Policy(ctx, t, pool, cipher)
+	users.SetAccountPolicy(policy)
+	return smsIntegrationFixture{policy, ctx, pool, client, store, users, phone, cipher}
 }
 func (f smsIntegrationFixture) user(t *testing.T) db.User {
 	t.Helper()
@@ -120,10 +124,15 @@ func (f smsIntegrationFixture) user(t *testing.T) db.User {
 	if err != nil {
 		t.Fatal(err)
 	}
+	testaccount.AssignUsername(f.ctx, t, f.pool, f.policy, u)
+	testaccount.CreatePasskey(f.ctx, t, db.New(f.pool), u.ID)
 	return u
 }
 func (f smsIntegrationFixture) service(t *testing.T, users UserStore, enc Encryptor) (*Service, *fakeSender) {
 	t.Helper()
+	if postgres, ok := users.(*PostgresUserStore); ok {
+		postgres.SetAccountPolicy(f.policy)
+	}
 	sender := &fakeSender{}
 	s, err := New(Config{HashPepper: []byte(strings.Repeat("p", 32))}, users, enc, &fakeIndexer{}, &fakeLimiter{calls: map[string]int{}}, f.store, sender)
 	if err != nil {
@@ -359,6 +368,7 @@ func TestSMSPhoneRemovalVersusVerifiedReplacementIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			other.SetAccountPolicy(f.policy)
 			start := make(chan struct{})
 			removed := make(chan bool, 1)
 			removeErr := make(chan error, 1)
@@ -416,7 +426,7 @@ func TestSMSUnknownPhoneProvenanceRepairRequiresNewBoundEvidenceIntegration(t *t
 	if err := q.PutContactVerificationEvidence(f.ctx, db.PutContactVerificationEvidenceParams{UserID: u.ID, Channel: contactproof.Phone, EvidenceEncrypted: smsTestProof(t, f.cipher, uuid.New(), contactproof.Phone, oldPhone)}); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := f.users.RemovePhoneIfCurrent(f.ctx, u.ID, u.AuthVersion); changed || !errors.Is(err, ErrUnavailable) {
+	if changed, err := f.users.RemovePhoneIfCurrent(f.ctx, u.ID, u.AuthVersion); changed || !errors.Is(err, accountpolicy.ErrLastVerifiedContact) {
 		t.Fatal("unreadable provenance silently permitted removal")
 	}
 	s, sender := f.service(t, f.users, f.cipher)
@@ -495,6 +505,7 @@ func TestSMSPhoneMutationRollbackPreservesAuthorityAndEvidenceIntegration(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
+				users.SetAccountPolicy(f.policy)
 				if operation == "replace" {
 					s, sender := f.service(t, users, f.cipher)
 					id := f.challenge(t, s, u)

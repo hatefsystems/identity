@@ -169,7 +169,7 @@ func operatorTestActions(t *testing.T, f *adminIntegration, reject bool, retenti
 
 func TestAdminOperatorPrimaryCredentialAndConfiguredFactorIntegration(t *testing.T) {
 	f, actions := newRoleProtectionFixture(t)
-	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}
+	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}
 	for _, tc := range []struct {
 		name, credential, mutation string
 		totp, enabled              bool
@@ -237,7 +237,7 @@ func TestAdminOperatorPrimaryCredentialAndConfiguredFactorIntegration(t *testing
 
 func TestAdminOperatorGrantVersusLastPasskeyRemovalIntegration(t *testing.T) {
 	f, _ := newRoleProtectionFixture(t)
-	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}
+	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}
 	for _, ordering := range []string{"grant_first", "removal_first"} {
 		t.Run(ordering, func(t *testing.T) {
 			a := f.account(t, "dual", false)

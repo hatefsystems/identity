@@ -44,7 +44,7 @@ import (
 // (8-byte) value generated with crypto/rand, per docs/architecture.md
 // ("Anonymized user.id Mapping") and docs/api-design.md §1.3. It is well within
 // the spec's 64-byte maximum for a user handle.
-const userHandleByteLen = 8
+const userHandleByteLen = accountpolicy.PasskeyHandleSize
 
 // Config carries the Relying Party settings and ceremony policy for the
 // WebAuthn service. Values originate from the environment (see

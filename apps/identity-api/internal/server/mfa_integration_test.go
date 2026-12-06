@@ -41,6 +41,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
@@ -157,7 +158,9 @@ func TestIntegrationCredentialMutationSessionFences(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	pool := openRecoveryHandlerIntegrationPool(ctx, t)
+	_, pool, _ := phoneIntegrationServices(t)
+	cipher := phoneIntegrationCipher(t)
+	policy := testaccount.Policy(ctx, t, pool, cipher)
 	for _, operation := range []string{"recovery", "setup", "enable", "disable"} {
 		for _, ordering := range []string{"revocation_first", "fresh", "mutation_first"} {
 			t.Run(operation+"/"+ordering, func(t *testing.T) {
@@ -178,9 +181,9 @@ func TestIntegrationCredentialMutationSessionFences(t *testing.T) {
 					}
 				})
 				// Factor maintenance must retain an independently usable primary credential.
-				if _, err := pool.Exec(ctx, `INSERT INTO webauthn_credentials(id,user_id,public_key,attestation_type,aaguid) VALUES($1,$2,$3,'none',$4)`, []byte(uuid.NewString()), user.ID, []byte("fixture-public-key"), uuid.Nil); err != nil {
-					t.Fatal(err)
-				}
+				testaccount.AssignUsername(ctx, t, pool, policy, user)
+				testaccount.VerifyEmail(ctx, t, q, cipher, user)
+				testaccount.CreatePasskey(ctx, t, q, user.ID)
 				browser := newPortalTestClient(t, testPortalOrigin)
 				codec, err := session.NewCookieCodec(session.CookieConfig{Name: "session", TTL: time.Hour})
 				if err != nil {
@@ -192,11 +195,12 @@ func TestIntegrationCredentialMutationSessionFences(t *testing.T) {
 					t.Fatal(err)
 				}
 				current, cookies := browser.issueSession(t, manager, session.IssueParams{UserID: user.ID.String(), AuthVersion: user.AuthVersion, AuthVersionSet: true})
-				initialMFA, err := mfa.New(mfa.Config{}, q, &mfaTestEncryptor{}, mfa.WithTransacter(pool))
+				initialMFA, err := mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(pool))
 				if err != nil {
 					t.Fatal(err)
 				}
 				initialMFA.SetSessions(manager)
+				initialMFA.SetAccountPolicy(policy)
 				pending, err := initialMFA.GenerateSetup(ctx, current, mfaAuthorizationForSession(current, mfa.AuthorizationWebAuthnUV))
 				if err != nil {
 					t.Fatal(err)
@@ -251,10 +255,11 @@ func TestIntegrationCredentialMutationSessionFences(t *testing.T) {
 						close(barrier.release)
 					}
 				}()
-				mfaService, err := mfa.New(mfa.Config{}, q, &mfaTestEncryptor{}, mfa.WithTransacter(barrier))
+				mfaService, err := mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(barrier))
 				if err != nil {
 					t.Fatal(err)
 				}
+				mfaService.SetAccountPolicy(policy)
 				recoveryService, err := recovery.New(recovery.Config{}, q, recovery.WithTransacter(barrier))
 				if err != nil {
 					t.Fatal(err)
@@ -401,11 +406,13 @@ func (tx mfaRollbackTx) Commit(context.Context) error { return errMfaForcedRollb
 func TestTOTPChangesRollbackFactorPendingAndAuthorityIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	pool := openRecoveryHandlerIntegrationPool(ctx, t)
+	_, pool, _ := phoneIntegrationServices(t)
+	cipher := phoneIntegrationCipher(t)
+	policy := testaccount.Policy(ctx, t, pool, cipher)
 	q := db.New(pool)
 	for _, operation := range []string{"enable", "disable"} {
 		t.Run(operation, func(t *testing.T) {
-			user, err := q.CreateUser(ctx, db.CreateUserParams{Status: "active"})
+			user, err := q.CreateUser(ctx, db.CreateUserParams{Email: new(uuid.NewString() + "@mutation.invalid"), Status: "active"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -420,10 +427,10 @@ func TestTOTPChangesRollbackFactorPendingAndAuthorityIntegration(t *testing.T) {
 					t.Error("owned MFA rollback account teardown failed")
 				}
 			})
-			if _, err := pool.Exec(ctx, `INSERT INTO webauthn_credentials(id,user_id,public_key,attestation_type,aaguid) VALUES($1,$2,$3,'none',$4)`, []byte(uuid.NewString()), user.ID, []byte("fixture-public-key"), uuid.Nil); err != nil {
-				t.Fatal(err)
-			}
-			svc, err := mfa.New(mfa.Config{}, q, &mfaTestEncryptor{}, mfa.WithTransacter(pool))
+			testaccount.AssignUsername(ctx, t, pool, policy, user)
+			testaccount.VerifyEmail(ctx, t, q, cipher, user)
+			testaccount.CreatePasskey(ctx, t, q, user.ID)
+			svc, err := mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(pool))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -438,6 +445,7 @@ func TestTOTPChangesRollbackFactorPendingAndAuthorityIntegration(t *testing.T) {
 			}
 			current, _ := browser.issueSession(t, manager, session.IssueParams{UserID: user.ID.String(), AuthVersion: user.AuthVersion, AuthVersionSet: true})
 			svc.SetSessions(manager)
+			svc.SetAccountPolicy(policy)
 			pending, err := svc.GenerateSetup(ctx, current, mfaAuthorizationForSession(current, mfa.AuthorizationWebAuthnUV))
 			if err != nil {
 				t.Fatal(err)
@@ -458,11 +466,12 @@ func TestTOTPChangesRollbackFactorPendingAndAuthorityIntegration(t *testing.T) {
 					Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, TOTPSet: true, TOTP: true, AuthenticatedAt: time.Now().UTC()}})
 			}
 			before := credentialSnapshot(ctx, t, pool, user.ID)
-			svc, err = mfa.New(mfa.Config{}, q, &mfaTestEncryptor{}, mfa.WithTransacter(mfaRollbackBegin{pool}))
+			svc, err = mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(mfaRollbackBegin{pool}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			svc.SetSessions(manager)
+			svc.SetAccountPolicy(policy)
 			if operation == "enable" {
 				err = svc.VerifyAndEnable(ctx, current, pending.EnrollmentID, code)
 			} else {
@@ -508,10 +517,10 @@ func TestMFAPasswordOnlyDisableUsesLockedResultingPolicyIntegration(t *testing.T
 			} else {
 				grant = f.stepup(t, current, cookies, nil, a)
 			}
-			policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}
+			policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}
 			want := http.StatusConflict
 			switch state {
-			case "ordinary_password", "retained_passkey", "role_with_retained_passkey", "uv_retained_passkey":
+			case "ordinary_password", "retained_passkey", "uv_retained_passkey":
 				want = http.StatusNoContent
 			case "login_disabled":
 				policy.PasswordLoginEnabled = false
@@ -605,7 +614,9 @@ func (tx *mfaCommitFaultTx) Commit(ctx context.Context) error {
 func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	pool := openRecoveryHandlerIntegrationPool(ctx, t)
+	_, pool, _ := phoneIntegrationServices(t)
+	cipher := phoneIntegrationCipher(t)
+	policy := testaccount.Policy(ctx, t, pool, cipher)
 	q := db.New(pool)
 	for _, commitFirst := range []bool{false, true} {
 		for _, operation := range []string{"setup", "enable", "disable"} {
@@ -614,7 +625,7 @@ func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayInteg
 				name = "committed_lost_ack"
 			}
 			t.Run(operation+"/"+name, func(t *testing.T) {
-				user, err := q.CreateUser(ctx, db.CreateUserParams{Status: "active"})
+				user, err := q.CreateUser(ctx, db.CreateUserParams{Email: new(uuid.NewString() + "@mutation.invalid"), Status: "active"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -629,9 +640,9 @@ func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayInteg
 						t.Error("MFA unknown-outcome owned account teardown failed")
 					}
 				})
-				if _, err := pool.Exec(ctx, `INSERT INTO webauthn_credentials(id,user_id,public_key,attestation_type,aaguid) VALUES($1,$2,$3,'none',$4)`, []byte(uuid.NewString()), user.ID, []byte("fixture-public-key"), uuid.Nil); err != nil {
-					t.Fatal(err)
-				}
+				testaccount.AssignUsername(ctx, t, pool, policy, user)
+				testaccount.VerifyEmail(ctx, t, q, cipher, user)
+				testaccount.CreatePasskey(ctx, t, q, user.ID)
 				browser := newPortalTestClient(t, testPortalOrigin)
 				codec, err := session.NewCookieCodec(session.CookieConfig{Name: "session", TTL: time.Hour})
 				if err != nil {
@@ -644,11 +655,12 @@ func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayInteg
 				}
 				current, cookies := browser.issueSession(t, manager, session.IssueParams{UserID: user.ID.String(), AuthVersion: user.AuthVersion, AuthVersionSet: true,
 					Evidence: session.Evidence{PrimaryMethod: session.MethodPasskey, UV: session.UVVerified, TOTPSet: true, AuthenticatedAt: time.Now().UTC()}})
-				normal, err := mfa.New(mfa.Config{}, q, &mfaTestEncryptor{}, mfa.WithTransacter(pool))
+				normal, err := mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(pool))
 				if err != nil {
 					t.Fatal(err)
 				}
 				normal.SetSessions(manager)
+				normal.SetAccountPolicy(policy)
 				var pending *mfa.SetupResponse
 				var code string
 				if operation != "setup" {
@@ -674,11 +686,12 @@ func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayInteg
 				}
 				before := credentialSnapshot(ctx, t, pool, user.ID)
 				fault := &mfaCommitFaultBegin{pool: pool, commitBeforeError: commitFirst}
-				svc, err := mfa.New(mfa.Config{}, q, &mfaTestEncryptor{}, mfa.WithTransacter(fault))
+				svc, err := mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(fault))
 				if err != nil {
 					t.Fatal(err)
 				}
 				svc.SetSessions(manager)
+				svc.SetAccountPolicy(policy)
 				grants := newStepUpServiceForUser(t, user.ID)
 				grant := mintMFAGrant(t, grants, current, []string{"hwk", "user"})
 				recorder := &profileAuditRecorder{}
@@ -746,7 +759,7 @@ func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayInteg
 func TestMFAPasswordContactFrozenPendingLifecycleIntegration(t *testing.T) {
 	f := newRealPasswordFixture(t, true)
 	q := db.New(f.pool)
-	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}
+	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}
 	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), MFAEnrollmentEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -969,7 +982,7 @@ func TestMFAExistingPasskeyActuallyVerifiedUVEnrollmentIntegration(t *testing.T)
 		t.Fatal(err)
 	}
 	svc.SetSessions(f.manager)
-	svc.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names})
+	svc.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher})
 	recorder := &profileAuditRecorder{}
 	deps := f.server.deps
 	deps.MFA, deps.AuditRecorder = svc, recorder
@@ -1030,7 +1043,7 @@ func mfaGapProofService(t *testing.T, f *realPasswordFixture, channel string) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	proofs.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names})
+	proofs.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher})
 	return proofs, otherPurpose
 }
 
@@ -1054,7 +1067,7 @@ func mfaGapService(t *testing.T, f *realPasswordFixture, tx mfa.Transacter, proo
 		t.Fatal(err)
 	}
 	svc.SetSessions(f.manager)
-	svc.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names})
+	svc.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher})
 	if proofs != nil {
 		svc.SetEnrollmentProofs(proofs)
 	}
@@ -1611,7 +1624,7 @@ func TestMFAMaintenanceOverlapsFencedAccountWritersBothOrdersIntegration(t *test
 								t.Fatal(err)
 							}
 						}
-						policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}
+						policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}
 						releaseChannel := make(chan struct{})
 						release := sync.OnceFunc(func() { close(releaseChannel) })
 						first := &mfaRaceDatabase{Pool: f.pool, policy: policy, entered: make(chan struct{}), release: releaseChannel}
@@ -1910,7 +1923,7 @@ func TestMFAIndependentSMSAndEmailChannelsCompleteEnrollmentAndDisableIntegratio
 			if err != nil {
 				t.Fatal(err)
 			}
-			reader.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names})
+			reader.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher})
 			svc.SetEnrollmentProofs(reader)
 			code, err := totp.GenerateCode(setup.Secret, time.Now())
 			if err != nil {

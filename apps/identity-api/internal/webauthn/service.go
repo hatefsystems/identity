@@ -197,17 +197,17 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 	}
 
 	var row db.WebauthnCredential
-	err = s.runRegistrationPolicyTx(ctx, user.ID, true, first, func(users UserStore, creds CredentialStore, tx pgx.Tx, locked db.User, state accountpolicy.State, _ string) error {
+	err = s.runRegistrationPolicyTx(ctx, user.ID, true, false, func(users UserStore, creds CredentialStore, tx pgx.Tx, locked db.User, state accountpolicy.ManagementState, _ string) error {
 		if !isLoginEligible(locked.Status) || locked.AuthVersion != pending.AuthVersion {
 			return ErrAccountNotActive
 		}
 		user = locked
 		if flow == FlowRegistration {
-			if !first && state.Passkeys == 0 {
+			if !first && state.StoredKeys == 0 {
 				return ErrRegistrationUnauthorized
 			}
 			if first {
-				if state.Passkeys != 0 || !s.now().Before(pending.Expires) {
+				if state.StoredKeys != 0 || !s.now().Before(pending.Expires) {
 					return ErrRegistrationUnauthorized
 				}
 				live, err := s.registrationSession(ctx, locked, sessionID)
@@ -235,6 +235,15 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 				if !s.now().Before(pending.Expires) {
 					return ErrChallengeExpired
 				}
+			}
+		}
+		if tx != nil {
+			result := state
+			if cred.Flags.UserVerified && cred.Flags.UserPresent && accountpolicy.EligiblePasskey(pending.Session.UserID, cred.ID, cred.PublicKey) {
+				result.Passkeys++
+			}
+			if err := result.CheckResulting(); err != nil {
+				return err
 			}
 		}
 		// Persist the handle only after a successful ceremony, so a failed or
@@ -270,7 +279,7 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 	})
 	if err != nil {
 		var commit *transactionCommitError
-		if first && errors.As(err, &commit) {
+		if errors.As(err, &commit) {
 			err = errors.Join(ErrRegistrationOutcomeUnknown, err)
 		}
 		return db.WebauthnCredential{}, err
@@ -836,15 +845,15 @@ func (e *transactionCommitError) Unwrap() error { return e.err }
 // runAccountPolicyTx serializes protection reads and mutations with every other
 // credential writer. The policy authority precedes the account advisory and row
 // locks; separate READ COMMITTED statements observe a preceding writer's commit.
-func (s *Service) runAccountPolicyTx(ctx context.Context, userID uuid.UUID, revoke bool, fn func(UserStore, CredentialStore, db.User, accountpolicy.State) error) error {
-	return s.runRegistrationPolicyTx(ctx, userID, revoke, false, func(users UserStore, creds CredentialStore, _ pgx.Tx, user db.User, state accountpolicy.State, _ string) error {
-		return fn(users, creds, user, state)
+func (s *Service) runAccountPolicyTx(ctx context.Context, userID uuid.UUID, revoke bool, fn func(UserStore, CredentialStore, pgx.Tx, db.User, accountpolicy.ManagementState) error) error {
+	return s.runRegistrationPolicyTx(ctx, userID, revoke, false, func(users UserStore, creds CredentialStore, tx pgx.Tx, user db.User, state accountpolicy.ManagementState, _ string) error {
+		return fn(users, creds, tx, user, state)
 	})
 }
 
-func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID, revoke, registration bool, fn func(UserStore, CredentialStore, pgx.Tx, db.User, accountpolicy.State, string) error) error {
+func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID, revoke, registration bool, fn func(UserStore, CredentialStore, pgx.Tx, db.User, accountpolicy.ManagementState, string) error) error {
 	return s.runInTxContext(ctx, func(users UserStore, creds CredentialStore, tx pgx.Tx) error {
-		var state accountpolicy.State
+		var state accountpolicy.ManagementState
 		var authority username.GuardAuthority
 		var names *username.Store
 		var display string
@@ -870,7 +879,7 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 					authority, err = names.GuardAuthority(ctx, tx)
 				}
 			} else {
-				authority, err = s.policy.Guard(ctx, tx)
+				authority, err = s.policy.ManagementGuard(ctx, tx)
 			}
 			if err != nil {
 				return err
@@ -909,7 +918,7 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 				state.Privileged, err = q.UserHasPrivilegedRole(ctx, userID)
 				state.TOTP = user.IsMfaEnabled && len(user.MfaTotpSecretEncrypted) > 0
 			} else {
-				state, err = s.policy.Read(ctx, tx, user, authority)
+				state, err = s.policy.ReadManagement(ctx, tx, user, authority)
 			}
 			if err != nil {
 				return err
@@ -923,7 +932,8 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 			if err != nil {
 				return err
 			}
-			state = accountpolicy.State{Passkeys: int64(len(rows)), TOTP: user.IsMfaEnabled && len(user.MfaTotpSecretEncrypted) > 0}
+			state.StoredKeys = len(rows)
+			state.State = accountpolicy.State{Passkeys: int64(len(rows)), TOTP: user.IsMfaEnabled && len(user.MfaTotpSecretEncrypted) > 0}
 		}
 		if err := fn(users, creds, tx, user, state, display); err != nil {
 			return err
@@ -955,15 +965,21 @@ type CredentialPolicy struct {
 // A later delete must recheck policy under its own locks and captured authority.
 func (s *Service) ListCredentialsWithPolicy(ctx context.Context, userID uuid.UUID) ([]CredentialPolicy, error) {
 	out := make([]CredentialPolicy, 0)
-	err := s.runAccountPolicyTx(ctx, userID, false, func(_ UserStore, creds CredentialStore, _ db.User, state accountpolicy.State) error {
+	err := s.runAccountPolicyTx(ctx, userID, false, func(_ UserStore, creds CredentialStore, tx pgx.Tx, _ db.User, state accountpolicy.ManagementState) error {
 		rows, err := creds.ListWebauthnCredentialsByUser(ctx, userID)
 		if err != nil {
 			return err
 		}
-		state.Passkeys--
-		canRemove := state.Check() == nil
 		for _, row := range rows {
-			out = append(out, CredentialPolicy{WebauthnCredential: row, CanRemove: canRemove})
+			result := state.WithoutPasskey(row.ID)
+			if tx == nil {
+				result.Passkeys--
+			}
+			check := result.CheckResulting
+			if tx == nil {
+				check = result.State.Check
+			}
+			out = append(out, CredentialPolicy{WebauthnCredential: row, CanRemove: check() == nil})
 		}
 		return nil
 	})
@@ -1135,7 +1151,12 @@ func (s *Service) RenameCredential(ctx context.Context, userID uuid.UUID, creden
 		return db.WebauthnCredential{}, err
 	}
 	var row db.WebauthnCredential
-	err = s.runInTx(ctx, func(users UserStore, creds CredentialStore) error {
+	err = s.runInTxContext(ctx, func(users UserStore, creds CredentialStore, tx pgx.Tx) error {
+		if tx != nil {
+			if err := pglock.LockAccount(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
 		user, err := users.GetUserByIDForUpdate(ctx, userID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUserNotFound
@@ -1176,7 +1197,7 @@ func (s *Service) DeleteCredential(ctx context.Context, userID uuid.UUID, creden
 		return ErrCredentialNotFound
 	}
 
-	return s.runAccountPolicyTx(ctx, userID, true, func(_ UserStore, creds CredentialStore, _ db.User, state accountpolicy.State) error {
+	return s.runAccountPolicyTx(ctx, userID, true, func(_ UserStore, creds CredentialStore, tx pgx.Tx, _ db.User, state accountpolicy.ManagementState) error {
 		locked, err := creds.LockWebauthnCredentialsByUser(ctx, userID)
 		if err != nil {
 			return fmt.Errorf("webauthn: lock credentials: %w", err)
@@ -1184,8 +1205,15 @@ func (s *Service) DeleteCredential(ctx context.Context, userID uuid.UUID, creden
 		if !containsCredentialID(locked, credentialID) {
 			return ErrCredentialNotFound
 		}
-		state.Passkeys--
-		if err := state.Check(); err != nil {
+		result := state.WithoutPasskey(credentialID)
+		if tx == nil {
+			result.Passkeys--
+		}
+		check := result.CheckResulting
+		if tx == nil {
+			check = result.State.Check
+		}
+		if err := check(); err != nil {
 			return err
 		}
 

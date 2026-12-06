@@ -1299,7 +1299,7 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 | Section                         | Requirement                                                                                                                                  |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T23 - Preserve Resulting-State Primary and Contact Policy. Status: Planned.                                                                  |
+| ID/title                        | T23 - Preserve Resulting-State Primary and Contact Policy. Status: Verification pending.                                                                  |
 | Objective                       | Prevent factor/contact management from destroying required primary, verified contact or independent/privileged protection.                   |
 | Scope                           | Shared account-locked resulting-state checks, real security version invalidation and cosmetic no-op/rename distinction.                      |
 | Explicit out of scope           | OTP as primary, email-only mandatory domain assumption, barrier implementation T23A or hypothetical legacy-account exemptions.               |
@@ -1314,6 +1314,8 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 | Browser/accessibility tests     | T23-B01: N/A for guard; T38C presents blocked last-factor actions, with backend denial independent of button state.                          |
 | Documentation updates           | T23-D01: document shared guard and distinguish last verified contact from T27A's last recovery-eligible contact.                             |
 | Completion criteria             | T23-C01: GATE01/GATE02 and complete endpoint/resulting-state negative coverage; no management exception weakens SEC04.                       |
+
+[Implementation and evidence checkpoint](../../docs/t23-resulting-state-verification.md). T23-C01 remains open.
 
 ### T23A
 
