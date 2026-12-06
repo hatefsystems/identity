@@ -469,6 +469,11 @@ func (s *Service) VerifyAndEnable(ctx context.Context, sess session.Session, enr
 			}
 			return ErrMfaAlreadyEnabled
 		}
+		if tx != nil {
+			if err := db.New(tx).AdvanceTOTPGeneration(ctx, db.AdvanceTOTPGenerationParams{Account: userID, Enabled: true}); err != nil {
+				return err
+			}
+		}
 		if _, err := store.DeleteMfaTotpEnrollment(ctx, enrollment.ID); err != nil {
 			return fmt.Errorf("mfa: delete completed enrollment: %w", err)
 		}
@@ -550,6 +555,11 @@ func (s *Service) Disable(ctx context.Context, sess session.Session, auth Author
 			return fmt.Errorf("mfa: clear pending enrollments: %w", err)
 		}
 		if changed {
+			if tx != nil {
+				if err := db.New(tx).AdvanceTOTPGeneration(ctx, db.AdvanceTOTPGenerationParams{Account: userID, Enabled: false}); err != nil {
+					return err
+				}
+			}
 			return store.RevokeUserCredentials(ctx, userID)
 		}
 		return nil

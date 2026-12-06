@@ -1369,6 +1369,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         SESSION_AUTHORITY_DATABASE: database, SESSION_AUTHORITY_ROLE:'session_fixture_api',
         SESSION_AUTHORITY_FENCE_ID:fence, SESSION_AUTHORITY_FENCE_FILE:mount,
         SESSION_AUTHORITY_SCOPE_KEY:randomBytes(32).toString('base64url'),
+        SESSION_AUTHORITY_CODE_KEY:randomBytes(32).toString('base64url'), SESSION_AUTHORITY_CODE_VERSION:'1',
         SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',
       });
       const digest = spawnSync(apiBinary,[],{cwd:backend, env:{...cleanEnvironment(),...apiEnvironment,SESSION_AUTHORITY_MODE:'sql-fingerprint'},

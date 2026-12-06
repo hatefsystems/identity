@@ -994,3 +994,109 @@ into current application acceptance.
 | Paths/anchors/tasks/invariants/commands   | Passed temporary Markdown-parser/current-target/source-range checker: no failures, 71 IDs/64 executable records/960 sections/512 criteria, 280 acyclic dependencies, complete index and local references. Manual documentation consistency completed; historical commands are not current runtime evidence. |
 | Mermaid                                   | Passed all three changed/new diagrams using owner-authorized isolated Mermaid 11.17.2/jsdom 27.4.0. No repository dependency or browser/database startup; syntax is not browser/physical/runtime acceptance.                                                                                                |
 | Runtime/local CI/security/manual/deployed | **Not Run**, intentionally outside documentation-only scope. No runtime, exploit, provider receipt, physical device, independent review or launch pass claimed.                                                                                                                                             |
+
+
+## T21A durable MFA completion
+
+Baseline: `0bc3b5d65a8e9348803f10300b2ad22870223ace` (main, merged
+[PR #17](https://github.com/hatefsystems/identity/pull/17)). The T21 checkpoint
+`5b7450fe94067f9cbbf87f318b91481e69774032` was rechecked against
+[run 47531664284](https://github.com/hatefsystems/identity/actions/runs/47531664284):
+33 successful jobs and only intentionally skipped publication. The clean task
+branch `t21a` starts from that main merge; no stacking is required.
+
+T16A reservation, shared code burn, primary-only transactions and finalizer are
+reused. T19A-C01 is recorded complete. CP02 permits ordinary integration while
+T16A-C01/T21-C01 stay open. T17A hardware and independent backup policy remains
+incomplete, so privileged admission is denied. T22A, T23A, T28B and T42 retain
+their owners. T27 stays enforced and T41C stays blocked.
+
+| Criterion/gate | Delivery and acceptance disposition |
+| --- | --- |
+| T21A-F01 | Implemented: actual software TOTP, shared account/generation/step claim and one normal finalizer transaction. Automated verification passed on the identified implementation below. |
+| T21A-S01 | Implemented SQL-only authority, live generation/account checks and terminal uncertainty. Automated adversarial checks passed within the known-primary boundary; T42D retains topology/failover acceptance. |
+| T21A-U01 | Existing actual matcher/window and reservation/key-rotation vectors reused; focused and hosted checks passed. |
+| T21A-I01 | Added real SQL-role/two-pool HTTP completion, restart via a new pool and persisted primary/TOTP truth assertions. Automated verification passed on the identified implementation below. |
+| T21A-X01 | Added competing actual completions, both reservation/final commit-acknowledgement outcomes, post-match generation/role/version/re-encryption changes, shared-purpose conflicts and witnessed account-lock expiry. Local CGO race and hosted integration verification passed on the identified implementation below. |
+| T21A-B01 | Added bilingual real SQL TOTP completion and response-loss/explicit-restart browser cases using Chromium response interception. Automated bilingual cases passed; independent native observations remain unavailable. |
+| T21A-D01 | Updated backlog, schema/policy/generation, API/client and this readiness record. Local reference check passed. |
+| T21A-C01 | Open. Mandatory evidence and independent review are incomplete. |
+| GATE01 | Automated inventory passed; open for the remaining independent acceptance criteria. |
+| GATE02 | Automated combined-source checks passed; strict cookies, nonce-backed DPoP, same-origin and intent guards retained. Deployed-ingress acceptance is separate. |
+| GATE03 | Automated bilingual verification passed; open for independent native accessibility, zoom, app-switch/bfcache and qualified Persian review. |
+
+Development checks used Node 24.18.0/npm 11.21.0 and installed Go 1.26.10 with
+`GOTOOLCHAIN=local`; the host default Go 1.27.3 was excluded. Nx targets were
+resolved before checks. Focused package race tests passed before the policy
+revision change and therefore are not final-source evidence. Early disposable
+runs exposed a migrator-role backfill permission error and a revision-1 lookup
+predicate after the revision-2 policy fence; both were corrected. A browser
+interceptor initially used a separate TLS client; it now uses Chromium's pinned
+connection without reading bodies or credential headers. Failed/preliminary
+runs do not satisfy acceptance. The draft PR carries exact commit/run identities,
+observed final commands, counts, skips, generated fingerprints and teardown.
+
+Implementation is staged for disposable verification. Acceptance, merge
+readiness, deployment and production activation are not granted. T16A-C01,
+T21-C01 and T21A-C01 remain open until each mandatory criterion is observed.
+
+
+The first [T21A hosted run](https://github.com/hatefsystems/identity/actions/runs/47625129620)
+tested branch `6e03c20e106719b70115b3e9bbbb22afd8045dc3` through merge candidate
+`8f1fbc1516b534ec4720e41d0d2fea602094b739`. Its parents were the baseline main
+and that task head; both trees were `7c6a17e1d728c9d8f95b2c454f8cba132a9dbf30`.
+It finished with 20 successful, 11 failed and 3 skipped jobs. It is not accepted.
+Failures identified import grouping, migration-16 forward-only refusal and the
+retention lineage inventory, and active-account fixture deletion crossing the new
+generation retention fence. Fixture cleanup now retires only its owned account
+before physical deletion; the production fence is retained. The SQL browser
+completed English actual MFA and uncertainty, but Persian fixture creation followed
+a deliberate Redis flush. All MFA fixture commands now precede cache-destructive
+journeys. The next run must verify these corrections and the expanded fault cases.
+
+
+On the corrected working source, owned PostgreSQL/Redis HTTP tests ran the five
+`TestSQLMFA*` functions with CGO race detection. Both Nx executions passed
+(60.025s and 76.237s), with verified owned-service teardown. This includes six
+post-match mutation/purpose variants, four reservation/final acknowledgement
+outcomes, actual competing completions and a witnessed lock wait across the
+original tightened preauth bound. Those results do not replace the final hosted
+source/generated identity or the independent manual gates.
+
+
+### Automated verification checkpoint
+
+[Run 47626763284](https://github.com/hatefsystems/identity/actions/runs/47626763284)
+passed all 33 applicable jobs. Publication was the sole intentionally skipped
+job. Branch implementation `a2542213edc8fccadbe238c9d00f69b9b2ff1b7b` was checked
+through merge `d843d12b7d308e57b1848a569a30a1bea458e05b`; the latter's parents
+are baseline main `0bc3b5d65a8e9348803f10300b2ad22870223ace` and that task head.
+Both trees are `2ac8c8e9d61e25f288ae3e69857f1388ca03265f`. Source fingerprint:
+`bbf95b720aaf27343067ad9237e6bddcd583dc355b92c9089dcbf860803cf78d`.
+
+| Evidence | Observed result |
+| --- | --- |
+| [Eight-suite integration aggregate](https://github.com/hatefsystems/identity/actions/runs/47626763284/artifacts/15978461757) | 63 package executions, 13,823 test executions; zero failures/skips; owned-service teardown confirmed. |
+| [Race aggregate](https://github.com/hatefsystems/identity/actions/runs/47626763284/artifacts/15977817652) | Exactly 13 packages, 1,521 tests; zero failures/skips; teardown confirmed. Hosted Go 1.26.11, CGO enabled, GCC 13.3.0 on Linux amd64. |
+| [Portal and SQL browser evidence](https://github.com/hatefsystems/identity/actions/runs/47626763284/artifacts/15977813321) | SQL MFA completion/uncertainty, explicit restart, API/PostgreSQL restart and SQL outage/Redis loss checks passed. English/Persian, two themes, five viewports and 20 SQL privacy-masked screenshots retained; both replicas served profile reads (14/18); teardown confirmed. |
+| [Checksum-bound API image](https://github.com/hatefsystems/identity/actions/runs/47626763284/artifacts/15978820068) | Image ID `sha256:b3dcadf822532eafb2b921f8244febc14f2ed8383dfde4ecd951dce3f0c6cc27`; exported tar SHA-256 `4dbc5a863d30a776e4296a4ad346dd096162cceaa5bcf76583ac9acda7283a04`. Registration and Compose jobs passed. |
+
+The [source-bound input manifest](https://github.com/hatefsystems/identity/actions/runs/47626763284/artifacts/15977728307)
+records SQLC (34 files) `bf1f44d0686e3b283f2e9aad6576814a4d2557319a49bab8b01b807422d039cb`,
+Go protobuf (4) `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`
+and TypeScript protobuf (3)
+`c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`.
+They match the local generated identities. Local focused checks used Go 1.26.10;
+the hosted patch version is recorded separately above. Artifact ZIP SHA-256:
+integration `b37a53ecda55356a3b39f436c1612b5eb248ca660a7789b321d77fa6cc460e3c`,
+race `8300a4921b83b0263688c9fb294dc6f3ea9df5a2810ddd0c225f6e18c9a508f2`,
+portal `e1d9e9150383eb5cf7b337bac5ad375c40730e40c6ab630a012da1905e018ef2`.
+
+This evidence/browser-assertion revision leaves the API implementation unchanged
+and additionally asserts actual-UV passkey plus actual TOTP in SQL and zero
+private bootstrap after uncertain completion or restart. Its final head and
+workflow are recorded in draft PR #18. T21A-B01 remains partial for independent
+native observations. T21A-C01, T16A-C01, T21-C01, full GATE01/GATE03 acceptance,
+merge readiness and production activation remain open. T27 remains enforced;
+T41C and privileged/hardware, fresh-action, repair-barrier, backup completion,
+durable OAuth and HA/restore activation retain their existing owners and gates.

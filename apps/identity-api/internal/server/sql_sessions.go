@@ -82,6 +82,9 @@ func (s *Server) registerSQLSessionRoutes() {
 			s.deliverSQLLogin(w, r, d, session.MethodPasskey)
 		})
 	}
+	if b.Login.MFA != nil {
+		routes.Post("/api/v1/auth/login/mfa", s.sqlMFA)
+	}
 	routes.Head("/api/v1/users/me", s.sqlSessionUse)
 	routes.Get("/api/v1/users/me", s.sqlSessionUse)
 	routes.Get("/api/v1/users/me/sessions", s.sqlSessionUse)
@@ -136,7 +139,7 @@ func (s *Server) deliverSQLLogin(w http.ResponseWriter, r *http.Request, d sessi
 		return
 	}
 	remaining := time.Until(d.Expires).Truncate(time.Second)
-	if d.Cookie == "" || d.Pending != "" || d.Subject == uuid.Nil || d.SID == uuid.Nil || remaining < time.Second {
+	if d.Cookie == "" || d.Pending != "" || d.Subject == uuid.Nil || d.SID == uuid.Nil || remaining < time.Second || !time.Now().Before(d.DecisionUntil) {
 		s.writeLoginError(w, login.ErrOutcomeUnknown)
 		return
 	}
@@ -368,4 +371,25 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.writeProfile(w, projection, session.Session{ID: row.Sid.String(), AbsoluteExpiry: row.AbsoluteUntil.Time})
 	}
+}
+
+func (s *Server) sqlMFA(w http.ResponseWriter, r *http.Request) {
+	fields, ok := readLoginRequest(r, "mfa")
+	if !ok {
+		writeJSON(w, 400, sessionErrorResponse{Error: "invalid_request"})
+		return
+	}
+	if !s.sqlCharge(w, r, "login-nonce") || !s.sqlCharge(w, r, "login-subnet") {
+		return
+	}
+	proof, ok := s.verifyBrowserProof(w, r, "")
+	if !ok {
+		return
+	}
+	d, err := s.deps.SQLSessions.Login.CompleteMFA(r.Context(), fields["preauthentication"], proof.JKT, fields["code"], metadata(r))
+	if err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	s.deliverSQLLogin(w, r, d, d.PrimaryMethod)
 }

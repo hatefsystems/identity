@@ -284,7 +284,7 @@ Preauthentication cannot bootstrap the portal or authorize OAuth, private gRPC,
 administrative or account operations. A lost or uncertain response clears the
 handle and code and requires a fresh explicit sign-in. Only confirmed normal
 issuance may start private bootstrap. The dormant SQL-mode browser shows the
-unavailable state until T21A integrates the complete path.
+MFA ceremony when the T21A SQL adapter has its shared replay keys. Missing server provisioning still denies completion.
 
 ### Planned Authentication and Restricted Repair
 
@@ -765,3 +765,16 @@ run-owned disposable test application. No production route or production build
 flag exposes that fixture. Use synthetic fixtures in public CI and browser
 artifacts. Operators obtain real data through the
 [T07 release and custody process](devops-operations.md#t07-dataset-release).
+
+
+### T21A completion uncertainty
+
+SQL MFA uses the existing localized login coordinator and original browser key.
+A complete normal response pins the subject and public SID only after confirmed
+commit. A failed/lost completion response ends that ceremony: discard the code
+and preauth handle, withhold private bootstrap, and require the explicit
+**Start a new sign-in** action. That action begins fresh primary verification;
+it does not resubmit TOTP or recover a subject from a profile response. Language,
+calendar, time-zone and appearance changes cannot renew or replay the ceremony.
+Native accessibility, zoom, app-switch/bfcache and qualified Persian wording
+acceptance remain separate observed gates.

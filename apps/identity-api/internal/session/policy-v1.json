@@ -1,11 +1,11 @@
 {
-  "revision": 1,
+  "revision": 2,
   "category": "ordinary",
   "primaries": ["password", "passkey-assertion-uv"],
   "contact": "current-verified",
   "mfa": "preauth-when-required",
   "foundation": ["primary", "preauth", "normal", "parent", "activity", "list", "revoke", "logout"],
-  "publicMFACompletion": false,
+  "publicMFACompletion": "requires-versioned-shared-keys",
   "otherCapabilities": "closed",
   "absoluteSeconds": 86400,
   "idleSeconds": 7200,

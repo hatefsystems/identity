@@ -53,7 +53,7 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 	if err != nil {
 		return err
 	}
-	src := db.BeginSessionAttemptParams{AttemptID: uuid.New(), Key: key, ChallengeHash: digest, PolicyRevision: 1, Binding: binding,
+	src := db.BeginSessionAttemptParams{AttemptID: uuid.New(), Key: key, ChallengeHash: digest, PolicyRevision: session.SQLPolicyRevision, Binding: binding,
 		RequestHash: session.RequestDigest(s.Admission.Realm, "POST /api/v1/auth/webauthn/login/generate-options", key, proof.JTI)}
 	switch pc.Flow {
 	case FlowLoginNamed:
@@ -157,7 +157,7 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		if locked.Account != account || locked.State != "open" || !bytes.Equal(locked.ChallengeHash, digest) || !bytes.Equal(locked.Key, key) {
 			return ErrChallengeNotFound
 		}
-		row, e := q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: source, Owner: owner, Jkt: key, Revision: 1})
+		row, e := q.ReserveSessionAttempt(ctx, db.ReserveSessionAttemptParams{ID: source, Owner: owner, Jkt: key, Revision: session.SQLPolicyRevision})
 		if e != nil {
 			return e
 		}

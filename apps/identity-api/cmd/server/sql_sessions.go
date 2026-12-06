@@ -80,7 +80,28 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 		return errors.New("main: invalid SQL password login switch")
 	}
 	passwordEnabled := loginSwitch == "true"
-	fingerprint := session.InstallationDigest(cfg.PortalOrigin, wc.RPID, wc.ResidentKey, wc.NamedLoginFloor.String(), strconv.FormatBool(passwordEnabled), wc.MockChallengeKey, keys...)
+	// MFA remains dormant unless independently provisioned shared replay keys
+	// are supplied. Provision only on disposable systems until acceptance closes.
+	codeKeys := []session.CodeKey{}
+	fingerprintKeys := append([][]byte{}, keys...)
+	for _, prefix := range []string{"SESSION_AUTHORITY_CODE", "SESSION_AUTHORITY_PREVIOUS_CODE"} {
+		raw, version := os.Getenv(prefix+"_KEY"), os.Getenv(prefix+"_VERSION")
+		if raw == "" && version == "" {
+			continue
+		}
+		k, err := base64.RawURLEncoding.Strict().DecodeString(raw)
+		v, ve := strconv.ParseInt(version, 10, 64)
+		if err != nil || ve != nil || v < 1 || len(k) != 32 || bytes.Equal(k, make([]byte, 32)) || (len(codeKeys) > 0 && (codeKeys[0].Version == v || bytes.Equal(codeKeys[0].Key, k))) {
+			return errors.New("main: invalid shared TOTP replay key")
+		}
+		codeKeys = append(codeKeys, session.CodeKey{Version: v, Key: k})
+		fingerprintKeys = append(fingerprintKeys, []byte(version), k)
+		defer clear(k)
+	}
+	if len(codeKeys) > 0 && os.Getenv("SESSION_AUTHORITY_CODE_KEY") == "" {
+		return errors.New("main: current shared TOTP replay key required")
+	}
+	fingerprint := session.InstallationDigest(cfg.PortalOrigin, wc.RPID, wc.ResidentKey, wc.NamedLoginFloor.String(), strconv.FormatBool(passwordEnabled), wc.MockChallengeKey, fingerprintKeys...)
 	if os.Getenv("SESSION_AUTHORITY_MODE") == "sql-fingerprint" {
 		_, err := fmt.Fprintf(os.Stdout, "%x\n", fingerprint)
 		return err
@@ -152,7 +173,11 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if err != nil {
 		return err
 	}
-	b := &server.SQLSessions{Login: &login.SQLLogin{Admission: admission, Authority: auth, Usernames: names}, Cookie: codec, Cipher: cipher, Ready: func(ctx context.Context) error {
+	var sqlMFA *login.SQLMFA
+	if len(codeKeys) > 0 {
+		sqlMFA = &login.SQLMFA{Keys: codeKeys, Decrypt: cipher.Decrypt}
+	}
+	b := &server.SQLSessions{Login: &login.SQLLogin{Admission: admission, Authority: auth, Usernames: names, MFA: sqlMFA}, Cookie: codec, Cipher: cipher, Ready: func(ctx context.Context) error {
 		if err := pool.Ping(ctx); err != nil {
 			return session.ErrStoreUnavailable
 		}

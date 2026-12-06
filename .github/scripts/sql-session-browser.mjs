@@ -18,13 +18,152 @@ import {
   setBrowserLocale,
   setBrowserTheme,
 } from './browser-localization.mjs';
-import { clean, newContext, noJavaScript, visit } from './web-portal.browser.mjs';
+import {
+  addAuthenticator,
+  signIn,
+  freshTOTP,
+  clean,
+  newContext,
+  noJavaScript,
+  visit,
+} from './web-portal.browser.mjs';
 
 const sessionRoute = '/api/v1/users/me';
 const loginRoute = '/api/v1/auth/login';
 const ready = (page) => page.getByTestId('portal-ready').waitFor();
 const fixtureAccount = (harness) =>
   harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
+
+async function mfaCompletion(browser, harness, locale, account, uncertain, loseRedis = false) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  let redisDown = false;
+  try {
+    const page = await context.newPage();
+    let privateReads = 0;
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname === sessionRoute && ['HEAD', 'GET'].includes(req.method()))
+        privateReads++;
+    });
+    await watchPrivateMount(page);
+    await visit(page, harness.origin, '/login');
+    await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
+    await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
+    const primary = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === loginRoute && r.status() === 200
+    );
+    await page
+      .getByRole('button', { name: localizedText('Sign in with password'), exact: true })
+      .click();
+    await primary;
+    const code = await freshTOTP(harness, account);
+    if (loseRedis) {
+      harness.sqlControl.setCache('down');
+      redisDown = true;
+    }
+    await page.getByLabel(localizedText('Authenticator code'), { exact: true }).fill(code.code);
+    let calls = 0;
+    let interceptionFailed = false;
+    const interceptions = [];
+    const cdp = await context.newCDPSession(page);
+    cdp.on('Fetch.requestPaused', (event) => {
+      const task = (async () => {
+        try {
+          if (event.responseStatusCode === 204) {
+            calls++;
+            if (uncertain)
+              await cdp.send('Fetch.failRequest', {
+                requestId: event.requestId,
+                errorReason: 'Failed',
+              });
+            else await cdp.send('Fetch.continueRequest', { requestId: event.requestId });
+          } else {
+            if (event.responseStatusCode !== 401) interceptionFailed = true;
+            await cdp.send('Fetch.continueRequest', { requestId: event.requestId });
+          }
+        } catch {
+          interceptionFailed = true;
+        }
+      })();
+      interceptions.push(task);
+    });
+    await cdp.send('Fetch.enable', {
+      patterns: [{ urlPattern: '*/api/v1/auth/login/mfa', requestStage: 'Response' }],
+    });
+    await page.getByRole('button', { name: localizedText('Verify code'), exact: true }).click();
+    if (uncertain) {
+      await page
+        .getByLabel(localizedText('Authenticator code'), { exact: true })
+        .waitFor({ state: 'hidden' });
+      await page
+        .getByRole('button', { name: localizedText('Start a new sign-in'), exact: true })
+        .waitFor();
+      assert.equal(
+        await page.getByLabel(localizedText('Authenticator code'), { exact: true }).count(),
+        0
+      );
+      assert.equal(await page.getByTestId('portal-ready').count(), 0);
+      assert.equal(privateReads, 0, 'Uncertain MFA attempted private bootstrap');
+      await page
+        .getByRole('button', { name: localizedText('Start a new sign-in'), exact: true })
+        .click();
+      await page.getByLabel(localizedText('Username'), { exact: true }).waitFor();
+      assert.equal(
+        privateReads,
+        0,
+        'Explicit restart bootstrapped before fresh primary verification'
+      );
+    } else {
+      await page.waitForURL(harness.origin + '/dashboard');
+      await ready(page);
+      await harness.restartAPIs();
+      await page.reload();
+      await ready(page);
+      harness.sqlControl.setDatabase(false);
+      try {
+        const unavailable = page.waitForResponse(
+          (r) => r.request().method() === 'HEAD' && r.status() === 503
+        );
+        await page.reload();
+        await unavailable;
+        await withheld(page, observed);
+      } finally {
+        harness.sqlControl.setDatabase(true);
+        await harness.waitForAPIs();
+      }
+      await page.reload();
+      await ready(page);
+    }
+    await Promise.all(interceptions);
+    assert.equal(interceptionFailed, false, 'MFA response interception failed');
+    await cdp.send('Fetch.disable');
+    assert.equal(calls, 1, 'MFA was retransmitted');
+    await clean(page, observed);
+  } finally {
+    if (redisDown) harness.sqlControl.setCache('up');
+    await context.close();
+  }
+}
+
+async function passkeyMFA(browser, harness, locale, account) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  try {
+    const page = await context.newPage();
+    await addAuthenticator(page, account.credentials[0]);
+    await signIn(page, harness.origin, '/login/webauthn', { harness, fixture: account, mfa: true });
+    assert.equal(
+      harness.sqlControl.query(
+        `SELECT count(*) FROM session_auth.primary_evidence p JOIN session_auth.completion c USING(attempt_id,account) WHERE p.account='${account.user_id}' AND p.method='passkey' AND p.uv AND p.credential_ref IS NOT NULL AND c.mechanism='totp' AND p.verified<=c.factor_at`
+      ),
+      '1',
+      'Actual assertion UV and original primary were not preserved'
+    );
+    await clean(page, observed);
+  } finally {
+    await context.close();
+  }
+}
 
 async function watchPrivateMount(page) {
   await page.addInitScript(() => {
@@ -345,9 +484,30 @@ try {
     locale,
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
+    passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
+    mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
+    uncertainMFA: harness.fixture('login-seed', {
+      scenario: 'password-only',
+      totp: true,
+      role: 'ordinary',
+    }),
   }));
   const locales = [];
-  for (const test of cases) locales.push(await journey(browser, harness, test.locale, test));
+  for (const test of cases) {
+    await mfaCompletion(browser, harness, test.locale, test.mfa, false);
+    await passkeyMFA(browser, harness, test.locale, test.passkeyMFA);
+    await mfaCompletion(
+      browser,
+      harness,
+      test.locale,
+      test.uncertainMFA,
+      true,
+      test.locale === 'fa-IR'
+    );
+  }
+  for (const test of cases) {
+    locales.push(await journey(browser, harness, test.locale, test));
+  }
   harness.assertHealthy();
   harness.assertPrivateLogs();
   const requests = harness.routeEvidence.get('GET ' + sessionRoute);
