@@ -1017,7 +1017,7 @@ their owners. T27 stays enforced and T41C stays blocked.
 | T21A-S01 | Implemented SQL-only authority, live generation/account checks and terminal uncertainty. Complete adversarial inventory remains required. |
 | T21A-U01 | Existing actual matcher/window and reservation/key-rotation vectors reused; final focused and hosted checks pending. |
 | T21A-I01 | Added real SQL-role/two-pool HTTP completion, restart via a new pool and persisted primary/TOTP truth assertions. Final-source verification pending. |
-| T21A-X01 | Added competing actual completions and both lost commit-acknowledgement outcomes. Broader post-wait, replacement and cross-purpose actual-consumer inventory remains required. |
+| T21A-X01 | Added competing actual completions, both reservation/final commit-acknowledgement outcomes, post-match generation/role/version/re-encryption changes, shared-purpose conflicts and witnessed account-lock expiry. Final source verification remains required. |
 | T21A-B01 | Added bilingual real SQL TOTP completion and response-loss/explicit-restart browser cases using Chromium response interception. Final-source verification pending; independent native observations unavailable. |
 | T21A-D01 | Updated backlog, schema/policy/generation, API/client and this readiness record. Final reference check pending. |
 | T21A-C01 | Open. Mandatory evidence and independent review are incomplete. |
@@ -1039,3 +1039,26 @@ observed final commands, counts, skips, generated fingerprints and teardown.
 Implementation is staged for disposable verification. Acceptance, merge
 readiness, deployment and production activation are not granted. T16A-C01,
 T21-C01 and T21A-C01 remain open until each mandatory criterion is observed.
+
+
+The first [T21A hosted run](https://github.com/hatefsystems/identity/actions/runs/47625129620)
+tested branch `6e03c20e106719b70115b3e9bbbb22afd8045dc3` through merge candidate
+`8f1fbc1516b534ec4720e41d0d2fea602094b739`. Its parents were the baseline main
+and that task head; both trees were `7c6a17e1d728c9d8f95b2c454f8cba132a9dbf30`.
+It finished with 20 successful, 11 failed and 3 skipped jobs. It is not accepted.
+Failures identified import grouping, migration-16 forward-only refusal and the
+retention lineage inventory, and active-account fixture deletion crossing the new
+generation retention fence. Fixture cleanup now retires only its owned account
+before physical deletion; the production fence is retained. The SQL browser
+completed English actual MFA and uncertainty, but Persian fixture creation followed
+a deliberate Redis flush. All MFA fixture commands now precede cache-destructive
+journeys. The next run must verify these corrections and the expanded fault cases.
+
+
+On the corrected working source, owned PostgreSQL/Redis HTTP tests ran the five
+`TestSQLMFA*` functions with CGO race detection. Both Nx executions passed
+(60.025s and 76.237s), with verified owned-service teardown. This includes six
+post-match mutation/purpose variants, four reservation/final acknowledgement
+outcomes, actual competing completions and a witnessed lock wait across the
+original tightened preauth bound. Those results do not replace the final hosted
+source/generated identity or the independent manual gates.

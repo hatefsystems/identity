@@ -1,11 +1,13 @@
 package server
 
 import (
-	"github.com/google/uuid"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
 func TestSQLDeliveryCannotOutliveDecisionDeadline(t *testing.T) {

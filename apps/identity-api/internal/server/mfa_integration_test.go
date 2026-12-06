@@ -169,6 +169,10 @@ func TestIntegrationCredentialMutationSessionFences(t *testing.T) {
 				t.Cleanup(func() {
 					cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 					defer stop()
+					if _, err := pool.Exec(cleanup, `UPDATE users SET status='pending_deletion',deleted_at=clock_timestamp() WHERE id=$1`, user.ID); err != nil {
+						t.Error("retire owned MFA fixture", err)
+						return
+					}
 					if _, err := pool.Exec(cleanup, `DELETE FROM users WHERE id=$1`, user.ID); err != nil {
 						t.Errorf("clean owned mutation user: %v", err)
 					}
@@ -408,6 +412,10 @@ func TestTOTPChangesRollbackFactorPendingAndAuthorityIntegration(t *testing.T) {
 			t.Cleanup(func() {
 				cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 				defer stop()
+				if _, err := pool.Exec(cleanup, `UPDATE users SET status='pending_deletion',deleted_at=clock_timestamp() WHERE id=$1`, user.ID); err != nil {
+					t.Error("retire owned MFA fixture", err)
+					return
+				}
 				if _, err := pool.Exec(cleanup, "DELETE FROM users WHERE id=$1", user.ID); err != nil {
 					t.Error("owned MFA rollback account teardown failed")
 				}
@@ -613,6 +621,10 @@ func TestMFAUnknownCommitLostAcknowledgementAndRollbackDoNotPublishOrReplayInteg
 				t.Cleanup(func() {
 					cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 					defer stop()
+					if _, err := pool.Exec(cleanup, `UPDATE users SET status='pending_deletion',deleted_at=clock_timestamp() WHERE id=$1`, user.ID); err != nil {
+						t.Error("retire owned MFA fixture", err)
+						return
+					}
 					if _, err := pool.Exec(cleanup, `DELETE FROM users WHERE id=$1`, user.ID); err != nil {
 						t.Error("MFA unknown-outcome owned account teardown failed")
 					}

@@ -6,10 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/google/uuid"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"net"
 	"net/http"
 	"strings"
@@ -17,7 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
@@ -105,43 +106,59 @@ func TestSQLMFAUnknownCommitIntegration(t *testing.T) {
 	}
 	base := seed.Config()
 	seed.Close()
-	for _, committed := range []bool{false, true} {
-		a := f.account(t, "dual", true)
-		if _, err := f.pool.Exec(f.ctx, "INSERT INTO session_auth.factor_generation VALUES($1,1,true)", a.user.ID); err != nil {
-			t.Fatal(err)
-		}
-		cfg := base.Copy()
-		var armed atomic.Bool
-		dial := cfg.ConnConfig.DialFunc
-		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, e := dial(ctx, network, addr)
-			if e != nil {
-				return nil, e
+	for _, reservation := range []bool{false, true} {
+		for _, committed := range []bool{false, true} {
+			a := f.account(t, "dual", true)
+			if _, err := f.pool.Exec(f.ctx, "INSERT INTO session_auth.factor_generation VALUES($1,1,true)", a.user.ID); err != nil {
+				t.Fatal(err)
 			}
-			return &lostCommitConn{Conn: c, arm: &armed, committed: committed}, nil
-		}
-		p, err := pgxpool.NewWithConfig(f.ctx, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(p.Close)
-		srv := sqlReplica(t, f, p, func(context.Context, pgx.Tx, session.FreshLogin) error { armed.Store(true); return nil })
-		srv.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: f.cipher.Decrypt}
-		srv = New(srv.cfg, srv.logger, srv.deps)
-		primary := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
-		var v struct {
-			Handle string `json:"preauthentication"`
-		}
-		if primary.Code != 200 || json.Unmarshal(primary.Body.Bytes(), &v) != nil || v.Handle == "" {
-			t.Fatal("primary failed", primary.Code)
-		}
-		r := sqlRequest(t, srv, f.browser, "POST", loginMFAPath, []byte(loginHTTPBody(t, map[string]string{"preauthentication": v.Handle, "code": realLoginCode(t, a)})), nil, "", false)
-		if armed.Load() || r.Code != 503 || !strings.Contains(r.Body.String(), "unknown") || len(r.Result().Cookies()) != 0 || r.Header().Get(portalSessionHeader) != "" || r.Header().Get("X-Portal-Subject") != "" {
-			t.Fatal("unknown MFA delivered authority", r.Code)
-		}
-		var n int
-		if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", a.user.ID).Scan(&n); err != nil || !committed && n != 0 || committed && n != 1 {
-			t.Fatal("commit witness", n, err)
+			cfg := base.Copy()
+			var armed atomic.Bool
+			dial := cfg.ConnConfig.DialFunc
+			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, e := dial(ctx, network, addr)
+				if e != nil {
+					return nil, e
+				}
+				fault := &lostCommitConn{Conn: c, arm: &armed, committed: committed}
+				if reservation {
+					return &lostReservationConn{fault}, nil
+				}
+				return fault, nil
+			}
+			p, err := pgxpool.NewWithConfig(f.ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(p.Close)
+			srv := sqlReplica(t, f, p, func(context.Context, pgx.Tx, session.FreshLogin) error { armed.Store(true); return nil })
+			srv.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: f.cipher.Decrypt}
+			srv = New(srv.cfg, srv.logger, srv.deps)
+			primary := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+			var v struct {
+				Handle string `json:"preauthentication"`
+			}
+			if primary.Code != 200 || json.Unmarshal(primary.Body.Bytes(), &v) != nil || v.Handle == "" {
+				t.Fatal("primary failed", primary.Code)
+			}
+			r := sqlRequest(t, srv, f.browser, "POST", loginMFAPath, []byte(loginHTTPBody(t, map[string]string{"preauthentication": v.Handle, "code": realLoginCode(t, a)})), nil, "", false)
+			if armed.Load() || r.Code != 503 || !strings.Contains(r.Body.String(), "unknown") || len(r.Result().Cookies()) != 0 || r.Header().Get(portalSessionHeader) != "" || r.Header().Get("X-Portal-Subject") != "" {
+				t.Fatal("unknown MFA delivered authority", r.Code)
+			}
+			var n int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", a.user.ID).Scan(&n); err != nil || !committed && n != 0 || committed && !reservation && n != 1 || reservation && n != 0 {
+				t.Fatal("commit witness", n, err)
+			}
+			if reservation {
+				var attempts int
+				var state string
+				if err := f.pool.QueryRow(f.ctx, "SELECT attempts,state FROM session_auth.preauth WHERE account=$1", a.user.ID).Scan(&attempts, &state); err != nil {
+					t.Fatal("reservation witness", err)
+				}
+				if committed && (attempts != 1 || state != "claimed") || !committed && (attempts != 0 || state != "ready") {
+					t.Fatal("reservation acknowledgement did not match durable witness", attempts, state)
+				}
+			}
 		}
 	}
 }
@@ -280,5 +297,118 @@ func TestSQLMFARechecksMatchedFactorIntegration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Arm only on the first actual claim statement, never on primary admission.
+// The wire wrapper discards acknowledgements without recording SQL parameters.
+type lostReservationConn struct{ *lostCommitConn }
+
+func (c *lostReservationConn) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte("UPDATE session_auth.preauth SET state='claimed'")) {
+		c.arm.Store(true)
+	}
+	return c.lostCommitConn.Write(data)
+}
+
+func TestSQLMFAExpiryBehindAccountLockIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	a := f.account(t, "dual", true)
+	dsn, _, identity := sessionRoleFixture(t, f)
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO session_auth.factor_generation VALUES($1,1,true)", a.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, err := session.OpenSessionPrimary(f.ctx, dsn, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	srv := sqlReplica(t, f, p, nil)
+	r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+	var v struct {
+		Handle string `json:"preauthentication"`
+	}
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &v) != nil || v.Handle == "" {
+		t.Fatal("primary", r.Code)
+	}
+	hash, err := session.CapabilityDigest(v.Handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prepare a tighter, still-future original deadline in this owned fixture.
+	// Runtime writes retain every transition guard and cannot alter this bound.
+	prep, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = prep.Rollback(f.ctx) }()
+	if _, err = prep.Exec(f.ctx, "SET LOCAL session_replication_role=replica"); err != nil {
+		t.Fatal(err)
+	}
+	var deadline time.Time
+	if err = prep.QueryRow(f.ctx, "UPDATE session_auth.preauth SET expires=clock_timestamp()+interval '1 second' WHERE handle_hash=$1 RETURNING expires", hash).Scan(&deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err = prep.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	observed := make(chan bool, 1)
+	decrypt := func(ctx context.Context, encrypted []byte) ([]byte, error) {
+		secret, e := f.cipher.Decrypt(ctx, encrypted)
+		if e != nil {
+			return nil, e
+		}
+		// Delay actual matching outside locks, then cross the original bound
+		// behind a witnessed account lock within the unchanged 200ms budget.
+		if d := time.Until(deadline.Add(-100 * time.Millisecond)); d > 0 {
+			time.Sleep(d)
+		}
+		hold, e := f.pool.Begin(ctx)
+		if e != nil {
+			clear(secret)
+			return nil, e
+		}
+		if _, e = session.LockSQLAccountTx(ctx, hold, a.user.ID, false); e != nil {
+			_ = hold.Rollback(ctx)
+			clear(secret)
+			return nil, e
+		}
+		go func() {
+			defer func() { _ = hold.Rollback(ctx) }()
+			blocked := false
+			for time.Now().Before(deadline) {
+				if e := f.pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid)))", hold.Conn().PgConn().PID()).Scan(&blocked); e != nil {
+					observed <- false
+					return
+				}
+				if blocked {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if d := time.Until(deadline.Add(time.Millisecond)); d > 0 {
+				time.Sleep(d)
+			}
+			observed <- blocked && hold.Commit(ctx) == nil
+		}()
+		return secret, nil
+	}
+	srv.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: decrypt}
+	srv = New(srv.cfg, srv.logger, srv.deps)
+	r = sqlRequest(t, srv, f.browser, "POST", loginMFAPath, []byte(loginHTTPBody(t, map[string]string{"preauthentication": v.Handle, "code": realLoginCode(t, a)})), nil, "", false)
+	if r.Code != 503 || len(r.Result().Cookies()) != 0 || r.Header().Get(portalSessionHeader) != "" {
+		t.Fatal("expiry fixture did not reach reserved completion", r.Code)
+	}
+	select {
+	case blocked := <-observed:
+		if !blocked {
+			t.Fatal("actual account lock wait not observed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("matcher did not reach expiry lock fixture")
+	}
+	var n int
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.completion WHERE account=$1", a.user.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatal("expired completion persisted", n, err)
 	}
 }

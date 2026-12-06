@@ -9,4 +9,8 @@ UPDATE session_auth.policy SET revision=2,rules_hash=decode('aaae37dcd854d8c1cb7
 RESET ROLE;
 
 -- +goose Down
-SELECT 1;
+-- +goose StatementBegin
+DO $$ BEGIN
+    RAISE EXCEPTION 'TOTP generation migration is forward-only';
+END $$;
+-- +goose StatementEnd

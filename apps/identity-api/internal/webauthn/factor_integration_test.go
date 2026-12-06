@@ -169,6 +169,12 @@ func createFactorIntegrationUser(ctx context.Context, t *testing.T, pool *pgxpoo
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		// Only this fixture's terminal account may cross the new generation
+		// retention fence. The run-owned database is also dropped and verified.
+		if _, err := pool.Exec(cleanupCtx, `UPDATE users SET status='pending_deletion', deleted_at=clock_timestamp() WHERE id=$1`, user.ID); err != nil {
+			t.Error("retire factor fixture account", err)
+			return
+		}
 		if _, err := pool.Exec(cleanupCtx, `DELETE FROM users WHERE id = $1`, user.ID); err != nil {
 			t.Errorf("cleanup factor test user %s: %v", user.ID, err)
 		}

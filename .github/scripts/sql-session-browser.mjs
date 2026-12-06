@@ -26,11 +26,13 @@ const ready = (page) => page.getByTestId('portal-ready').waitFor();
 const fixtureAccount = (harness) =>
   harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
 
-async function mfaCompletion(browser, harness, locale, account, uncertain) {
+async function mfaCompletion(browser, harness, locale, account, uncertain, loseRedis = false) {
   setBrowserLocale(locale);
   const { context, observed } = await newContext(browser, harness);
+  let redisDown = false;
   try {
     const page = await context.newPage();
+    await watchPrivateMount(page);
     await visit(page, harness.origin, '/login');
     await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
     await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
@@ -42,6 +44,10 @@ async function mfaCompletion(browser, harness, locale, account, uncertain) {
       .click();
     await primary;
     const code = await freshTOTP(harness, account);
+    if (loseRedis) {
+      harness.sqlControl.setCache('down');
+      redisDown = true;
+    }
     await page.getByLabel(localizedText('Authenticator code'), { exact: true }).fill(code.code);
     let calls = 0;
     let interceptionFailed = false;
@@ -91,6 +97,23 @@ async function mfaCompletion(browser, harness, locale, account, uncertain) {
     } else {
       await page.waitForURL(harness.origin + '/dashboard');
       await ready(page);
+      await harness.restartAPIs();
+      await page.reload();
+      await ready(page);
+      harness.sqlControl.setDatabase(false);
+      try {
+        const unavailable = page.waitForResponse(
+          (r) => r.request().method() === 'HEAD' && r.status() === 503
+        );
+        await page.reload();
+        await unavailable;
+        await withheld(page, observed);
+      } finally {
+        harness.sqlControl.setDatabase(true);
+        await harness.waitForAPIs();
+      }
+      await page.reload();
+      await ready(page);
     }
     await Promise.all(interceptions);
     assert.equal(interceptionFailed, false, 'MFA response interception failed');
@@ -98,6 +121,7 @@ async function mfaCompletion(browser, harness, locale, account, uncertain) {
     assert.equal(calls, 1, 'MFA was retransmitted');
     await clean(page, observed);
   } finally {
+    if (redisDown) harness.sqlControl.setCache('up');
     await context.close();
   }
 }
@@ -431,7 +455,16 @@ try {
   const locales = [];
   for (const test of cases) {
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
-    await mfaCompletion(browser, harness, test.locale, test.uncertainMFA, true);
+    await mfaCompletion(
+      browser,
+      harness,
+      test.locale,
+      test.uncertainMFA,
+      true,
+      test.locale === 'fa-IR'
+    );
+  }
+  for (const test of cases) {
     locales.push(await journey(browser, harness, test.locale, test));
   }
   harness.assertHealthy();
