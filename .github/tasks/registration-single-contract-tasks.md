@@ -1299,7 +1299,7 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 | Section                         | Requirement                                                                                                                                  |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T23 - Preserve Resulting-State Primary and Contact Policy. Status: Verification pending.                                                                  |
+| ID/title                        | T23 - Preserve Resulting-State Primary and Contact Policy. Status: Implemented and accepted 2026-12-06.                                                                  |
 | Objective                       | Prevent factor/contact management from destroying required primary, verified contact or independent/privileged protection.                   |
 | Scope                           | Shared account-locked resulting-state checks, real security version invalidation and cosmetic no-op/rename distinction.                      |
 | Explicit out of scope           | OTP as primary, email-only mandatory domain assumption, barrier implementation T23A or hypothetical legacy-account exemptions.               |
@@ -1315,7 +1315,7 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 | Documentation updates           | T23-D01: document shared guard and distinguish last verified contact from T27A's last recovery-eligible contact.                             |
 | Completion criteria             | T23-C01: GATE01/GATE02 and complete endpoint/resulting-state negative coverage; no management exception weakens SEC04.                       |
 
-[Implementation and evidence checkpoint](../../docs/t23-resulting-state-verification.md). T23-C01 remains open.
+[Implementation and verification evidence](../../docs/t23-resulting-state-verification.md). T23-C01 completed on the recorded implementation revision.
 
 ### T23A
 

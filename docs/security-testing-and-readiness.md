@@ -257,8 +257,11 @@ activate the SQL session authority or implement downstream recovery/issuance.
 
 ## T23 Resulting-State Security
 
-The [T23 implementation checkpoint](t23-resulting-state-verification.md) records
-resulting-state coverage and the open T23-C01 evidence requirements.
+T23-C01 completed on 2026-12-06. The source-bound workflow passed the required
+integration and race inventories, the shared browser regressions and the
+Compose check. The [T23 evidence](t23-resulting-state-verification.md#source-bound-acceptance)
+records the implementation revision, the portal retry and artifact identities.
+T22-C01 and T41C retain their independent requirements.
 
 ## T22 Scoped Sensitive Action Proofs
 

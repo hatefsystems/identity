@@ -1,6 +1,6 @@
 # T23 resulting-state security
 
-**Implementation checkpoint. T23-C01 remains open.** The post-merge baseline is
+**T23-C01 completed on 2026-12-06.** The post-merge baseline is
 `7a6c490b06534f784d08ed873a131e35aa0f87c1`.
 [Identity API baseline run](https://github.com/hatefsystems/identity/actions/runs/47670435997)
 
@@ -108,15 +108,57 @@ two transactions to queue on the same PostgreSQL advisory lock. An independent
 connection observed one committed removal, one retained primary and one
 auth-version increment. The disposable resources were removed after each run.
 
-## Acceptance checkpoint
+## Source-bound acceptance
 
-| Criterion | Status |
+The implementation revision
+`18697855596e0c1765f4ccce3aaaa0643113d246` passed GATE01 and GATE02.
+The workflow recorded 33 successful jobs. The release publication job was
+skipped as expected on the task branch. The first portal job timed out
+waiting for the login link in the keyless SQL-session browser case.
+The targeted rerun passed the same assertion in both locales on the same
+revision. The archived first attempt retains the timeout.
+[Implementation workflow](https://github.com/hatefsystems/identity/actions/runs/47690122770)
+
+| Gate | Exact-source evidence |
 | --- | --- |
-| T23-F01 | Guard and cosmetic handling implemented. Exact-source endpoint evidence pending. |
-| T23-S01 | Resulting-state implementation present. Full protected mutation and concurrent negatives pending. |
-| T23-U01 | Resulting-state and credential material matrices added. Exact-source execution pending. |
-| T23-I01 | Existing writers integrated. Complete HTTP and independent-connection inventory pending. |
-| T23-X01 | Targeted PostgreSQL contention, rollback and lost-acknowledgement cases passed. Complete source-bound hosted and endpoint evidence remains open. |
-| T23-B01 | N/A for the backend guard. Shared regression gates still apply. |
-| T23-D01 | Guard and T27A distinction documented. |
-| T23-C01 | Open, pending exact-source GATE01/GATE02 and complete endpoint coverage. |
+| Source and generated inputs | Source digest `27bff443a817033e56ce873a1240cb254bffd60524f961d41d77029684a74705`. Generated SQLC bindings and Go/TypeScript schemas reproduced in two clean passes and were restored by the dependent verification jobs. |
+| Build, vet, lint and unit/race | `Generated code, tests, and static checks` passed, including normal and integration-tagged vet and golangci-lint, SQLC vet, schema lint, full Go tests and builds. |
+| Real SQL, Redis, HTTP and gRPC | Eight required suites executed 13,889 test cases with zero failures and zero skips. The aggregate confirms isolated teardown for every suite. |
+| Isolated race matrix | Thirteen required packages executed 1,543 test cases with zero failures and zero skips. The aggregate confirms isolated teardown for every package. |
+| Shared browser and Compose | Frontend checks and build, both admin locales, both portal locales, the two-replica SQL-session handoff, geography, registration on the checksum-bound image and full-stack Compose passed. Portal and SQL-session artifacts confirm teardown. |
+| Documentation | The repository references checker passed on the implementation revision. The evidence-only revision records acceptance, without changing runtime code, tests or CI configuration. |
+
+The hosted runner used workflow Node 24, Go `1.26.11`, GCC `13.3.0`,
+golangci-lint `2.12.2` and workspace Nx `23.1.0`. The workflow and pinned
+Nx targets contain the exact hosted commands and inventories.
+[Workflow source](../.github/workflows/identity-api.yml)
+
+| Artifact | ID | SHA-256 |
+| --- | --- | --- |
+| `acceptance-inputs-47690122770-1` | `16005071235` | `b58704e7afd4c49c32c4f191bae7c2e9349dc48d2213686f0e19d0196d22b4cc` |
+| `integration-aggregate` | `16005029847` | `4756982a525ab52650fc289cba3e9313f77ce36f7b50bea8f1c13542c10f16b1` |
+| `security-race-aggregate` | `16005357729` | `ceeadca0ee4c7c81e2cb6d3650a5f6b2c96b65fca70e9916ec1fb7991ab92266` |
+| `portal-browser-evidence` | `16006202235` | `6c167534d8256006d9250fbbf3bf298b3c341c57c7634c5f81eb8a947fd524dd` |
+| `admin-browser-aggregate` | `16005136419` | `790bd82007d3235853a53292cf77915232fc033e8d8479d8eabe7588a2f80fd0` |
+| `geography-browser-evidence` | `16004408232` | `0d4f7ca596793e7454a9df2f8b7f56f350dbc308f3caa3adfbbccac214c895fc` |
+| `registration-browser-evidence` | `16005800659` | `2d6a49ab14f2fdff451065b1abe798d77ec4186d40022715ffae733982bcd938` |
+
+## Acceptance by criterion
+
+| Criterion | Disposition |
+| --- | --- |
+| T23-F01 | Passed. HTTP and PostgreSQL tests verified authorized removal with a retained primary and verified contact. Passkey renames preserved usable authority and versions. |
+| T23-S01 | Passed. Negative cases protected the last eligible primary and verified contact. Privileged security changes fail closed while approved hardware and independent backup evidence are unavailable. Strong proof requirements and T27 remained enforced. |
+| T23-U01 | Passed. The 100-case resulting-state matrix and credential tests covered combinations of primary factors, verified contacts, and required MFA and privileged protection. |
+| T23-I01 | Passed. Existing account-security writers use transaction-bound protection under account serialization. Real HTTP, alternate writer and service tests covered positive and negative outcomes. |
+| T23-X01 | Passed. PostgreSQL contention produced one safe winner. Independent account writes progressed, known rollback retained protections and versions, and lost commit acknowledgement did not restore authority or permit replay. |
+| T23-B01 | N/A for the backend guard. T38C owns blocked-action presentation. The shared browser regressions passed. |
+| T23-D01 | Passed. The policy, runtime writers and transaction contract distinguish verified contact from T27A recovery eligibility. |
+| T23-C01 | Complete for the verified implementation. T22-C01 remains open, and T41C owns production activation. |
+
+Physical hardware, provider qualification, deployed ingress, assistive
+technology and pre-launch acceptance stay with their separate gates. The
+browser artifacts also retain the unobserved native history-restore and
+hidden-tab cases. T23 verification used disposable services and confirms the
+tested behaviors and resource teardown. Production performance has its own
+measurement requirements.
