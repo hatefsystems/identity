@@ -26,6 +26,7 @@ var (
 type Policy struct {
 	PasswordLoginEnabled bool
 	Usernames            *username.Store
+	ContactCipher        contactproof.Cipher
 }
 
 // Guard is acquired before the account mutex whenever password fallback is enabled.
@@ -78,23 +79,4 @@ func (p Policy) Read(ctx context.Context, tx pgx.Tx, user db.User, authority use
 		s.Password = name != nil
 	}
 	return s, nil
-}
-
-// CheckPhoneRemoval preserves unknown provenance without treating populated fields as proof.
-func CheckPhoneRemoval(ctx context.Context, q *db.Queries, cipher contactproof.Cipher, user db.User) error {
-	phone, err := contactproof.Read(ctx, q, cipher, user.ID, contactproof.Phone)
-	if err != nil {
-		return err
-	}
-	if phone == nil {
-		return nil
-	}
-	email, err := contactproof.Read(ctx, q, cipher, user.ID, contactproof.Email)
-	if err != nil {
-		return err
-	}
-	if email == nil {
-		return ErrLastVerifiedContact
-	}
-	return nil
 }

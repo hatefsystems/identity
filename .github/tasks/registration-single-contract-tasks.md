@@ -1252,7 +1252,7 @@ The [T21A delivery record](../../docs/security-testing-and-readiness.md#t21a-dur
 
 | Section                         | Requirement                                                                                                                                             |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T22 - Authorize One Sensitive Action. Status: Implementation and verification in progress on `t22`; T22-C01 open.                                        |
+| ID/title                        | T22 - Authorize One Sensitive Action. Status: Implemented and merged in PR #19. T22-C01 remains open.                                        |
 | Objective                       | Keep password-plus-old-contact authority action-scoped for eligible ordinary password-only accounts.                                                    |
 | Scope                           | Dedicated fresh password/contact proof purpose, exact action/target/account/session/JKT/version/deadline and caller-owned consumption.                  |
 | Explicit out of scope           | General password Step-up, code-family issuance via reused proof, repair grant, privileged/admin/legal use or new-contact-as-old-ownership.              |
@@ -1299,7 +1299,7 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 | Section                         | Requirement                                                                                                                                  |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T23 - Preserve Resulting-State Primary and Contact Policy. Status: Planned.                                                                  |
+| ID/title                        | T23 - Preserve Resulting-State Primary and Contact Policy. Status: Implemented and accepted 2026-12-06.                                                                  |
 | Objective                       | Prevent factor/contact management from destroying required primary, verified contact or independent/privileged protection.                   |
 | Scope                           | Shared account-locked resulting-state checks, real security version invalidation and cosmetic no-op/rename distinction.                      |
 | Explicit out of scope           | OTP as primary, email-only mandatory domain assumption, barrier implementation T23A or hypothetical legacy-account exemptions.               |
@@ -1314,6 +1314,8 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 | Browser/accessibility tests     | T23-B01: N/A for guard; T38C presents blocked last-factor actions, with backend denial independent of button state.                          |
 | Documentation updates           | T23-D01: document shared guard and distinguish last verified contact from T27A's last recovery-eligible contact.                             |
 | Completion criteria             | T23-C01: GATE01/GATE02 and complete endpoint/resulting-state negative coverage; no management exception weakens SEC04.                       |
+
+[Implementation and verification evidence](../../docs/t23-resulting-state-verification.md). T23-C01 completed on the recorded implementation revision.
 
 ### T23A
 

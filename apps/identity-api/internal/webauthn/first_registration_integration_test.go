@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
@@ -56,7 +57,7 @@ func restrictedRegistrationPool(ctx context.Context, t *testing.T, admin *pgxpoo
 	})
 	for _, sql := range []string{
 		"GRANT USAGE ON SCHEMA public TO " + role,
-		"GRANT SELECT ON users, webauthn_credentials, user_roles, username_active_policy, username_policy_artifacts, username_lookup_keys TO " + role,
+		"GRANT SELECT ON users, webauthn_credentials, user_roles, contact_verification_evidence, username_active_policy, username_policy_artifacts, username_lookup_keys TO " + role,
 		"GRANT UPDATE (webauthn_user_handle, auth_version, updated_at) ON users TO " + role,
 		"GRANT UPDATE (singleton) ON username_active_policy TO " + role,
 		"GRANT INSERT ON webauthn_credentials TO " + role,
@@ -112,6 +113,7 @@ func TestIntegrationFirstRegistrationProtectedIdentityIndependentOfLogin(t *test
 			t.Fatal(err)
 		}
 		assignFactorUsername(ctx, t, admin, policy, user, i)
+		testaccount.VerifyEmail(ctx, t, q, policy.ContactCipher, user)
 		if existingHandle {
 			if _, err := q.SetWebauthnUserHandle(ctx, db.SetWebauthnUserHandleParams{ID: id, WebauthnUserHandle: []byte("12345678")}); err != nil {
 				t.Fatal(err)
@@ -135,7 +137,7 @@ func TestIntegrationFirstRegistrationProtectedIdentityIndependentOfLogin(t *test
 		}
 		request, sessions := registrationIntegrationContext(user)
 		svc := newFactorIntegrationWebAuthn(t, db.New(pool), pool)
-		svc.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: false})
+		svc.SetAccountPolicy(accountpolicy.Policy{Usernames: policy.Usernames, ContactCipher: policy.ContactCipher})
 		svc.SetFirstPasskeyDependencies(nil, sessions, policy.Usernames)
 		options, _, err := beginIntegrationFirst(request, svc, user, time.Now().Add(time.Minute))
 		if err != nil {
@@ -155,6 +157,17 @@ func TestIntegrationFirstRegistrationProtectedIdentityIndependentOfLogin(t *test
 		auth := newSoftAuthenticator(t)
 		auth.rpID, auth.origin = "identity.test", "https://identity.test"
 		row, err := svc.FinishRegistration(request, id, "test-session", auth.attestation(challengeOf(options.Response.Challenge)))
+		if existingHandle {
+			if !errors.Is(err, ErrLastFactor) {
+				t.Fatal("privileged first enrollment lacked mandatory evidence", err)
+			}
+			after, readErr := q.GetUserByID(ctx, id)
+			count, countErr := q.CountWebauthnCredentialsByUser(ctx, id)
+			if readErr != nil || countErr != nil || count != 0 || after.AuthVersion != user.AuthVersion || !bytes.Equal(after.WebauthnUserHandle, user.WebauthnUserHandle) || !bytes.Equal(after.MfaTotpSecretEncrypted, user.MfaTotpSecretEncrypted) {
+				t.Fatal("privileged denial changed protection")
+			}
+			continue
+		}
 		if err != nil || !row.UserVerified || !row.UserPresent {
 			t.Fatal("first finish failed", err)
 		}
@@ -251,6 +264,7 @@ func TestIntegrationFirstRegistrationRollbackAfterEveryWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), factorIntegrationTimeout)
 	defer cancel()
 	admin := openFactorIntegrationPool(ctx, t)
+	policy := factorAccountPolicy(ctx, t, admin)
 	pool := restrictedRegistrationPool(ctx, t, admin)
 	for _, fault := range []string{"handle", "credential", "revoke"} {
 		t.Run(fault, func(t *testing.T) {
@@ -259,9 +273,11 @@ func TestIntegrationFirstRegistrationRollbackAfterEveryWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			seedFactorProtection(ctx, t, admin, policy, user)
 			request, sessions := registrationIntegrationContext(user)
 			svc := newFactorIntegrationWebAuthn(t, db.New(pool), pool)
-			svc.SetFirstPasskeyDependencies(nil, sessions, nil)
+			svc.SetAccountPolicy(policy)
+			svc.SetFirstPasskeyDependencies(nil, sessions, policy.Usernames)
 			options, _, err := beginIntegrationFirst(request, svc, user, time.Now().Add(time.Minute))
 			if err != nil {
 				t.Fatal(err)
@@ -311,15 +327,18 @@ func TestIntegrationFirstRegistrationUnknownFinishCommitDoesNotReplay(t *testing
 	ctx, cancel := context.WithTimeout(t.Context(), factorIntegrationTimeout)
 	defer cancel()
 	admin := openFactorIntegrationPool(ctx, t)
+	policy := factorAccountPolicy(ctx, t, admin)
 	pool := restrictedRegistrationPool(ctx, t, admin)
 	id := createFactorIntegrationUser(ctx, t, admin, "first-finish-commit")
 	user, err := db.New(admin).GetUserByID(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedFactorProtection(ctx, t, admin, policy, user)
 	request, sessions := registrationIntegrationContext(user)
 	svc := newFactorIntegrationWebAuthn(t, db.New(pool), pool)
-	svc.SetFirstPasskeyDependencies(nil, sessions, nil)
+	svc.SetAccountPolicy(policy)
+	svc.SetFirstPasskeyDependencies(nil, sessions, policy.Usernames)
 	options, _, err := beginIntegrationFirst(request, svc, user, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +367,7 @@ func TestIntegrationFirstRegistrationGlobalCredentialCollisionRollsBackHandle(t 
 	ctx, cancel := context.WithTimeout(t.Context(), factorIntegrationTimeout)
 	defer cancel()
 	admin := openFactorIntegrationPool(ctx, t)
+	policy := factorAccountPolicy(ctx, t, admin)
 	pool := restrictedRegistrationPool(ctx, t, admin)
 	id := createFactorIntegrationUser(ctx, t, admin, "first-global-collision")
 	other := createFactorIntegrationUser(ctx, t, admin, "first-global-owner")
@@ -355,9 +375,11 @@ func TestIntegrationFirstRegistrationGlobalCredentialCollisionRollsBackHandle(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedFactorProtection(ctx, t, admin, policy, user)
 	request, sessions := registrationIntegrationContext(user)
 	svc := newFactorIntegrationWebAuthn(t, db.New(pool), pool)
-	svc.SetFirstPasskeyDependencies(nil, sessions, nil)
+	svc.SetAccountPolicy(policy)
+	svc.SetFirstPasskeyDependencies(nil, sessions, policy.Usernames)
 	options, _, err := beginIntegrationFirst(request, svc, user, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -381,15 +403,18 @@ func TestIntegrationFirstRegistrationAccountLockOutlivesOriginalDeadline(t *test
 	ctx, cancel := context.WithTimeout(t.Context(), factorIntegrationTimeout)
 	defer cancel()
 	admin := openFactorIntegrationPool(ctx, t)
+	policy := factorAccountPolicy(ctx, t, admin)
 	pool := restrictedRegistrationPool(ctx, t, admin)
 	id := createFactorIntegrationUser(ctx, t, admin, "first-lock-expiry")
 	user, err := db.New(admin).GetUserByID(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedFactorProtection(ctx, t, admin, policy, user)
 	request, sessions := registrationIntegrationContext(user)
 	svc := newFactorIntegrationWebAuthn(t, db.New(pool), pool)
-	svc.SetFirstPasskeyDependencies(nil, sessions, nil)
+	svc.SetAccountPolicy(policy)
+	svc.SetFirstPasskeyDependencies(nil, sessions, policy.Usernames)
 	options, deadline, err := beginIntegrationFirst(request, svc, user, time.Now().Add(2*time.Second))
 	if err != nil {
 		t.Fatal(err)

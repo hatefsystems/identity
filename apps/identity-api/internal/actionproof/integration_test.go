@@ -28,6 +28,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 )
 
 // Rewrite only the owned client's script keys. Production Lua/budgets remain
@@ -349,6 +350,10 @@ func TestCommittedPhoneRepairRejectsEarlierDeletionProofIntegration(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy := testaccount.Policy(f.ctx, t, f.pool, cipher)
+	policy.PasswordLoginEnabled = true
+	testaccount.AssignUsername(f.ctx, t, f.pool, policy, f.user)
+	users.SetAccountPolicy(policy)
 	if err := users.SetPhoneIfCurrent(f.ctx, f.user.ID, f.sess.AuthVersion, encrypted, "owned-repair-index", evidence); err != nil {
 		t.Fatal("verified contact repair failed", err)
 	}

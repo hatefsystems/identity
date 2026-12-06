@@ -222,6 +222,12 @@ func run(logger *slog.Logger) (runErr error) {
 		return err
 	}
 	protection := accountpolicy.Policy{PasswordLoginEnabled: passwordLoginEnabled, Usernames: usernameService}
+	if pool != nil {
+		protection.ContactCipher, err = buildProfileCipher()
+		if err != nil {
+			return err
+		}
+	}
 	if webauthnService != nil {
 		webauthnService.SetAccountPolicy(protection)
 	}

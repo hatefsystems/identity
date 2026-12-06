@@ -277,6 +277,8 @@ func (s *Server) writeMFAError(w http.ResponseWriter, op string, err error) {
 		writeJSON(w, http.StatusConflict, mfaErrorResponse{Error: "last_factor"})
 	case errors.Is(err, accountpolicy.ErrLastFactor):
 		writeJSON(w, http.StatusConflict, mfaErrorResponse{Error: "last_factor"})
+	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):
+		writeJSON(w, http.StatusConflict, mfaErrorResponse{Error: "last_verified_contact"})
 	case errors.Is(err, accountpolicy.ErrLastCredential):
 		writeJSON(w, http.StatusConflict, mfaErrorResponse{Error: "last_credential"})
 	case errors.Is(err, mfa.ErrMfaAlreadyEnabled):

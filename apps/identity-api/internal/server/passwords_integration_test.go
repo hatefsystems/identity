@@ -75,7 +75,7 @@ func newRealPasswordFixture(t *testing.T, enabled bool) *realPasswordFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := accountpolicy.Policy{PasswordLoginEnabled: enabled, Usernames: f.names}
+	policy := accountpolicy.Policy{PasswordLoginEnabled: enabled, Usernames: f.names, ContactCipher: f.cipher}
 	wa.SetAccountPolicy(policy)
 	_, keys := newTestStepUpService(t, q, wa, f.factor)
 	grants, err := stepup.New(stepup.Config{Issuer: testStepUpIssuer, AccountState: f.accounts}, keys, q, wa, f.factor, f.replay)
@@ -460,7 +460,7 @@ func TestPasswordHTTPRollbackRestoresProofAndVerifierIntegration(t *testing.T) {
 	current, cookies := f.issue(t, a, session.MethodPassword)
 	proof := f.proof(t, current, cookies, a.secret)
 	database := &passwordRollbackDatabase{Beginner: f.pool}
-	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: database, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}, Proofs: f.proofs})
+	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: database, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}, Proofs: f.proofs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +694,7 @@ func TestPasswordHTTPRealCommitLostAcknowledgementIntegration(t *testing.T) {
 	current, cookies := f.issue(t, a, session.MethodPassword)
 	proof := f.proof(t, current, cookies, a.secret)
 	database := &passwordUnknownDatabase{Beginner: f.pool}
-	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: database, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}, Proofs: f.proofs})
+	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: database, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}, Proofs: f.proofs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,10 +728,19 @@ func TestPasswordHTTPPrivilegedRetainedPasskeyAndExactCreationBoundsIntegration(
 	if _, err := q.CreateRole(f.ctx, db.CreateRoleParams{ID: role, Description: "Fixture role"}); err != nil {
 		t.Fatal(err)
 	}
+	current, cookies := f.issue(t, a, session.MethodPasskey)
 	if err := q.AssignRoleToUser(f.ctx, db.AssignRoleToUserParams{UserID: a.user.ID, RoleID: role}); err != nil {
 		t.Fatal(err)
 	}
-	current, cookies := f.issue(t, a, session.MethodPasskey)
+	blockedGrant := f.stepup(t, current, cookies, auth, a)
+	blocked := f.mutate(t, current, cookies, "add", "A protected fixture password", blockedGrant, "", http.StatusConflict)
+	if !strings.Contains(blocked.Body.String(), "last_factor") {
+		t.Fatal("privileged write did not fail closed")
+	}
+	f.assertState(t, a, a.user.AuthVersion, nil)
+	if _, err := q.RemoveRoleFromUser(f.ctx, db.RemoveRoleFromUserParams{UserID: a.user.ID, RoleID: role}); err != nil {
+		t.Fatal(err)
+	}
 	minimum := strings.Repeat("\u0633", password.MinCodePoints)
 	maximum := strings.Repeat("x", password.MaxPasswordBytes-36) + uuid.NewString()
 	for index, secret := range []string{minimum, maximum} {
@@ -750,8 +759,8 @@ func TestPasswordHTTPPrivilegedRetainedPasskeyAndExactCreationBoundsIntegration(
 	f.assertState(t, a, a.user.AuthVersion+3, nil)
 	count, err := q.CountWebauthnCredentialsByUser(f.ctx, a.user.ID)
 	privileged, roleErr := q.UserHasPrivilegedRole(f.ctx, a.user.ID)
-	if err != nil || roleErr != nil || count != 1 || !privileged {
-		t.Fatal("privileged mutation lost required protection or role")
+	if err != nil || roleErr != nil || count != 1 || privileged {
+		t.Fatal("ordinary mutation lost its retained passkey")
 	}
 }
 
@@ -771,7 +780,7 @@ func TestPasswordHTTPInadmissibleRetainedUsernameUnderUnchangedAuthorityIntegrat
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: f.pool, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names}, Proofs: f.proofs})
+	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: f.pool, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names, ContactCipher: f.cipher}, Proofs: f.proofs})
 	if err != nil {
 		t.Fatal(err)
 	}

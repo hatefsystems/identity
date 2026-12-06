@@ -1062,10 +1062,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       return state;
     };
     fixture('migrate');
-    if (login) {
-      Object.assign(storeEnv, fixture('login-policy'));
-      secrets.push(...secretEnvironmentValues(storeEnv));
-    }
+    Object.assign(storeEnv, fixture('login-policy'));
+    secrets.push(...secretEnvironmentValues(storeEnv));
     const adminPolicy = admin ? fixture('admin-policy') : undefined;
     const tls = fixture('tls');
     secrets.push(tls.key);

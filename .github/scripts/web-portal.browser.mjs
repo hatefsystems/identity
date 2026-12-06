@@ -1401,6 +1401,7 @@ async function checkedDeletionAppearance(page, acknowledgement, remove, evidence
 
 async function passkeyManagement(browser, harness, evidence, contexts) {
   const fixture = harness.fixture('seed', { totp: true });
+  harness.fixture('protect-management', { user_id: fixture.user_id });
   const { context, observed } = await newContext(browser, harness);
   contexts.push(context);
   const page = await context.newPage();

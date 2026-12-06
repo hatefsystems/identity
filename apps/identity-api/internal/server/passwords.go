@@ -130,6 +130,8 @@ func writePasswordError(w http.ResponseWriter, err error) {
 		status, key = http.StatusForbidden, "insufficient_user_authentication"
 	case errors.Is(err, passwordmanager.ErrConflict):
 		status, key = http.StatusConflict, "password_state_conflict"
+	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):
+		status, key = http.StatusConflict, "last_verified_contact"
 	case errors.Is(err, accountpolicy.ErrLastCredential):
 		status, key = http.StatusConflict, "last_credential"
 	case errors.Is(err, accountpolicy.ErrLastFactor):

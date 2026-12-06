@@ -1012,6 +1012,20 @@ func (tx *contextRecordingTransaction) Exec(ctx context.Context, _ string, _ ...
 	return pgconn.NewCommandTag("SELECT 1"), nil
 }
 
+func (tx *contextRecordingTransaction) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	tx.execContexts = append(tx.execContexts, ctx)
+	return contextUsernamePolicyRow{}
+}
+
+type contextUsernamePolicyRow struct{}
+
+func (contextUsernamePolicyRow) Scan(dest ...any) error {
+	// Return the genuine uninstalled policy tuple for the ownership guard.
+	*dest[1].(*bool) = true
+	*dest[7].(*string) = "uninstalled"
+	return nil
+}
+
 func (*contextRecordingTransaction) Commit(context.Context) error   { return nil }
 func (*contextRecordingTransaction) Rollback(context.Context) error { return nil }
 
@@ -1031,7 +1045,7 @@ func TestTransactionCorePassesBoundedChildContextToDependencies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if operationContext == parent || operationContext != tx.beginCtx || len(tx.execContexts) != 2 {
+	if operationContext == parent || operationContext != tx.beginCtx || len(tx.execContexts) != 3 {
 		t.Fatal("transaction work escaped bounded child context")
 	}
 	for _, ctx := range tx.execContexts {

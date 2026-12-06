@@ -15,6 +15,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
 // Database provides queries and transactions required for locked account mutations.
@@ -23,11 +24,17 @@ type Database interface {
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
+type phoneAccountPolicy interface {
+	ManagementGuard(context.Context, pgx.Tx) (username.GuardAuthority, error)
+	ReadManagement(context.Context, pgx.Tx, db.User, username.GuardAuthority) (accountpolicy.ManagementState, error)
+}
+
 // PostgresUserStore fences phone writes under account advisory and row locks.
 type PostgresUserStore struct {
 	database Database
 	queries  *db.Queries
 	cipher   contactproof.Cipher
+	policy   phoneAccountPolicy
 }
 
 // NewUserStore constructs the transactional user store without querying the database.
@@ -43,6 +50,12 @@ func NewUserStore(database Database, ciphers ...contactproof.Cipher) (*PostgresU
 		s.cipher = ciphers[0]
 	}
 	return s, nil
+}
+
+// SetAccountPolicy configures the internal phone writer before use.
+func (s *PostgresUserStore) SetAccountPolicy(policy accountpolicy.Policy) {
+	policy.ContactCipher = s.cipher
+	s.policy = policy
 }
 
 // GetUserByID loads a nondeleted account with a bounded database deadline.
@@ -70,6 +83,9 @@ func (s *PostgresUserStore) RemovePhoneIfCurrent(ctx context.Context, id uuid.UU
 	return s.mutate(ctx, id, version, nil, "", nil, true)
 }
 func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version int64, encrypted []byte, index string, evidence []byte, remove bool) (bool, error) {
+	if s.policy == nil {
+		return false, ErrUnavailable
+	}
 	if id == uuid.Nil || version < 0 {
 		return false, ErrStaleSession
 	}
@@ -87,6 +103,10 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 		defer stop()
 		_ = tx.Rollback(cleanup)
 	}()
+	authority, err := s.policy.ManagementGuard(ctx, tx)
+	if err != nil {
+		return false, ErrUnavailable
+	}
 	if err := pglock.LockAccount(ctx, tx, id); err != nil {
 		return false, ErrUnavailable
 	}
@@ -104,14 +124,19 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 	if u.AuthVersion != version {
 		return false, ErrStaleSession
 	}
+	protection, err := s.policy.ReadManagement(ctx, tx, u, authority)
+	if err != nil {
+		return false, ErrUnavailable
+	}
+	result := protection
 	var count int64
 	preserveEvidence := false
 	if remove {
-		if err := accountpolicy.CheckPhoneRemoval(ctx, q, s.cipher, u); err != nil {
-			if errors.Is(err, accountpolicy.ErrLastVerifiedContact) {
-				return false, accountpolicy.ErrLastVerifiedContact
+		if len(u.PhoneEncrypted) != 0 {
+			result.Phone = nil
+			if err := result.CheckResulting(); err != nil {
+				return false, err
 			}
-			return false, ErrUnavailable
 		}
 		count, err = q.RemoveUserPhoneIfAuthorized(ctx, db.RemoveUserPhoneIfAuthorizedParams{ID: id, AuthVersion: version})
 	} else {
@@ -128,13 +153,16 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 		if proofErr != nil || proof == nil || proof.Origin != contactproof.OriginMaintenance {
 			return false, ErrUnavailable
 		}
+		result.Phone = proof
+		if err := result.CheckResulting(); err != nil {
+			return false, err
+		}
 		row, readErr := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: id, Channel: contactproof.Phone})
 		if readErr != nil || row.ID != id {
 			return false, ErrUnavailable
 		}
 		if u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index {
-			prior, _ := contactproof.OpenPhone(ctx, s.cipher, row.PhoneEncrypted, row.EvidenceEncrypted, id)
-			preserveEvidence = prior != nil && prior.Destination == proof.Destination
+			preserveEvidence = protection.Phone != nil && protection.Phone.Destination == proof.Destination
 			if preserveEvidence && bytes.Equal(u.PhoneEncrypted, encrypted) && bytes.Equal(row.EvidenceEncrypted, evidence) {
 				if err := tx.Commit(ctx); err != nil {
 					return false, ErrUnavailable

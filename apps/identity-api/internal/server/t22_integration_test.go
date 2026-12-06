@@ -78,7 +78,7 @@ func t22HTTPReplica(t *testing.T, f *realPasswordFixture, fault *atomic.Int32) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: writer, Queries: db.New(writer), Sessions: manager, Limiter: admission, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names}, Proofs: proofs})
+	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: writer, Queries: db.New(writer), Sessions: manager, Limiter: admission, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}, Proofs: proofs})
 	if err != nil {
 		t.Fatal(err)
 	}

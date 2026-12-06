@@ -95,7 +95,7 @@ func run(args []string) error {
 		return errors.New("expected one fixture action")
 	}
 	switch args[0] {
-	case "tls", "migrate", "seed", "login-policy", "login-seed", "login-session-state", "totp-code", "expire-session", "consume-code", "notifier-role", "deletion-state", "reclaim-totp-code", "reclaim-totp-only", "email-absent", "private-geography":
+	case "tls", "migrate", "seed", "login-policy", "login-seed", "login-session-state", "totp-code", "expire-session", "consume-code", "notifier-role", "deletion-state", "reclaim-totp-code", "reclaim-totp-only", "email-absent", "private-geography", "protect-management":
 	case "admin-policy", "admin-worker-roles", "admin-seed", "admin-audit", "admin-delivery", "admin-grant", "admin-revoke", "admin-state", "admin-audit-failure", "admin-tamper", "admin-chain-state", "admin-revision":
 	case "admin-legal-probe", "admin-legal-seed", "admin-legal-state", "admin-legal-append", "admin-legal-cleanup":
 	default:
@@ -217,6 +217,12 @@ func run(args []string) error {
 	var owned bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND email LIKE $2)`, userID, "%@"+runID+".example.test").Scan(&owned); err != nil || !owned {
 		return errors.New("subject does not belong to this fixture run")
+	}
+	if args[0] == "protect-management" {
+		if err := protectManagementFixture(ctx, pool, userID); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]bool{"protected": true})
 	}
 	if args[0] == "email-absent" {
 		if err := seedMobileOnlyContact(ctx, pool, userID, runID); err != nil {

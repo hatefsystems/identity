@@ -225,7 +225,7 @@ func (s *Service) live(ctx context.Context, sess session.Session, user db.User) 
 
 // lock uses the shared username -> account -> row order before separate deciding reads.
 func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session) (*db.Queries, db.User, username.GuardAuthority, session.Session, error) {
-	authority, err := s.deps.Policy.Guard(ctx, tx)
+	authority, err := s.deps.Policy.ManagementGuard(ctx, tx)
 	if err != nil {
 		return nil, db.User{}, authority, session.Session{}, ErrUnavailable
 	}
@@ -257,20 +257,23 @@ func strong(sess session.Session, grant *StrongAuthorization) error {
 	}
 	return nil
 }
-func (s *Service) protection(ctx context.Context, tx pgx.Tx, u db.User, guard username.GuardAuthority, method string) error {
-	state, err := s.deps.Policy.Read(ctx, tx, u, guard)
-	if err != nil {
-		return ErrUnavailable
-	}
-	if err := state.Check(); err != nil {
-		return err
+func (s *Service) readProtection(ctx context.Context, tx pgx.Tx, user db.User, guard username.GuardAuthority) (accountpolicy.ManagementState, error) {
+	policy := s.deps.Policy
+	policy.ContactCipher = s.deps.Cipher
+	return policy.ReadManagement(ctx, tx, user, guard)
+}
+
+func authorizeFactor(state accountpolicy.ManagementState, method string) error {
+	if state.Privileged {
+		return accountpolicy.ErrLastFactor
 	}
 	if method == "webauthn_uv" && state.Passkeys == 0 || method == "totp" && !state.TOTP {
 		return ErrUnauthorized
 	}
-	return nil
+	return state.Check()
 }
-func (s *Service) authorize(ctx context.Context, tx pgx.Tx, sess session.Session, u db.User, guard username.GuardAuthority, auth Authorization, action, target string) (actionproof.ContactAuthorization, string, error) {
+
+func (s *Service) authorize(ctx context.Context, tx pgx.Tx, sess session.Session, state accountpolicy.ManagementState, guard username.GuardAuthority, auth Authorization, action, target string) (actionproof.ContactAuthorization, string, error) {
 	if (auth.Grant == nil) == (auth.Proof == "") {
 		return actionproof.ContactAuthorization{}, "", ErrUnauthorized
 	}
@@ -281,7 +284,7 @@ func (s *Service) authorize(ctx context.Context, tx pgx.Tx, sess session.Session
 			return actionproof.ContactAuthorization{}, "", err
 		}
 	}
-	if err := s.protection(ctx, tx, u, guard, method); err != nil {
+	if err := authorizeFactor(state, method); err != nil {
 		return actionproof.ContactAuthorization{}, "", err
 	}
 	if auth.Grant != nil {
@@ -438,7 +441,7 @@ func attemptParams(sess session.Session, target, handle string) db.GetContactCha
 	id, _ := uuid.Parse(sess.UserID)
 	return db.GetContactChangeAttemptParams{Digest: digest[:], UserID: id, SessionID: sess.ID, DpopJkt: sess.DPoPJKT, AuthVersion: sess.AuthVersion, Target: target}
 }
-func (s *Service) validatePending(ctx context.Context, tx pgx.Tx, q *db.Queries, sess session.Session, u db.User, row db.ContactChangeAttempt, guard username.GuardAuthority) error {
+func (s *Service) validatePending(ctx context.Context, tx pgx.Tx, q *db.Queries, sess session.Session, u db.User, row db.ContactChangeAttempt, guard username.GuardAuthority, protection accountpolicy.ManagementState) error {
 	if !time.Now().Before(row.ExpiresAt.Time) || !time.Now().Before(row.AuthorizationExpiresAt.Time) {
 		return ErrExpired
 	}
@@ -456,7 +459,7 @@ func (s *Service) validatePending(ctx context.Context, tx pgx.Tx, q *db.Queries,
 	if !bytes.Equal(state, row.OriginalStateDigest) {
 		return ErrUnauthorized
 	}
-	if err := s.protection(ctx, tx, u, guard, row.AuthorizationMethod); err != nil {
+	if err := authorizeFactor(protection, row.AuthorizationMethod); err != nil {
 		return err
 	}
 	if row.AuthorizationMethod == "password_contact" {
@@ -500,7 +503,11 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 	if err != nil {
 		return StartResult{}, err
 	}
-	authority, method, err := s.authorize(deadlineCtx, tx, sess, u, guard, auth, "contact_change", target)
+	protection, err := s.readProtection(deadlineCtx, tx, u, guard)
+	if err != nil {
+		return StartResult{}, ErrUnavailable
+	}
+	authority, method, err := s.authorize(deadlineCtx, tx, sess, protection, guard, auth, "contact_change", target)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -573,7 +580,11 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 		if err != nil || currentDestination != destination || !current.ExpiresAt.Time.Equal(expires) {
 			return ErrUnauthorized
 		}
-		return s.validatePending(checkCtx, checkTx, currentQ, sess, currentUser, current, currentGuard)
+		protection, err := s.readProtection(checkCtx, checkTx, currentUser, currentGuard)
+		if err != nil {
+			return ErrUnavailable
+		}
+		return s.validatePending(checkCtx, checkTx, currentQ, sess, currentUser, current, currentGuard, protection)
 	})
 	if err != nil {
 		return StartResult{}, safeError(err)
@@ -621,6 +632,10 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		return false, ErrUnavailable
 	}
 	defer clear(evidence)
+	verified, err := contactproof.Open(ctx, s.deps.Cipher, evidence, row.UserID, target, destination)
+	if err != nil {
+		return false, ErrUnavailable
+	}
 	var encrypted []byte
 	var index string
 	if target == contactproof.Phone {
@@ -660,19 +675,26 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if err != nil || currentDestination != destination {
 		return false, ErrUnauthorized
 	}
-	if err := s.validatePending(ctx, tx, q, sess, u, current, guard); err != nil {
+	protection, err := s.readProtection(ctx, tx, u, guard)
+	if err != nil {
+		return false, ErrUnavailable
+	}
+	if err := s.validatePending(ctx, tx, q, sess, u, current, guard, protection); err != nil {
 		return false, err
 	}
 	sameEmail := target == contactproof.Email && u.Email != nil && *u.Email == destination
-	preserveEvidence := false
-	// The encrypted current phone and its proof, not the lookup index, decide equality.
-	if sameEmail || target == contactproof.Phone && len(u.PhoneEncrypted) != 0 {
-		prior, err := contactproof.Read(ctx, q, s.deps.Cipher, u.ID, target)
-		if err != nil && !errors.Is(err, contactproof.ErrInvalid) {
-			return false, ErrUnavailable
-		}
-		preserveEvidence = prior != nil && prior.Destination == destination
+	result := protection
+	prior := protection.Phone
+	if target == contactproof.Email {
+		prior = protection.Email
+		result.Email = verified
+	} else {
+		result.Phone = verified
 	}
+	if err := result.CheckResulting(); err != nil {
+		return false, err
+	}
+	preserveEvidence := prior != nil && prior.Destination == destination
 	if !preserveEvidence {
 		var count int64
 		if target == contactproof.Email {
@@ -735,17 +757,20 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 	if target == contactproof.Email && u.Email != nil {
 		return false, ErrEmailRemovalUnavailable
 	}
-	if target == contactproof.Phone {
-		if err := accountpolicy.CheckPhoneRemoval(ctx, q, s.deps.Cipher, u); err != nil {
-			if errors.Is(err, accountpolicy.ErrLastVerifiedContact) {
-				return false, err
-			}
-			return false, ErrUnavailable
-		}
+	protection, err := s.readProtection(ctx, tx, u, guard)
+	if err != nil {
+		return false, ErrUnavailable
 	}
-	authority, _, err := s.authorize(ctx, tx, sess, u, guard, auth, "contact_remove", target)
+	authority, _, err := s.authorize(ctx, tx, sess, protection, guard, auth, "contact_remove", target)
 	if err != nil {
 		return false, err
+	}
+	if target == contactproof.Phone && len(u.PhoneEncrypted) != 0 {
+		result := protection
+		result.Phone = nil
+		if err := result.CheckResulting(); err != nil {
+			return false, err
+		}
 	}
 	expires := authority.ExpiresAt
 	for _, limit := range []time.Time{sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {

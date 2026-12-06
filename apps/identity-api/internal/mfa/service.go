@@ -258,7 +258,7 @@ func (s *Service) GenerateSetup(ctx context.Context, sess session.Session, auth 
 				return err
 			}
 		} else {
-			if !state.Password || state.Passkeys != 0 || state.Privileged {
+			if !state.Password || state.StoredKeys != 0 || state.Privileged {
 				return ErrUnauthorized
 			}
 			binding, err = s.proofs.ConsumeMFAEnrollmentStartTx(ctx, tx, sess, auth.Proof, authority)
@@ -397,7 +397,7 @@ func (s *Service) VerifyAndEnable(ctx context.Context, sess session.Session, enr
 		if *enrollment.AuthorizationMethod == AuthorizationWebAuthnUV && state.Passkeys == 0 {
 			return ErrUnauthorized
 		}
-		if *enrollment.AuthorizationMethod == AuthorizationPasswordContact && (!state.Password || state.Passkeys != 0 || state.Privileged || len(user.MfaTotpSecretEncrypted) != 0) {
+		if *enrollment.AuthorizationMethod == AuthorizationPasswordContact && (!state.Password || state.StoredKeys != 0 || state.Privileged || len(user.MfaTotpSecretEncrypted) != 0) {
 			return ErrUnauthorized
 		}
 
@@ -430,13 +430,12 @@ func (s *Service) VerifyAndEnable(ctx context.Context, sess session.Session, enr
 			return nil
 		}
 
-		state, err = s.protection(ctx, store, tx, user, authority)
-		if err != nil {
-			return err
-		}
-		state.TOTP = true
-		if err := state.Check(); err != nil {
-			return err
+		result := state
+		result.TOTP = true
+		if tx != nil {
+			if err := result.CheckResulting(); err != nil {
+				return err
+			}
 		}
 		if enrollment.AuthorizationMethod != nil && *enrollment.AuthorizationMethod == AuthorizationWebAuthnUV && state.Passkeys == 0 {
 			return ErrUnauthorized
@@ -530,8 +529,16 @@ func (s *Service) Disable(ctx context.Context, sess session.Session, auth Author
 			if auth.Method == AuthorizationWebAuthnUV && state.Passkeys == 0 || auth.Method == AuthorizationTOTP && !state.TOTP {
 				return ErrUnauthorized
 			}
-			state.TOTP = false
-			if err := state.Check(); err != nil {
+			result := state
+			// A fresh strong authorization can disable ordinary opt-in TOTP.
+			// Privileged accounts require separate evidence and fail closed.
+			result.TOTP = false
+			result.MFARequired = false
+			check := result.CheckResulting
+			if tx == nil {
+				check = result.Check
+			}
+			if err := check(); err != nil {
 				return err
 			}
 		}
@@ -663,12 +670,12 @@ func (s *Service) VerifyTOTPForReclaim(ctx context.Context, userID uuid.UUID, co
 // accepts.
 const statusPendingDeletion = "pending_deletion"
 
-func (s *Service) protection(ctx context.Context, store UserStore, tx pgx.Tx, user db.User, authority username.GuardAuthority) (accountpolicy.State, error) {
+func (s *Service) protection(ctx context.Context, store UserStore, tx pgx.Tx, user db.User, authority username.GuardAuthority) (accountpolicy.ManagementState, error) {
 	if tx != nil {
-		return s.policy.Read(ctx, tx, user, authority)
+		return s.policy.ReadManagement(ctx, tx, user, authority)
 	}
 	count, err := store.CountWebauthnCredentialsByUser(ctx, user.ID)
-	return accountpolicy.State{Passkeys: count, TOTP: user.IsMfaEnabled && len(user.MfaTotpSecretEncrypted) > 0}, err
+	return accountpolicy.ManagementState{StoredKeys: int(count), State: accountpolicy.State{Passkeys: count, TOTP: user.IsMfaEnabled && len(user.MfaTotpSecretEncrypted) > 0}}, err
 }
 
 func (s *Service) live(ctx context.Context, sess session.Session) (session.Session, error) {
@@ -759,7 +766,7 @@ func (s *Service) runInTx(ctx context.Context, userID uuid.UUID, fn func(context
 	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
 		return err
 	}
-	authority, err := s.policy.Guard(ctx, tx)
+	authority, err := s.policy.ManagementGuard(ctx, tx)
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 )
 
 const factorIntegrationTimeout = 2 * time.Minute
@@ -160,7 +161,7 @@ func createFactorIntegrationUser(ctx context.Context, t *testing.T, pool *pgxpoo
 
 	q := db.New(pool)
 	user, err := q.CreateUser(ctx, db.CreateUserParams{
-		Email:  new(fmt.Sprintf("factor-%s-%s@test.local", label, uuid.NewString())),
+		Email:  new(fmt.Sprintf("factor-%s@%s.test", uuid.NewString(), label)),
 		Status: "active",
 	})
 	if err != nil {
@@ -185,19 +186,7 @@ func createFactorIntegrationUser(ctx context.Context, t *testing.T, pool *pgxpoo
 func createFactorIntegrationCredential(ctx context.Context, t *testing.T, q *db.Queries, userID uuid.UUID) []byte {
 	t.Helper()
 
-	credentialID := []byte("factor-test-" + uuid.NewString())
-	if _, err := q.CreateWebauthnCredential(ctx, db.CreateWebauthnCredentialParams{
-		ID:              credentialID,
-		UserID:          userID,
-		PublicKey:       []byte("test-cose-public-key"),
-		AttestationType: "none",
-		UserPresent:     true,
-		UserVerified:    true,
-		Aaguid:          uuid.New(),
-	}); err != nil {
-		t.Fatalf("create WebAuthn credential: %v", err)
-	}
-	return credentialID
+	return testaccount.CreatePasskey(ctx, t, q, userID)
 }
 
 func newFactorIntegrationWebAuthn(t *testing.T, q *db.Queries, tx Transacter) *Service {
@@ -240,6 +229,9 @@ func TestIntegrationConcurrentPasskeyDeletionsLeaveOneCredential(t *testing.T) {
 
 	barrier := newFactorBeginBarrier(pool, 2)
 	svc := newFactorIntegrationWebAuthn(t, q, barrier)
+	policy := factorAccountPolicy(ctx, t, pool)
+	seedFactorProtection(ctx, t, pool, policy, admitted)
+	svc.SetAccountPolicy(policy)
 
 	start := make(chan struct{})
 	results := make(chan error, 2)
@@ -294,9 +286,14 @@ func TestIntegrationPasskeyDeletionRacingMFADisablePreservesLoginPasskey(t *test
 	userID := createFactorIntegrationUser(ctx, t, pool, "delete-mfa")
 	credentialID := createFactorIntegrationCredential(ctx, t, q, userID)
 
+	policy := factorAccountPolicy(ctx, t, pool)
+	secret, err := policy.ContactCipher.Encrypt(ctx, []byte("JBSWY3DPEHPK3PXP"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if affected, err := q.SetMfaTotpSecret(ctx, db.SetMfaTotpSecretParams{
 		ID:                     userID,
-		MfaTotpSecretEncrypted: []byte("integration-encrypted-totp-secret"),
+		MfaTotpSecretEncrypted: secret,
 	}); err != nil || affected != 1 {
 		t.Fatalf("store TOTP secret: affected=%d error=%v", affected, err)
 	}
@@ -328,11 +325,14 @@ func TestIntegrationPasskeyDeletionRacingMFADisablePreservesLoginPasskey(t *test
 	ctx = session.WithSession(ctx, current)
 	barrier := newFactorBeginBarrier(pool, 2)
 	webAuthnService := newFactorIntegrationWebAuthn(t, q, barrier)
-	mfaService, err := mfa.New(mfa.Config{}, q, factorTestEncryptor{}, mfa.WithTransacter(barrier))
+	seedFactorProtection(ctx, t, pool, policy, admitted)
+	webAuthnService.SetAccountPolicy(policy)
+	mfaService, err := mfa.New(mfa.Config{}, q, policy.ContactCipher, mfa.WithTransacter(barrier))
 	if err != nil {
 		t.Fatalf("construct MFA service: %v", err)
 	}
 	mfaService.SetSessions(manager)
+	mfaService.SetAccountPolicy(policy)
 
 	start := make(chan struct{})
 	deleteResult := make(chan error, 1)

@@ -124,7 +124,7 @@ func (s *Service) BeginAuthorizedRegistration(ctx context.Context, userID uuid.U
 	defer cancel()
 	var creation *protocol.CredentialCreation
 	var pending PendingChallenge
-	err = s.runRegistrationPolicyTx(ctx, userID, false, true, func(_ UserStore, creds CredentialStore, tx pgx.Tx, user db.User, state accountpolicy.State, display string) error {
+	err = s.runRegistrationPolicyTx(ctx, userID, false, true, func(_ UserStore, creds CredentialStore, tx pgx.Tx, user db.User, state accountpolicy.ManagementState, display string) error {
 		live, err := s.registrationSession(ctx, user, sessionID)
 		if err != nil {
 			return err

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
@@ -175,6 +176,7 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 		if err != nil {
 			t.Fatal(err)
 		}
+		wa.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: names, ContactCipher: f.cipher})
 		wa.SetFirstPasskeyDependencies(proofs, f.manager, names)
 		srv := New(f.server.cfg, f.server.logger, Deps{Login: f.service, PasswordLoginEnabled: true, SessionManager: f.manager,
 			DPoPValidator: f.browser.validator, WebAuthnLimiter: limiter, FirstPasskeyProofs: proofs, AccountDeletionProofs: proofs, PasswordChangeProofs: proofs, WebAuthn: wa})

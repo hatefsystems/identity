@@ -50,6 +50,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
@@ -354,9 +355,7 @@ func (f *realLoginFixture) account(t *testing.T, credential string, mfaEnabled b
 		}
 	}
 	if credential != "password_only" && credential != "password_unclaimed" {
-		if _, err := f.pool.Exec(f.ctx, `INSERT INTO webauthn_credentials(id,user_id,public_key,attestation_type,aaguid) VALUES($1,$2,$3,'none',$4)`, []byte(uuid.NewString()), user.ID, []byte("credential-presence-fixture"), uuid.Nil); err != nil {
-			t.Fatal(err)
-		}
+		testaccount.CreatePasskey(f.ctx, t, db.New(f.pool), user.ID)
 	}
 	phone := fmt.Sprintf("+98912000%04d", f.index)
 	f.contact(t, user.ID, contactproof.Email, email)

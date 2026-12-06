@@ -21,6 +21,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
@@ -30,7 +31,7 @@ func factorAccountPolicy(ctx context.Context, t *testing.T, pool *pgxpool.Pool) 
 	n, err := username.New(username.Policy{
 		ID: uuid.New(), Normalization: username.NormalizationV1, MinLetters: 1, MaxCodePoints: 40, ReservedNames: []string{},
 		Folds: []username.Fold{{From: "\u064a", To: "\u06cc"}, {From: "\u0643", To: "\u06a9"}, {From: "\u0624", To: "\u0648"}, {From: "\u0626", To: "\u06cc"}},
-	}, `\x{0633}+`, bytes.Repeat([]byte{0x43}, 32), "passkey-policy-fixture")
+	}, `[\x{0628}\x{0633}\x{0639}\x{0642}]+`, bytes.Repeat([]byte{0x43}, 32), "passkey-policy-fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func factorAccountPolicy(ctx context.Context, t *testing.T, pool *pgxpool.Pool) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: store}
+	return accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: store, ContactCipher: cipher}
 }
 
 func assignFactorUsername(ctx context.Context, t *testing.T, pool *pgxpool.Pool, policy accountpolicy.Policy, user db.User, index int) {
@@ -81,6 +82,12 @@ func assignFactorUsername(ctx context.Context, t *testing.T, pool *pgxpool.Pool,
 	}
 }
 
+func seedFactorProtection(ctx context.Context, t *testing.T, pool *pgxpool.Pool, policy accountpolicy.Policy, user db.User) {
+	t.Helper()
+	testaccount.AssignUsername(ctx, t, pool, policy, user)
+	testaccount.VerifyEmail(ctx, t, db.New(pool), policy.ContactCipher, user)
+}
+
 func TestIntegrationPasskeyRemovalResultingPolicy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), factorIntegrationTimeout)
 	defer cancel()
@@ -95,8 +102,8 @@ func TestIntegrationPasskeyRemovalResultingPolicy(t *testing.T) {
 		username, disabled, privileged, totpFlag, totpSecret bool
 		want                                                 error
 	}{
-		{name: "passkey-only", want: ErrLastCredential},
-		{name: "totp-not-primary", totpFlag: true, totpSecret: true, want: ErrLastCredential},
+		{name: "passkey-only", username: true, want: ErrLastCredential},
+		{name: "totp-not-primary", username: true, totpFlag: true, totpSecret: true, want: ErrLastCredential},
 		{name: "empty-password", hash: new(""), username: true, want: ErrLastCredential},
 		{name: "malformed-password", hash: new("not-a-verifier"), username: true, want: ErrLastCredential},
 		{name: "password-without-username", hash: new(supportedHash), want: ErrLastCredential},
@@ -105,7 +112,7 @@ func TestIntegrationPasskeyRemovalResultingPolicy(t *testing.T) {
 		{name: "privileged-without-factor", hash: new(supportedHash), username: true, privileged: true, want: ErrLastFactor},
 		{name: "privileged-totp-flag-only", hash: new(supportedHash), username: true, privileged: true, totpFlag: true, want: ErrLastFactor},
 		{name: "privileged-totp-secret-only", hash: new(supportedHash), username: true, privileged: true, totpSecret: true, want: ErrLastFactor},
-		{name: "privileged-usable-totp", hash: new(supportedHash), username: true, privileged: true, totpFlag: true, totpSecret: true},
+		{name: "privileged-usable-totp", hash: new(supportedHash), username: true, privileged: true, totpFlag: true, totpSecret: true, want: ErrLastFactor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := createFactorIntegrationUser(ctx, t, pool, tc.name)
@@ -121,6 +128,7 @@ func TestIntegrationPasskeyRemovalResultingPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			testaccount.VerifyEmail(ctx, t, q, policy.ContactCipher, user)
 			if tc.username {
 				assignFactorUsername(ctx, t, pool, policy, user, index)
 			}
@@ -310,7 +318,10 @@ func TestIntegrationPasskeyEnrollmentRevokesOnceAndCosmeticsDoNot(t *testing.T) 
 				current.Kind = session.KindRecoveryEnrollment
 				ctx = session.WithSession(ctx, current)
 			}
+			policy := factorAccountPolicy(ctx, t, pool)
+			seedFactorProtection(ctx, t, pool, policy, user)
 			svc := newFactorIntegrationWebAuthn(t, q, pool)
+			svc.SetAccountPolicy(policy)
 			auth := newSoftAuthenticator(t)
 			auth.rpID, auth.origin = "identity.test", "https://identity.test"
 			flow := FlowRegistration
@@ -328,7 +339,7 @@ func TestIntegrationPasskeyEnrollmentRevokesOnceAndCosmeticsDoNot(t *testing.T) 
 				t.Fatal(err)
 			}
 			before, err := q.GetUserByID(ctx, id)
-			if err != nil || before.AuthVersion != user.AuthVersion || len(before.WebauthnUserHandle) != 0 {
+			if err != nil || before.AuthVersion != user.AuthVersion || !bytes.Equal(before.WebauthnUserHandle, user.WebauthnUserHandle) {
 				t.Fatal("pending enrollment changed authority")
 			}
 			row, err := svc.finishRegistration(ctx, id, "factor-session", flow, recovery, auth.attestation(challengeOf(first.Response.Challenge)))
@@ -385,7 +396,10 @@ func TestIntegrationPasskeyEnrollmentDeletionRaceRevokesOneWinner(t *testing.T) 
 		t.Fatal(err)
 	}
 	ctx = factorSessionContext(ctx, user)
+	policy := factorAccountPolicy(ctx, t, pool)
+	seedFactorProtection(ctx, t, pool, policy, user)
 	svc := newFactorIntegrationWebAuthn(t, q, newFactorBeginBarrier(pool, 2))
+	svc.SetAccountPolicy(policy)
 	auth := newSoftAuthenticator(t)
 	auth.rpID, auth.origin = "identity.test", "https://identity.test"
 	options, err := svc.BeginRegistration(ctx, id, "factor-session", "Race")

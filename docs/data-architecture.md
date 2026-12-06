@@ -42,6 +42,10 @@ unknown fields, missing typed evidence and contradictory factor timestamps.
 
 ### CP02 Evidence Schema Review
 
+The [T23 transaction contract](t23-resulting-state-verification.md#eligibility-and-transaction-contract)
+uses the deciding transaction to preserve verified contacts and authentication
+protection under the existing lock and version order.
+
 On 2026-12-01 the project owner gave final CP02 design approval and separately
 authorized runtime implementation of T16A on branch `t16a`. The approved
 [Design Revision 1](t16a-cp02-session-authority-review.md) is Git blob
