@@ -477,6 +477,7 @@ type LoginResult struct {
 	DPoPJKT         string
 	UserVerified    bool
 	AuthenticatedAt time.Time
+	Deadline        time.Time
 	CredentialID    []byte
 }
 
@@ -501,7 +502,21 @@ func (s *Service) FinishLoginVersioned(ctx context.Context, body []byte) (LoginR
 	if _, sqlMode := s.challenges.(*SQLChallenges); sqlMode {
 		return LoginResult{}, ErrVerification
 	}
-	return s.verifyReservedLogin(ctx, pending, parsed, s.completeLogin)
+	result, err := s.verifyReservedLogin(ctx, pending, parsed, s.completeLogin)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	// Taking the challenge and verifying the signature can precede a wait on
+	// the account and credential locks. The source must still be live when
+	// the verified assertion is handed over for primary admission.
+	result.Deadline = pending.Expires
+	if expires := pending.Session.Expires; !expires.IsZero() && expires.Before(result.Deadline) {
+		result.Deadline = expires
+	}
+	if !s.now().Before(result.Deadline) {
+		return LoginResult{}, ErrChallengeExpired
+	}
+	return result, nil
 }
 
 type loginVerifierResult func(context.Context, db.User, *gowebauthn.Credential, string) (LoginResult, error)
@@ -693,10 +708,11 @@ func (s *Service) completeLogin(
 		return LoginResult{}, ErrAccountNotActive
 	}
 
+	verified := s.now().UTC()
 	if err := s.commitSignCountWithEmail(ctx, cred, &user, emailBinding); err != nil {
 		return LoginResult{}, err
 	}
-	return LoginResult{ID: user.ID, AuthVersion: user.AuthVersion, UserVerified: cred.Flags.UserVerified, AuthenticatedAt: s.now().UTC(), CredentialID: cred.ID}, nil
+	return LoginResult{ID: user.ID, AuthVersion: user.AuthVersion, UserVerified: cred.Flags.UserVerified, AuthenticatedAt: verified, CredentialID: cred.ID}, nil
 }
 
 // commitSignCount re-reads the credential with SELECT ... FOR UPDATE and

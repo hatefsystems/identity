@@ -123,9 +123,8 @@ type Session struct {
 	CreatedAt time.Time
 	// LastSeenAt is refreshed on each authenticated request (idle tracking).
 	LastSeenAt time.Time
-	// AbsoluteExpiry is the hard ceiling on session lifetime; it is never
-	// extended, so a session always dies at CreatedAt+AbsoluteTTL regardless
-	// of activity.
+	// AbsoluteExpiry is the fixed ceiling on session lifetime. Primary-bound
+	// MFA sessions measure it from primary verification.
 	AbsoluteExpiry time.Time
 	// IdleExpiry slides forward on activity but is always clamped to
 	// AbsoluteExpiry. A session lapses if it is idle past this instant.

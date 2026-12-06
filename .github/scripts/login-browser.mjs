@@ -32,6 +32,8 @@ async function noSession(page, harness, result) {
   if (result) assert(!(await result.allHeaders())['set-cookie'], 'Failed or preauthentication response set a normal cookie');
   assertOnlyPreferenceCookies(await page.context().cookies(harness.origin));
   assert.equal((await api(page, '/api/v1/users/me')).status, 401, 'First factor granted protected access');
+  assert.equal((await api(page, '/api/v1/admin/capabilities')).status, 401, 'First factor granted administrative authority');
+  assert.equal((await api(page, '/api/v1/auth/webauthn/keys')).status, 401, 'First factor granted account management');
 }
 
 async function capture(page, harness, path, status, submit) {
@@ -190,7 +192,25 @@ async function retiredLoginWithoutJavaScript(browser, harness) {
 
 async function totp(page, harness, fixture) {
   const factor = await freshTOTP(harness, fixture);
-  await page.getByLabel(localizedText('Authenticator code'), { exact: true }).fill(factor.code);
+  const field = page.getByLabel(localizedText('Authenticator code'), { exact: true });
+  const requests = [];
+  const observe = (request) => {
+    if (new URL(request.url()).pathname === loginRoot + '/mfa') requests.push(request.method());
+  };
+  page.on('request', observe);
+  try {
+    const text = browserLocale() === 'fa-IR'
+      ? factor.code.replace(/[0-9]/g, (digit) => String.fromCharCode(0x06f0 + Number(digit)))
+      : factor.code;
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: harness.origin });
+    await page.evaluate((code) => navigator.clipboard.writeText(code), text);
+    await field.press('ControlOrMeta+V');
+    assert(await field.inputValue() === factor.code, 'Authenticator paste changed the submitted digits');
+    assert.equal(requests.length, 0, 'Pasting an authenticator code submitted sign-in');
+  } finally {
+    page.off('request', observe);
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+  }
   const completed = response(page, loginRoot + '/mfa', 204);
   await page.getByRole('button', { name: localizedText('Verify code'), exact: true }).click();
   await completed;

@@ -124,6 +124,11 @@ func ValidateCode(secret, passcode string, t time.Time, windowSteps int) bool {
 	return valid
 }
 
+// StepExpiry is the exclusive end of the acceptance window for a matched step.
+func StepExpiry(step int64, windowSteps int) time.Time {
+	return time.Unix((step+int64(max(0, windowSteps))+1)*periodSeconds, 0).UTC()
+}
+
 // MatchCode reports the counter of the first matching step in the allowed
 // window. It scans the entire window, as ValidateCode does.
 func MatchCode(secret, passcode string, t time.Time, windowSteps int) (int64, bool) {

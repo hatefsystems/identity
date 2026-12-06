@@ -29,6 +29,10 @@ func NewMemoryStore() *MemoryStore {
 
 // Create inserts a live session without replacing existing authority.
 func (m *MemoryStore) Create(ctx context.Context, tokenHash string, s Session) error {
+	return m.createBefore(ctx, tokenHash, s, time.Time{})
+}
+
+func (m *MemoryStore) createBefore(ctx context.Context, tokenHash string, s Session, deadline time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -37,7 +41,11 @@ func (m *MemoryStore) Create(ctx context.Context, tokenHash string, s Session) e
 	if tokenHash == "" || !validSession(s) {
 		return ErrStoreUnavailable
 	}
-	if expired(s, m.now()) {
+	now := m.now()
+	if !deadline.IsZero() && !now.Before(deadline) {
+		return ErrAccountIneligible
+	}
+	if expired(s, now) {
 		return ErrSessionNotFound
 	}
 	if _, exists := m.byHash[tokenHash]; exists || m.byUser[s.UserID][s.ID] != "" {
