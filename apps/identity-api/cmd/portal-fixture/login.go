@@ -190,7 +190,7 @@ func protectManagementFixture(ctx context.Context, pool *pgxpool.Pool, id uuid.U
 	if err != nil {
 		return err
 	}
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := names.Guard(ctx, tx); err != nil {
 			return err
 		}
@@ -209,6 +209,10 @@ func protectManagementFixture(ctx context.Context, pool *pgxpool.Pool, id uuid.U
 		defer clear(proof)
 		return q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: id, Channel: contactproof.Email, EvidenceEncrypted: proof})
 	})
+	if err != nil {
+		return errors.New("cannot commit owned management protection")
+	}
+	return nil
 }
 
 func fixtureUsername(id uuid.UUID) string {

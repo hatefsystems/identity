@@ -128,7 +128,6 @@ func missing(v any) bool {
 
 // New retains read/remove operation even when delivery and proof issuance are off.
 func New(deps Deps) (*Service, error) {
-	deps.Policy.ContactCipher = deps.Cipher
 	if missing(deps.DB) || deps.Queries == nil || missing(deps.Sessions) || missing(deps.Cipher) {
 		return nil, ErrUnavailable
 	}
@@ -258,6 +257,12 @@ func strong(sess session.Session, grant *StrongAuthorization) error {
 	}
 	return nil
 }
+func (s *Service) readProtection(ctx context.Context, tx pgx.Tx, user db.User, guard username.GuardAuthority) (accountpolicy.ManagementState, error) {
+	policy := s.deps.Policy
+	policy.ContactCipher = s.deps.Cipher
+	return policy.ReadManagement(ctx, tx, user, guard)
+}
+
 func authorizeFactor(state accountpolicy.ManagementState, method string) error {
 	if state.Privileged {
 		return accountpolicy.ErrLastFactor
@@ -498,7 +503,7 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 	if err != nil {
 		return StartResult{}, err
 	}
-	protection, err := s.deps.Policy.ReadManagement(deadlineCtx, tx, u, guard)
+	protection, err := s.readProtection(deadlineCtx, tx, u, guard)
 	if err != nil {
 		return StartResult{}, ErrUnavailable
 	}
@@ -575,7 +580,7 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 		if err != nil || currentDestination != destination || !current.ExpiresAt.Time.Equal(expires) {
 			return ErrUnauthorized
 		}
-		protection, err := s.deps.Policy.ReadManagement(checkCtx, checkTx, currentUser, currentGuard)
+		protection, err := s.readProtection(checkCtx, checkTx, currentUser, currentGuard)
 		if err != nil {
 			return ErrUnavailable
 		}
@@ -670,7 +675,7 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if err != nil || currentDestination != destination {
 		return false, ErrUnauthorized
 	}
-	protection, err := s.deps.Policy.ReadManagement(ctx, tx, u, guard)
+	protection, err := s.readProtection(ctx, tx, u, guard)
 	if err != nil {
 		return false, ErrUnavailable
 	}
@@ -752,7 +757,7 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 	if target == contactproof.Email && u.Email != nil {
 		return false, ErrEmailRemovalUnavailable
 	}
-	protection, err := s.deps.Policy.ReadManagement(ctx, tx, u, guard)
+	protection, err := s.readProtection(ctx, tx, u, guard)
 	if err != nil {
 		return false, ErrUnavailable
 	}

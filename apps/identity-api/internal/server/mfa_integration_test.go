@@ -1313,7 +1313,6 @@ func TestMFAConfirmationSQLDeadlineFenceCommitsOnlyExpiredCleanupIntegration(t *
 type mfaRaceDatabase struct {
 	*pgxpool.Pool
 	policy                  accountpolicy.Policy
-	guardOnBegin            bool
 	entered                 chan struct{}
 	release                 <-chan struct{}
 	lockAttempt             chan uint32
@@ -1337,16 +1336,7 @@ func (b *mfaRaceDatabase) BeginTx(ctx context.Context, options pgx.TxOptions) (p
 		b.active.Store(0)
 		return nil, err
 	}
-	wrapped := &mfaRaceTx{Tx: tx, owner: b}
-	// Phone storage does not consult password policy itself. Taking the shared
-	// guard here precedes its real account/row locks without nesting a transaction.
-	if b.guardOnBegin {
-		if _, err := b.policy.Guard(ctx, wrapped); err != nil {
-			_ = wrapped.Rollback(ctx)
-			return nil, err
-		}
-	}
-	return wrapped, nil
+	return &mfaRaceTx{Tx: tx, owner: b}, nil
 }
 
 type mfaRaceTx struct {
@@ -1683,11 +1673,11 @@ func TestMFAMaintenanceOverlapsFencedAccountWritersBothOrdersIntegration(t *test
 								return result{changed: err == nil, err: err}
 							}
 						case "contact_replace":
-							writerDB.guardOnBegin = true
 							users, err := smsotp.NewUserStore(writerDB, f.cipher)
 							if err != nil {
 								t.Fatal(err)
 							}
+							users.SetAccountPolicy(policy)
 							phone := strings.Replace(a.phone, "+98912", "+98913", 1)
 							blob, err := f.cipher.Encrypt(ctx, []byte(phone))
 							if err != nil {

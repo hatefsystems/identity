@@ -91,6 +91,13 @@ golangci-lint 2.12.2. The first tagged lint pass surfaced fixture helper
 style and selector issues, addressed in the following checkpoint.
 [Draft PR and hosted checks](https://github.com/hatefsystems/identity/pull/20)
 
+The initial hosted run surfaced tagged lint issues, a missing management
+policy in the internal SMS writer fixture, a contact-deadline fault injector
+that no longer wrapped the guard's cipher, and a browser fixture action
+missing from the test-only command allowlist. These findings prompted fixture,
+dependency wiring and lint corrections. The failures remain in the hosted
+history. [Initial Identity API run](https://github.com/hatefsystems/identity/actions/runs/47683347604)
+
 ## Acceptance checkpoint
 
 | Criterion | Status |

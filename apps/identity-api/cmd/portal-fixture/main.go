@@ -95,7 +95,7 @@ func run(args []string) error {
 		return errors.New("expected one fixture action")
 	}
 	switch args[0] {
-	case "tls", "migrate", "seed", "login-policy", "login-seed", "login-session-state", "totp-code", "expire-session", "consume-code", "notifier-role", "deletion-state", "reclaim-totp-code", "reclaim-totp-only", "email-absent", "private-geography":
+	case "tls", "migrate", "seed", "login-policy", "login-seed", "login-session-state", "totp-code", "expire-session", "consume-code", "notifier-role", "deletion-state", "reclaim-totp-code", "reclaim-totp-only", "email-absent", "private-geography", "protect-management":
 	case "admin-policy", "admin-worker-roles", "admin-seed", "admin-audit", "admin-delivery", "admin-grant", "admin-revoke", "admin-state", "admin-audit-failure", "admin-tamper", "admin-chain-state", "admin-revision":
 	case "admin-legal-probe", "admin-legal-seed", "admin-legal-state", "admin-legal-append", "admin-legal-cleanup":
 	default:
