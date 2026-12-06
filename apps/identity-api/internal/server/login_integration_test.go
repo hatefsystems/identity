@@ -138,6 +138,16 @@ func (s *loginCodeCaptureStore) Reserve(ctx context.Context, rec contactcode.Rec
 	return s.Store.Reserve(ctx, rec, budgets, lock, capacity)
 }
 
+func (s *loginCodeCaptureStore) Claim(ctx context.Context, rec contactcode.Record, candidate, lock string) (contactcode.VerifiedContact, error) {
+	store, ok := s.Store.(interface {
+		Claim(context.Context, contactcode.Record, string, string) (contactcode.VerifiedContact, error)
+	})
+	if !ok {
+		return contactcode.VerifiedContact{}, contactcode.ErrUnavailable
+	}
+	return store.Claim(ctx, rec, candidate, lock)
+}
+
 type realLoginFixture struct {
 	ctx           context.Context
 	pool          *pgxpool.Pool

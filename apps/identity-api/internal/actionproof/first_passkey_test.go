@@ -24,6 +24,7 @@ func firstPasskeyFixture(t *testing.T, channel string) proofFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolateCodeVerifier(f.service)
 	if _, err := New(Config{BindingKey: bytes.Repeat([]byte{8}, 32)}, deps); err != ErrUnavailable {
 		t.Fatal("first-passkey delivery enabled deletion")
 	}

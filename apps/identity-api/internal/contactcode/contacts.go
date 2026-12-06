@@ -322,6 +322,18 @@ func (s *Service) HasDurableClaims() bool {
 	return ok
 }
 
+// VerifyBoundAction earns a primary-SQL claim for exactly one admitted fixed
+// action. The coordinator must spend it with proof issuance in its transaction.
+// A Redis-only store cannot produce this authority.
+func (s *Service) VerifyBoundAction(ctx context.Context, binding DeletionBinding, handle, code, purpose string) (VerifiedContact, error) {
+	switch purpose {
+	case PurposeAccountDeletion, PurposePasswordChange, PurposeFirstPasskey, PurposeMFAEnrollment:
+		return s.verifyContact(ctx, binding, handle, code, purpose, "", "")
+	default:
+		return VerifiedContact{}, ErrInvalid
+	}
+}
+
 // VerifyContactAction claims a code independently of send switches.
 func (s *Service) VerifyContactAction(ctx context.Context, binding DeletionBinding, handle, code, action string) (VerifiedContact, error) {
 	if !contactAction(action) {
@@ -357,6 +369,9 @@ func (s *Service) verifyContact(ctx context.Context, binding DeletionBinding, ha
 		return VerifiedContact{}, safeError(err)
 	}
 	if !validRecord(rec) || rec.Operation != handle || rec.Purpose != purpose || rec.AccountID != binding.AccountID || rec.AuthVersion != binding.AuthVersion || rec.SessionID != binding.SessionID || rec.JKT != binding.JKT || target != "" && (rec.Target != target || !hmac.Equal([]byte(rec.DestinationMAC), []byte(s.digest("ownership:destination", rec.Channel, destination)))) {
+		return VerifiedContact{}, ErrNoActiveCode
+	}
+	if !contactAction(purpose) && purpose != PurposeContactOwnership && !s.actionChannelEnabled(purpose, rec.Channel) {
 		return VerifiedContact{}, ErrNoActiveCode
 	}
 	if rec.Purpose != PurposeContactOwnership {

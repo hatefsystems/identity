@@ -23,6 +23,7 @@ func newPasswordChangeFixture(t *testing.T) proofFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolateCodeVerifier(f.service)
 	if _, err := New(Config{BindingKey: bytes.Repeat([]byte{2}, 32)}, deps); err != ErrUnavailable {
 		t.Fatal("password-change transport enabled deletion")
 	}

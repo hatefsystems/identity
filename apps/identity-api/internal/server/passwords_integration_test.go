@@ -25,6 +25,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -54,6 +55,7 @@ type realPasswordFixture struct {
 	wa        *webauthn.Service
 	grants    *stepup.Service
 	limiter   ratelimit.Limiter
+	admission *contactadmission.Store
 	count     uint32
 }
 
@@ -80,11 +82,20 @@ func newRealPasswordFixture(t *testing.T, enabled bool) *realPasswordFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	admission, err := contactadmission.New(session.PrimaryDB{Pool: f.pool}, bytes.Repeat([]byte{0x46}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := contactcode.NewSQLStore(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.codeStore.Store = store
 	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), PasswordChangeEmail: loginEmailCapture{f.delivery}, DeletionEmail: loginEmailCapture{f.delivery}, PerDestinationPerMinute: 5, PerDestinationPerHour: 20, PerSourcePerHour: 100}, f.codeStore, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	proofDeps := actionproof.Deps{DB: f.pool, Queries: q, Codes: codes, Cipher: f.cipher, Limiter: limiter, Sessions: f.manager}
+	proofDeps := actionproof.Deps{DB: f.pool, Queries: q, Codes: codes, Cipher: f.cipher, Limiter: admission, Sessions: f.manager}
 	proofs, err := actionproof.NewPasswordChange(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x68}, 32)}, proofDeps)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +109,7 @@ func newRealPasswordFixture(t *testing.T, enabled bool) *realPasswordFixture {
 		t.Fatal(err)
 	}
 	f.server = New(f.server.cfg, f.server.logger, Deps{Login: f.service, PasswordLoginEnabled: enabled, SessionManager: f.manager, DPoPValidator: f.browser.validator, WebAuthnLimiter: limiter, WebAuthn: wa, StepUp: grants, Passwords: mutations, PasswordChangeProofs: passwordProofHTTPAdapter{proofs}, AccountDeletionProofs: deletion})
-	return &realPasswordFixture{realLoginFixture: f, mutations: mutations, proofs: proofs, deletion: deletion, wa: wa, grants: grants, limiter: limiter}
+	return &realPasswordFixture{realLoginFixture: f, mutations: mutations, proofs: proofs, deletion: deletion, wa: wa, grants: grants, limiter: limiter, admission: admission}
 }
 
 func (f *realPasswordFixture) authenticator(t *testing.T, a realLoginAccount) *signupAuthenticator {

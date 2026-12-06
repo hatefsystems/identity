@@ -20,12 +20,12 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 )
@@ -187,11 +187,6 @@ func newRealProofFixtureFor(t *testing.T, purpose string) realProofFixture {
 		}
 	})
 	delivery := &captureDelivery{}
-	codes := purposeCodes(t, client, delivery, true, true, purpose)
-	limiter, err := ratelimit.NewRedisLimiter(client)
-	if err != nil {
-		t.Fatal(err)
-	}
 	q, cipher := db.New(pool), testCipher(t)
 	u, err := q.CreateUser(ctx, db.CreateUserParams{Email: new(uuid.NewString() + "@actionproof.invalid"), PasswordHash: new(credentialHash(t)), Status: "active"})
 	if err != nil {
@@ -259,6 +254,9 @@ func newRealProofFixtureFor(t *testing.T, purpose string) realProofFixture {
 	}
 	for _, grant := range []string{
 		"GRANT USAGE ON SCHEMA public TO ",
+		"GRANT USAGE ON SCHEMA session_auth TO ",
+		"GRANT SELECT,INSERT ON session_auth.admission_charge,session_auth.contact_code TO ",
+		"GRANT UPDATE (attempts,state,claim) ON session_auth.contact_code TO ",
 		"GRANT SELECT ON public.users,public.webauthn_credentials,public.user_roles,public.contact_verification_evidence TO ",
 		"GRANT UPDATE(id) ON public.users TO ", // Required by SELECT ... FOR UPDATE, not proof mutation.
 		"GRANT SELECT,INSERT,DELETE ON public.account_deletion_action_proofs,public.password_change_action_proofs,public.first_passkey_enrollment_action_proofs,public.mfa_enrollment_action_proofs TO ",
@@ -279,7 +277,16 @@ func newRealProofFixtureFor(t *testing.T, purpose string) realProofFixture {
 		t.Fatal("connect restricted fixture runtime failed")
 	}
 	t.Cleanup(runtimePool.Close)
-	deps := Deps{DB: runtimePool, Queries: db.New(runtimePool), Codes: codes, Cipher: cipher, Limiter: limiter, Sessions: sessions}
+	admission, err := contactadmission.New(session.PrimaryDB{Pool: runtimePool}, bytes.Repeat([]byte{14}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := contactcode.NewSQLStore(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := purposeCodesWithStore(t, client, store, delivery, true, true, purpose)
+	deps := Deps{DB: runtimePool, Queries: db.New(runtimePool), Codes: codes, Cipher: cipher, Limiter: admission, Sessions: sessions}
 	var svc *Service
 	switch purpose {
 	case contactcode.PurposeMFAEnrollment:
@@ -426,7 +433,7 @@ func TestAccountDeletionProofRollbackAndConcurrentConsumersIntegration(t *testin
 	}
 }
 
-func TestAccountDeletionRealRedisOTPConcurrentIssuanceIntegration(t *testing.T) {
+func TestAccountDeletionSQLCodeConcurrentIssuanceIntegration(t *testing.T) {
 	f := newRealProofFixture(t)
 	handle, deadline := f.challenge(t)
 	code := f.delivery.lastCode()
@@ -452,7 +459,7 @@ func TestAccountDeletionRealRedisOTPConcurrentIssuanceIntegration(t *testing.T) 
 		}
 	}
 	if proofs, actions := f.counts(t); winners != 1 || proofs != 1 || actions != 0 {
-		t.Fatal("real Redis OTP issued more than one PostgreSQL proof")
+		t.Fatal("real SQL OTP issued more than one PostgreSQL proof")
 	}
 }
 

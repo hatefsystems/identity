@@ -1,5 +1,15 @@
 # Hatef Identity Platform - Data Architecture & Database Schemas
 
+T22 reuses the existing purpose-specific action-proof tables and T19A admission
+ledger; it introduces no schema migration or grants. The
+[T22 authority and transaction contract](t22-action-proof-verification.md#authority-lifetime-and-transaction-contract)
+records proof identity, target/account/SID/JKT/version and full current
+contact-evidence binding, original minimum expiry, caller-owned one-use spend
+and known/unknown outcome semantics. Runtime contact evidence and applicable
+budgets remain primary-SQL authoritative. Existing legacy session and Step-up
+modes are not reclassified as SQL authority by this work. T22A still owns the
+comprehensive final live deciding checks and T28A owns saved-code issuance.
+
 This document separates current storage at HEAD
 `85abb13a27196c229efa7f59d7ef5beebb1d7e49` (inspected 2026-11-24) from planned
 security-state ownership. PostgreSQL is currently authoritative for account/policy

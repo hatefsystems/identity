@@ -309,6 +309,26 @@ func (s *Service) RequestMFAEnrollment(ctx context.Context, binding DeletionBind
 }
 
 func (s *Service) requestAction(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string) (string, time.Time, error) {
+	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, time.Time{})
+}
+
+// RequestBoundAction preserves the coordinator's original password/session
+// deadline. Purpose admission remains closed; it cannot issue contact ownership,
+// login, recovery or saved-code authority. A new request requires a new password
+// verification, rather than resending or renewing an existing ceremony.
+func (s *Service) RequestBoundAction(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string, deadline time.Time) (string, time.Time, error) {
+	if deadline.IsZero() {
+		return "", time.Time{}, ErrInvalid
+	}
+	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline)
+}
+
+// ActionChallengeTTL exposes the existing purpose/channel ceiling, never a new TTL.
+func (s *Service) ActionChallengeTTL(purpose, channel string) time.Duration {
+	return s.actionChallengeTTL(purpose, channel)
+}
+
+func (s *Service) requestActionBefore(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string, deadline time.Time) (string, time.Time, error) {
 	ttl := s.actionChallengeTTL(purpose, channel)
 	if ttl <= 0 {
 		return "", time.Time{}, ErrDisabled
@@ -350,7 +370,15 @@ func (s *Service) requestAction(ctx context.Context, binding DeletionBinding, pu
 		return "", time.Time{}, ErrUnavailable
 	}
 	code := fmt.Sprintf("%06d", n.Int64())
-	rec := Record{Result: Result{binding.AccountID, binding.AuthVersion, channel, destination}, Purpose: purpose, JKT: binding.JKT, SessionID: binding.SessionID, ContactBinding: contactBinding, Operation: handle, ExpiresAt: time.Now().UTC().Add(ttl).Truncate(time.Millisecond), MaxAttempts: attempts, LockoutTTL: lockTTL}
+	now := time.Now().UTC()
+	if deadline.IsZero() {
+		deadline = now.Add(ttl)
+	}
+	deadline = minTime(deadline, now.Add(ttl)).UTC().Truncate(time.Millisecond)
+	if !now.Before(deadline) {
+		return "", time.Time{}, ErrNoActiveCode
+	}
+	rec := Record{Result: Result{binding.AccountID, binding.AuthVersion, channel, destination}, Purpose: purpose, JKT: binding.JKT, SessionID: binding.SessionID, ContactBinding: contactBinding, Operation: handle, ExpiresAt: deadline, MaxAttempts: attempts, LockoutTTL: lockTTL}
 	rec.CodeHash = s.hashCode(rec, code)
 	if err := s.store.Reserve(ctx, rec, budgets, lockKey, s.cfg.MaxPending); err != nil {
 		return "", time.Time{}, safeError(err)

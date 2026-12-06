@@ -2,6 +2,7 @@
 package actionproof
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -73,6 +75,20 @@ type Service struct {
 	deps            Deps
 	policy          accountpolicy.Policy
 	contactIssuance bool
+	verifyCode      func(context.Context, contactcode.DeletionBinding, string, string, string) (verifiedCode, error)
+}
+
+type verifiedCode struct {
+	record contactcode.Record
+	spend  func(context.Context, pgx.Tx) error
+}
+
+func (s *Service) claimCode(ctx context.Context, binding contactcode.DeletionBinding, challenge, code, purpose string) (verifiedCode, error) {
+	claim, err := s.deps.Codes.VerifyBoundAction(ctx, binding, challenge, code, purpose)
+	if err != nil {
+		return verifiedCode{}, err
+	}
+	return verifiedCode{claim.Record, claim.SpendTx}, nil
 }
 
 // New rejects missing protection; deletion channels remain independently enabled.
@@ -91,7 +107,7 @@ func NewFirstPasskey(cfg Config, deps Deps) (*Service, error) {
 }
 
 func newService(cfg Config, deps Deps, purpose string) (*Service, error) {
-	if len(cfg.BindingKey) < 32 || len(cfg.BindingKey) > 64 {
+	if len(cfg.BindingKey) < 32 || len(cfg.BindingKey) > 64 || bytes.Equal(cfg.BindingKey, make([]byte, len(cfg.BindingKey))) {
 		return nil, ErrInvalid
 	}
 	if missing(deps.DB) || deps.Queries == nil || deps.Codes == nil || missing(deps.Cipher) || missing(deps.Limiter) || missing(deps.Sessions) {
@@ -137,22 +153,27 @@ func capability(value string) bool {
 }
 
 func (s *Service) live(ctx context.Context, sess session.Session) (contactcode.DeletionBinding, error) {
+	binding, _, err := s.liveSnapshot(ctx, sess)
+	return binding, err
+}
+
+func (s *Service) liveSnapshot(ctx context.Context, sess session.Session) (contactcode.DeletionBinding, session.Session, error) {
 	id, err := uuid.Parse(sess.UserID)
 	if err != nil || id == uuid.Nil || sess.UserID != id.String() || sess.Kind != session.KindAuthenticated || !sess.AuthVersionSet || sess.AuthVersion < 0 || sess.ID == "" || len(sess.ID) > 128 || !capability(sess.DPoPJKT) {
-		return contactcode.DeletionBinding{}, ErrUnauthorized
+		return contactcode.DeletionBinding{}, session.Session{}, ErrUnauthorized
 	}
 	live, err := s.deps.Sessions.LookupByID(ctx, sess.UserID, sess.ID)
 	if err != nil {
 		if errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, session.ErrAccountIneligible) {
-			return contactcode.DeletionBinding{}, ErrUnauthorized
+			return contactcode.DeletionBinding{}, session.Session{}, ErrUnauthorized
 		}
-		return contactcode.DeletionBinding{}, ErrUnavailable
+		return contactcode.DeletionBinding{}, session.Session{}, ErrUnavailable
 	}
 	now := time.Now()
 	if live.UserID != sess.UserID || live.ID != sess.ID || live.Kind != session.KindAuthenticated || !live.AuthVersionSet || live.AuthVersion != sess.AuthVersion || live.DPoPJKT != sess.DPoPJKT || !now.Before(live.AbsoluteExpiry) || !now.Before(live.IdleExpiry) {
-		return contactcode.DeletionBinding{}, ErrUnauthorized
+		return contactcode.DeletionBinding{}, session.Session{}, ErrUnauthorized
 	}
-	return contactcode.DeletionBinding{AccountID: id, AuthVersion: sess.AuthVersion, SessionID: sess.ID, JKT: sess.DPoPJKT}, nil
+	return contactcode.DeletionBinding{AccountID: id, AuthVersion: sess.AuthVersion, SessionID: sess.ID, JKT: sess.DPoPJKT}, live, nil
 }
 
 func (s *Service) limitPassword(ctx context.Context, id uuid.UUID, source string) error {
@@ -207,7 +228,7 @@ func (s *Service) locked(ctx context.Context, tx pgx.Tx, sess session.Session) (
 }
 
 func (s *Service) eligible(ctx context.Context, q *db.Queries, u db.User, id uuid.UUID, version int64) error {
-	if u.ID != id || u.Status != "active" || u.DeletedAt.Valid || u.PasswordHash == nil || *u.PasswordHash == "" || u.IsMfaEnabled || u.AuthVersion != version {
+	if u.ID != id || u.Status != "active" || u.DeletedAt.Valid || u.PasswordHash == nil || *u.PasswordHash == "" || u.IsMfaEnabled || len(u.MfaTotpSecretEncrypted) != 0 || u.AuthVersion != version {
 		return ErrUnauthorized
 	}
 	count, err := q.CountWebauthnCredentialsByUser(ctx, id)
@@ -278,12 +299,27 @@ func (s *Service) challenge(ctx context.Context, sess session.Session, secret, c
 	if s == nil {
 		return "", time.Time{}, ErrUnavailable
 	}
-	binding, err := s.live(ctx, sess)
+	if !fixedPurpose(purpose) || len(secret) == 0 || len(secret) > password.MaxPasswordBytes || !utf8.ValidString(secret) {
+		return "", time.Time{}, ErrInvalid
+	}
+	binding, live, err := s.liveSnapshot(ctx, sess)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if !s.channelEnabled(purpose, channel) {
 		return "", time.Time{}, contactcode.ErrDisabled
+	}
+	// Freeze before admission, password work and lock waits. Neither delivery nor
+	// a later session touch can extend this ceremony's earned lifetime.
+	deadline := time.Now().UTC().Add(s.deps.Codes.ActionChallengeTTL(purpose, channel))
+	for _, limit := range []time.Time{sess.AbsoluteExpiry, sess.IdleExpiry, live.AbsoluteExpiry, live.IdleExpiry} {
+		if limit.Before(deadline) {
+			deadline = limit
+		}
+	}
+	deadline = deadline.Truncate(time.Millisecond)
+	if !time.Now().Before(deadline) {
+		return "", time.Time{}, ErrUnauthorized
 	}
 	if err := s.limitPassword(ctx, binding.AccountID, sourceIP); err != nil {
 		return "", time.Time{}, err
@@ -348,16 +384,16 @@ func (s *Service) challenge(ctx context.Context, sess session.Session, secret, c
 	if err := tx.Commit(ctx); err != nil {
 		return "", time.Time{}, ErrOutcomeUnknown
 	}
-	if purpose == contactcode.PurposeMFAEnrollment {
-		return s.deps.Codes.RequestMFAEnrollment(ctx, binding, channel, e.Destination, contactBinding, sourceIP)
+	return s.deps.Codes.RequestBoundAction(ctx, binding, purpose, channel, e.Destination, contactBinding, sourceIP, deadline)
+}
+
+func fixedPurpose(purpose string) bool {
+	switch purpose {
+	case contactcode.PurposeAccountDeletion, contactcode.PurposePasswordChange, contactcode.PurposeFirstPasskey, contactcode.PurposeMFAEnrollment:
+		return true
+	default:
+		return false
 	}
-	if purpose == contactcode.PurposeFirstPasskey {
-		return s.deps.Codes.RequestFirstPasskey(ctx, binding, channel, e.Destination, contactBinding, sourceIP)
-	}
-	if purpose == contactcode.PurposePasswordChange {
-		return s.deps.Codes.RequestPasswordChange(ctx, binding, channel, e.Destination, contactBinding, sourceIP)
-	}
-	return s.deps.Codes.RequestDeletion(ctx, binding, channel, e.Destination, contactBinding, sourceIP)
 }
 
 // Verify consumes the OTP once, then commits one digest-only deletion proof.
@@ -380,27 +416,27 @@ func (s *Service) verify(ctx context.Context, sess session.Session, challenge, c
 	if s == nil {
 		return "", time.Time{}, ErrUnavailable
 	}
+	if !fixedPurpose(purpose) {
+		return "", time.Time{}, ErrInvalid
+	}
 	binding, err := s.live(ctx, sess)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	var rec contactcode.Record
-	switch purpose {
-	case contactcode.PurposeMFAEnrollment:
+	if purpose == contactcode.PurposeMFAEnrollment {
 		if !s.channelEnabled(purpose, contactcode.ChannelEmail) && !s.channelEnabled(purpose, contactcode.ChannelSMS) {
 			return "", time.Time{}, contactcode.ErrDisabled
 		}
-		rec, err = s.deps.Codes.VerifyMFAEnrollment(ctx, binding, challenge, code)
-	case contactcode.PurposeFirstPasskey:
-		rec, err = s.deps.Codes.VerifyFirstPasskey(ctx, binding, challenge, code)
-	case contactcode.PurposePasswordChange:
-		rec, err = s.deps.Codes.VerifyPasswordChange(ctx, binding, challenge, code)
-	default:
-		rec, err = s.deps.Codes.VerifyDeletion(ctx, binding, challenge, code)
 	}
+	verify := s.claimCode
+	if s.verifyCode != nil {
+		verify = s.verifyCode
+	}
+	verified, err := verify(ctx, binding, challenge, code, purpose)
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	rec := verified.record
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -466,6 +502,11 @@ func (s *Service) verify(ctx context.Context, sess session.Session, challenge, c
 	if err != nil || rows != 1 {
 		return "", time.Time{}, ErrOutcomeUnknown
 	}
+	// The irreversible claim precedes the account lock; spending that exact
+	// claim now checks SQL deadline/lockout again after all blocking writes.
+	if err := verified.spend(ctx, tx); err != nil {
+		return "", time.Time{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", time.Time{}, ErrOutcomeUnknown
 	}
@@ -487,6 +528,9 @@ func (s *Service) ConsumePasswordChangeTx(ctx context.Context, tx pgx.Tx, sess s
 func (s *Service) consumeTx(ctx context.Context, tx pgx.Tx, sess session.Session, proof, purpose string) error {
 	if s == nil {
 		return ErrUnavailable
+	}
+	if purpose != contactcode.PurposeAccountDeletion && purpose != contactcode.PurposePasswordChange {
+		return ErrInvalid
 	}
 	if missing(tx) {
 		return ErrTransaction

@@ -53,6 +53,7 @@ func TestMFAEnrollmentExactPasswordAndFailClosedEligibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolateCodeVerifier(f.service)
 	if _, _, err := f.service.ChallengeMFAEnrollment(t.Context(), f.sess, strings.TrimSpace(testSecret), "email", "203.0.113.8"); err != ErrUnauthorized || f.database.beginCalls != 0 || f.delivery.calls != 0 {
 		t.Fatal("password normalized or verified inside transaction", err)
 	}

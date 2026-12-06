@@ -1252,7 +1252,7 @@ The [T21A delivery record](../../docs/security-testing-and-readiness.md#t21a-dur
 
 | Section                         | Requirement                                                                                                                                             |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T22 - Authorize One Sensitive Action. Status: Planned.                                                                                                  |
+| ID/title                        | T22 - Authorize One Sensitive Action. Status: Implementation and verification in progress on `t22`; T22-C01 open.                                        |
 | Objective                       | Keep password-plus-old-contact authority action-scoped for eligible ordinary password-only accounts.                                                    |
 | Scope                           | Dedicated fresh password/contact proof purpose, exact action/target/account/session/JKT/version/deadline and caller-owned consumption.                  |
 | Explicit out of scope           | General password Step-up, code-family issuance via reused proof, repair grant, privileged/admin/legal use or new-contact-as-old-ownership.              |
@@ -1267,6 +1267,13 @@ The [T21A delivery record](../../docs/security-testing-and-readiness.md#t21a-dur
 | Browser/accessibility tests     | T22-B01: N/A for actionproof service; T38C tests pinned target/fresh confirmation and no automatic uncertain replay.                                    |
 | Documentation updates           | T22-D01: document exact purpose inventory and stronger scopes; link T22A final deciding transaction checks.                                             |
 | Completion criteria             | T22-C01: GATE01/GATE02 and action substitution/one-use evidence; new code-family issuance requires T28A's own purpose.                                  |
+
+The [T22 delivery and verification record](../../docs/t22-action-proof-verification.md)
+inventories the six existing purposes, eligible categories, fixed target/deadline
+contract, SQL-backed fixtures and actual HTTP/COMMIT-fault evidence. Final
+mandatory verification remains pending. T22A owns comprehensive deciding-session
+integration, T28A owns dedicated code-family issuance, T27 remains enforced and
+T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 ### T22A
 

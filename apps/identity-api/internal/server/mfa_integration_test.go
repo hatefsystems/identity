@@ -751,7 +751,7 @@ func TestMFAPasswordContactFrozenPendingLifecycleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proofs, err := actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x71}, 32)}, actionproof.Deps{DB: f.pool, Queries: q, Codes: codes, Cipher: f.cipher, Limiter: f.limiter, Sessions: f.manager})
+	proofs, err := actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x71}, 32)}, actionproof.Deps{DB: f.pool, Queries: q, Codes: codes, Cipher: f.cipher, Limiter: f.admission, Sessions: f.manager})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1026,7 +1026,7 @@ func mfaGapProofService(t *testing.T, f *realPasswordFixture, channel string) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	proofs, err := actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x71}, 32)}, actionproof.Deps{DB: f.pool, Queries: db.New(f.pool), Codes: codes, Cipher: f.cipher, Limiter: f.limiter, Sessions: f.manager})
+	proofs, err := actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x71}, 32)}, actionproof.Deps{DB: f.pool, Queries: db.New(f.pool), Codes: codes, Cipher: f.cipher, Limiter: f.admission, Sessions: f.manager})
 	if err != nil {
 		t.Fatal(err)
 	}

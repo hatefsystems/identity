@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -95,6 +96,9 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 	})
 	exec("GRANT CONNECT ON DATABASE " + pgx.Identifier{f.pool.Config().ConnConfig.Database}.Sanitize() + " TO " + quoted)
 	exec("GRANT USAGE ON SCHEMA public TO " + quoted)
+	exec("GRANT USAGE ON SCHEMA session_auth TO " + quoted)
+	exec("GRANT SELECT,INSERT ON session_auth.admission_charge,session_auth.contact_code TO " + quoted)
+	exec("GRANT UPDATE(attempts,state,claim) ON session_auth.contact_code TO " + quoted)
 	exec("GRANT SELECT ON users,webauthn_credentials,roles,user_roles,contact_verification_evidence,username_policy_artifacts,username_lookup_keys,username_active_policy TO " + quoted)
 	exec("GRANT UPDATE(auth_version,updated_at,webauthn_user_handle) ON users TO " + quoted)
 	exec("GRANT UPDATE(guard) ON username_active_policy TO " + quoted)
@@ -142,7 +146,11 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 			t.Fatal(err)
 		}
 	}
-	codeStore, err := contactcode.NewRedisStore(f.client)
+	admission, err := contactadmission.New(session.PrimaryDB{Pool: runtime}, bytes.Repeat([]byte{0x46}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codeStore, err := contactcode.NewSQLStore(admission)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +159,7 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 		t.Fatal(err)
 	}
 	proofs, err := actionproof.NewFirstPasskey(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x65}, 32)}, actionproof.Deps{
-		DB: runtime, Queries: db.New(runtime), Codes: codes, Cipher: f.cipher, Limiter: limiter, Sessions: f.manager})
+		DB: runtime, Queries: db.New(runtime), Codes: codes, Cipher: f.cipher, Limiter: admission, Sessions: f.manager})
 	if err != nil {
 		t.Fatal(err)
 	}
