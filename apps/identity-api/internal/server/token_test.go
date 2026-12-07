@@ -818,8 +818,10 @@ func TestTokenAuditRequiresAuthoritativeHumanPrincipal(t *testing.T) {
 			} else if event.Security != nil || event.SubjectID != nil || event.ActorID != uuid.Nil {
 				t.Fatal("fabricated human attribution")
 			}
-			raw, err := json.Marshal(response)
-			if err != nil || strings.Contains(string(raw), account) || strings.Contains(string(raw), "principal") || strings.Contains(string(raw), "subject") {
+			wire := httptest.NewRecorder()
+			writeJSON(wire, http.StatusOK, response)
+			raw := wire.Body.String()
+			if strings.Contains(raw, account) || strings.Contains(raw, "principal") || strings.Contains(raw, "subject") {
 				t.Fatal("internal attribution leaked to token response")
 			}
 		})
