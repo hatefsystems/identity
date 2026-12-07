@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,17 @@ import (
 )
 
 func TestAuditSignerEndToEndIntegration(t *testing.T) {
+	for _, absent := range []bool{false, true} {
+		for _, deleteBefore := range []bool{false, true} {
+			t.Run(fmt.Sprintf("null_email=%t/delete_before_signing=%t", absent, deleteBefore), func(t *testing.T) {
+				auditSignerEndToEnd(t, absent, deleteBefore)
+			})
+		}
+	}
+}
+
+func auditSignerEndToEnd(t *testing.T, absent, deleteBefore bool) {
+	t.Helper()
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		if os.Getenv("REQUIRE_ADMIN_AUDIT_INTEGRATION") == "1" {
@@ -154,8 +166,12 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	testEmail := fmt.Sprintf("audit-user-%s@test.local", uid)
+	email := &testEmail
+	if absent {
+		email = nil
+	}
 	testUser, err := queries.CreateUser(ctx, db.CreateUserParams{
-		Email:  &testEmail,
+		Email:  email,
 		Status: "active",
 	})
 	if err != nil {
@@ -267,8 +283,10 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 	}
 	// Simulate the producer/signing race: identity and its FK disappear after
 	// publish but before the signer resolves the event.
-	if _, err := pool.Exec(ctx, "DELETE FROM users WHERE id=$1", testUser.ID); err != nil {
-		t.Fatal(err)
+	if deleteBefore {
+		if _, err := pool.Exec(ctx, "DELETE FROM users WHERE id=$1", testUser.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	event3ID := uuid.New()
 	index := indexer.Compute(testEmail)
@@ -352,6 +370,32 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 		t.Fatal("sensitive parser input leaked to signer logs")
 	}
 
+	// When deletion follows signing, prove SET NULL changes only the live FK.
+	if !deleteBefore {
+		before, err := queries.ListAuditLogChainForVerification(ctx, db.ListAuditLogChainForVerificationParams{AfterSeq: auditAfter, ThroughSeq: 9223372036854775807, PageLimit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attached := false
+		for i := range before {
+			attached = attached || before[i].UserID.Valid
+			before[i].UserID = uuid.NullUUID{}
+		}
+		if !attached {
+			t.Fatal("fixture did not attach a live account before deletion")
+		}
+		if _, err := pool.Exec(ctx, "DELETE FROM users WHERE id=$1", testUser.ID); err != nil {
+			t.Fatal(err)
+		}
+		after, err := queries.ListAuditLogChainForVerification(ctx, db.ListAuditLogChainForVerificationParams{AfterSeq: auditAfter, ThroughSeq: 9223372036854775807, PageLimit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, after) {
+			t.Fatal("account deletion changed signed history beyond nullable user_id")
+		}
+	}
+
 	// Verify records in mvp_audit_logs.
 	existingAudit, err := store.FilterExistingAuditLogIDs(ctx, allIDs)
 	if err != nil {
@@ -427,6 +471,9 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range persistedLedger {
+		if row.AccountRef.UUID != testUser.ID || (absent && row.IdentityBlindIndex != nil) {
+			t.Fatal("stable account or NULL index lost after deletion")
+		}
 		if !row.PayloadPresent {
 			t.Fatalf("ledger seq %d has no payload", row.Seq)
 		}
@@ -461,13 +508,24 @@ func TestAuditSignerEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindSecurityEventsByBlindIndex: %v", err)
 	}
-	if len(ledgerRows) == 0 {
-		t.Fatal("expected to find security event by blind index")
+	if absent {
+		if len(ledgerRows) != 0 {
+			t.Fatal("NULL email fabricated attribution lookup")
+		}
+	} else if len(ledgerRows) != 1 {
+		t.Fatal("expected exactly one security event by blind index")
 	}
-
-	row := ledgerRows[0]
-	if row.BlindIndexVersion != 7 {
-		t.Fatalf("captured generation = %d, want 7", row.BlindIndexVersion)
+	accountRows, err := queries.FindSecurityEventsByAccountRef(ctx, db.FindSecurityEventsByAccountRefParams{AccountRef: testUser.ID, PageLimit: 10})
+	if err != nil || len(accountRows) != 1 {
+		t.Fatalf("stable account lookup lost event: %v", err)
+	}
+	row := accountRows[0]
+	wantVersion := int16(7)
+	if absent {
+		wantVersion = 0
+	}
+	if row.BlindIndexVersion != wantVersion {
+		t.Fatalf("captured generation = %d, want %d", row.BlindIndexVersion, wantVersion)
 	}
 	if row.AccountRef != testUser.ID {
 		t.Errorf("ledger row AccountRef = %v, want %v", row.AccountRef, testUser.ID)

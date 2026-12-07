@@ -1066,3 +1066,9 @@ addition to their current MFA mutation grants; the restricted SQL browser role
 retains SELECT only. Deployment role approval and fencing remain activation gates.
 Historical Redis login remains a separate unchanged authority mode; mixing old
 and new factor consumers in one activated installation is prohibited by CP02.
+
+## T41B nullable audit attribution checkpoint
+
+See the [T41B architecture, coverage and acceptance record](t41b-audit-attribution.md).
+Canonical formats and retention policies are unchanged. Reserved readers do not
+establish writer durability or retained attribution; T41B-C01 remains open.

@@ -1119,3 +1119,9 @@ native observations. T21A-C01, T16A-C01, T21-C01, full GATE01/GATE03 acceptance,
 merge readiness and production activation remain open. T27 remains enforced;
 T41C and privileged/hardware, fresh-action, repair-barrier, backup completion,
 durable OAuth and HA/restore activation retain their existing owners and gates.
+
+## T41B nullable audit attribution checkpoint
+
+See the [T41B architecture, coverage and acceptance record](t41b-audit-attribution.md).
+Canonical formats and retention policies are unchanged. Reserved readers do not
+establish writer durability or retained attribution; T41B-C01 remains open.

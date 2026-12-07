@@ -1911,7 +1911,7 @@ future writers.
 
 | Section                         | Requirement                                                                                                                                                           |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T41B - Preserve Nullable Stable Audit Attribution and Security Coverage. Status: Planned.                                                                             |
+| ID/title                        | T41B - Preserve Nullable Stable Audit Attribution and Security Coverage. Status: Checkpoint implemented; T41B-C01 open.                                                                             |
 | Objective                       | Cover security operations without email-dependent attribution or rewritten immutable audit/ledger history.                                                            |
 | Scope                           | Existing nullable account_ref/user attribution, NULL-aware identity_blind_index, canonical formats/leaves/readers and event-to-audit coverage inventory.              |
 | Explicit out of scope           | Empty-email digest, raw PII/secrets in audit, new canonical format, retention/hold changes, automatic attribution from CLIENT UUID or universal anonymity guarantee.  |
@@ -1926,6 +1926,8 @@ future writers.
 | Browser/accessibility tests     | T41B-B01: N/A for audit pipeline; existing admin/legal GATE03 tests must preserve exact UTC/revisions/structural masks when affected.                                 |
 | Documentation updates           | T41B-D01: inventory exact security-event coverage, nullable attribution and retained pseudonymized metadata without claiming new legal approval.                      |
 | Completion criteria             | T41B-C01: GATE01/GATE02 and actual signer/NULL/coverage/rollback evidence; no history rewrites or invented retention approval.                                        |
+
+**T41B checkpoint, 2026-12-07.** [Architecture, exact writer coverage and acceptance](../../docs/t41b-audit-attribution.md). Existing NULL-aware capture and canonical formats are preserved; human token attribution is explicit and signer tests cover NULL email/deletion timing. Reserved durable writer routing and retained attribution remain open under the existing Class C contract. This is not full T41B acceptance; T22-C01 and T41C remain open.
 
 ### T41C
 

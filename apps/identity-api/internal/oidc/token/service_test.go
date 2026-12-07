@@ -186,6 +186,9 @@ func TestAuthorizationCodeExchangeSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
 	}
+	if resp.PrincipalType != PrincipalUser || resp.Subject != "user-1" {
+		t.Fatal("human grant lost authoritative audit identity")
+	}
 	if resp.AccessToken == "" || resp.IDToken == "" || resp.RefreshToken == "" {
 		t.Errorf("response missing tokens: %+v", resp)
 	}
@@ -274,6 +277,9 @@ func TestRefreshTokenRotation(t *testing.T) {
 	second, err := svc.Exchange(ctx, refreshForm)
 	if err != nil {
 		t.Fatalf("refresh exchange: %v", err)
+	}
+	if second.PrincipalType != PrincipalUser || second.Subject != first.Subject {
+		t.Fatal("refresh changed human attribution")
 	}
 	if second.RefreshToken == "" || second.RefreshToken == first.RefreshToken {
 		t.Error("rotation must issue a new, different refresh token")
@@ -386,6 +392,9 @@ func TestClientCredentials(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("Exchange: %v", err)
+		}
+		if resp.PrincipalType != PrincipalClient || resp.Subject != "" {
+			t.Fatal("machine grant acquired human audit identity")
 		}
 		if resp.RefreshToken != "" {
 			t.Error("client_credentials must not issue a refresh token (OAuth 2.1)")
