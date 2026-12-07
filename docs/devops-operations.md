@@ -1899,3 +1899,12 @@ No production route switch is included. Before activation, complete the
 old-writer fence, dependency and capacity evidence and the independent T42D
 quarantine and reconciliation gates. T23A owns any actual repair-barrier change.
 T27 remains enforced and T41C remains blocked.
+
+## T41B ordinary-security routing checkpoint
+
+The [ordinary-security intent proposal](t41b-audit-attribution.md#proposed-ordinary-security-intent-routing-approval-requested)
+is awaiting architectural approval. No new publisher, cleanup capability, migration,
+runtime grant or production writer has been installed for it. Existing lifecycle
+and privileged administrative publishers must not be used as a substitute for
+mandatory reserved-event routing. Keep PR #21 draft until implementation and all
+applicable gates are complete; merge, deployment and activation remain separate.

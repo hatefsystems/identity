@@ -115,40 +115,133 @@ lookup. Duplicate delivery, out-of-order same-revision facts, strict quarantine,
 Class C injection and PubAck-without-signer checks remain in that fixture.
 This does not establish missing mutation-intent rollback or deployed ACLs.
 
-## Unresolved routing and retention decision
+## Owner decision: attribution after purge (2026-12-07)
 
-The approved reserved envelope explicitly omits `security`; the Class B
-allowlist excludes these types. Its subject becomes the nullable Class C live
-FK, which is excluded from signed audit bytes and becomes NULL on purge.
-Consequently the current format **cannot promise retained stable attribution
-for reserved events after purge**. Retaining subject/actor metadata is still
-pseudonymized personal data, not anonymity.
+The owner explicitly approved T41B-F01 as follows: retained post-purge account
+attribution applies **only to the existing approved Class B inventory**. Reserved
+`security.change.*` events remain Class C, correctly identify the affected live
+account when recorded, and keep their existing nullable subject-reference
+semantics. They do not require a permanent affected-account reference after
+physical purge. Authorized FK nullification must not change signed canonical
+bytes, historical hashes or chain verification.
 
-Before enabling mandatory reserved writers, specify a durable ordinary-security
-intent lane on the existing audit subject, its precise runtime grants, subject
-retention/erasure behavior and backlog cleanup/hold rules. It must store original
-UUID/time/revision/envelope in the deciding SQL transaction, publish after commit
-with the original message ID, and reconcile signer inclusion separately. An
-ordinary lane must not reuse privileged admin capabilities or `IDENTITY_USERS`.
-If retained account attribution is required for those reserved types, the owner
-must resolve the conflict with their present Class C/omit-security contract;
-adding Class B membership or changing canonical bytes is not authorized here.
-No schema for that unresolved retention decision is installed by this checkpoint.
+This resolves the attribution scope question. It does not waive security-event
+coverage or transactional intent. No new permanent identifier, Class B member,
+canonical format, retention period or legal basis is authorized. Retained actor
+identifiers and other linkable metadata remain subject to existing privacy
+controls; a NULL subject does not establish anonymity. T22-C01, T41C and all
+other outstanding acceptance remain independently open.
+
+## Proposed ordinary-security intent routing: approval requested
+
+Inspection confirms that `event_outbox` is the existing compatible SQL storage,
+but neither current publisher admits ordinary reserved security facts. Lifecycle
+claims/updates/cleanup accept only four `identity.user.*` subjects, with one
+lifecycle revision per account. Admin claims require `admin_action=true` and
+privileged transaction provenance. Ordinary facts may share an auth_version and
+must not use either contract. No current mandatory publisher can deliver a
+reserved intent simply by inserting it into the table.
+
+The proposed extension reuses **event_outbox and the existing audit stream,
+signer, envelope v2, Class C classification and canonical formats**. It adds no
+second audit store or security ledger. This is a new routing/permissions contract;
+its pending-copy erasure and hold behavior need explicit approval before schema
+or writers are installed.
+
+1. **Migration:** add `security_change boolean NOT NULL DEFAULT false` to
+   `event_outbox`, mutually exclusive with `admin_action` and lifecycle metadata.
+   Add partial pending and delivered indexes scoped to that marker and a guard
+   preventing modification of ID, subject, original payload, occurrence time and
+   marker after insertion. Existing rows default false; no historical event is
+   rewritten or synthesized. Use the next forward migration (currently 00017),
+   with lineage/restore tests; do not change old migration bytes. No account FK,
+   permanent subject column or revision-unique index is added.
+2. **Originating transaction:** a narrow `audit.EnqueueSecurityChangeTx` helper
+   takes an existing `pgx.Tx`, authenticated actor, locked affected account,
+   admitted operation and exact committed revision. It allocates one event UUID
+   per distinct fact and one microsecond UTC occurrence time, validates the
+   existing reserved envelope/512-byte allowlist and inserts its exact bytes on
+   the configured existing audit subject. It never opens/commits a nested
+   transaction, reads email, derives an identity index, or calls NATS/signer.
+   Any helper error prevents the caller from committing authority consumption,
+   factor/contact/session mutation and revision changes. Known no-ops and
+   replays enqueue nothing; uncertain commit returns existing outcome_unknown
+   and does not automatically repeat a mutation.
+3. **Publisher:** a separately provisioned ordinary-security worker claims only
+   `security_change=true` rows with `FOR UPDATE SKIP LOCKED`, using existing
+   lifecycle batch/timeout/backoff patterns. It validates exact marker, stored
+   ID/time, audit subject and original envelope, publishes unchanged bytes with
+   original Nats-Msg-Id and expected stream, and records checked PubAck. It holds
+   outbox row locks only, never an account lock during network calls. Poisoned
+   or unavailable work remains pending with bounded reason codes and visible
+   backlog; there is no silent timeout discard or generated replacement ID.
+4. **Delivery states:** committed intent, checked broker acceptance, signer
+   inclusion and verified chain inclusion remain separate. PostgreSQL signer
+   deduplication survives JetStream's finite duplicate window. PubAck/bookkeeping
+   uncertainty retries original intent and cannot manufacture a second fact.
+   No universal exactly-once transport claim is made.
+5. **Privacy and cleanup proposal:** the temporary envelope includes its original
+   live subject/actor until signed. It is restricted operational delivery data,
+   not a new permanently retained subject index. Delete a delivered intent only
+   after exact original-envelope audit leaf/inclusion reconciliation and a hold
+   recheck under the existing account lock, outside broker calls. Keep pending,
+   unknown, mismatched or held rows for reconciliation. Do not add a numeric
+   retention period. Confirm this delivery-copy lifecycle explicitly; Class C's
+   existing indefinite body-retention gap is unchanged and is not legal approval.
+   After deletion of the outbox copy, existing Class C FK/nullification semantics
+   alone govern the subject. No new protected data is exposed through APIs.
+6. **Least privilege:** the API gets INSERT for this marker through a scoped
+   insert boundary, never ordinary-worker delivery UPDATE/DELETE. The publisher
+   gets marker/subject-scoped SELECT and delivery-column UPDATE only. A separate
+   cleanup capability gets guarded deletion after inclusion/hold checks. Neither
+   gets admin_action lane access, signed-table mutation, raw identity secrets,
+   signer insertion, retention-date edits or legal-hold overrides. Existing
+   provisioners, runtime probes and disposable role tests must enforce these
+   capabilities; deployments require their own approval. Use a fixed-search-path
+   SECURITY DEFINER enqueue function owned by the non-runtime schema owner,
+   revoke PUBLIC execution, and grant only its execution to admitted API roles.
+   The marker's insert guard must also reject direct runtime inserts (including
+   roles with pre-existing table INSERT), admitting the function owner's path;
+   table grants alone are insufficient. Publisher/cleanup RLS must constrain the
+   exact marker and provisioned audit subject. Test inherited role memberships,
+   direct INSERT and marker changes as negative cases.
+   Broker ACLs allow only the existing configured audit subject to this workload,
+   with no lifecycle/topology privileges. Admin and ordinary publication currently
+   share AUDIT_SUBJECT, so ACLs cannot distinguish their event types: typed
+   envelope validation and the SQL lane enforce that distinction. No claim of
+   broker-enforced event-type isolation is made. Labels are not workload authentication.
+7. **Writer integration and acceptance:** first integrate existing password,
+   passkey, TOTP, contact and SQL normal-authority transactions at their real
+   commit points. Existing admin-role intent stays under its admitted admin
+   contract; avoid duplicate facts. Existing deletion lifecycle intent remains
+   unchanged. Future saved-code/ARC/repair writers remain downstream obligations.
+   Test each implemented writer's exact fact, revision, no-op/replay behavior,
+   forced intent failure rollback and lost commit acknowledgement with real SQL;
+   then test broker restart/loss, worker restart, signer outage, duplicate and
+   same-revision concurrent facts, purge/hold races, grants and independent
+   verification using the existing owned-service harness. Extend an existing
+   mandatory CI suite's assertions/inventory without weakening any gate.
+
+Approval requested: authorize this ordinary marker lane, its scoped worker and
+cleanup capabilities, migration, and delivery-copy lifecycle. Until approved,
+no migration, new runtime grants or mandatory writers for that lane are
+installed. The prepared proposal and attribution hardening remain reviewable in
+PR #21; mandatory implementation and T41B-C01 remain incomplete.
 
 ## Acceptance and continuation
 
-| Criterion | Checkpoint disposition                                                                                                                                  |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T41B-F01  | **Open**: existing nullable Class B attribution reused; reserved writer/durable routing and retained attribution gaps above remain.                     |
-| T41B-S01  | Focused boundary hardening and negative tests; complete prohibited disclosure/transactional writer evidence remains open.                               |
-| T41B-U01  | Existing canonical/allowlist vectors plus new attribution tests; final check results recorded with delivery evidence.                                   |
-| T41B-I01  | Real signer fixture expanded; hosted signer/retention/lifecycle/role tests required on this source. Missing originating writers remain unverified.      |
-| T41B-X01  | Existing concurrency/failure suites retained; no claim of mandatory reserved-intent rollback, all-topology failover or universal exactly-once delivery. |
-| T41B-B01  | N/A for pipeline; no admin/legal UI contracts changed. Existing workflow browser regressions remain required.                                           |
-| T41B-D01  | Architecture, event inventory, privacy boundary and open obligations recorded here.                                                                     |
-| T41B-C01  | **Open** until routing/retention conflict and all applicable evidence are resolved. PR remains draft.                                                   |
+| Criterion | Checkpoint disposition                                                                                                                                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T41B-F01  | **Open**: existing nullable Class B attribution reused; reserved writer/durable routing gaps above remain; post-purge attribution scope is owner-approved. |
+| T41B-S01  | Focused boundary hardening and negative tests; complete prohibited disclosure/transactional writer evidence remains open.                                  |
+| T41B-U01  | Existing canonical/allowlist vectors plus new attribution tests; final check results recorded with delivery evidence.                                      |
+| T41B-I01  | Real signer fixture expanded; hosted signer/retention/lifecycle/role tests required on this source. Missing originating writers remain unverified.         |
+| T41B-X01  | Existing concurrency/failure suites retained; no claim of mandatory reserved-intent rollback, all-topology failover or universal exactly-once delivery.    |
+| T41B-B01  | N/A for pipeline; no admin/legal UI contracts changed. Existing workflow browser regressions remain required.                                              |
+| T41B-D01  | Architecture, event inventory, privacy boundary and open obligations recorded here.                                                                        |
+| T41B-C01  | **Open** until ordinary routing/writer implementation and all applicable evidence are complete. PR remains draft.                                          |
 
-Continue with the ordinary-security routing/retention contract, then implement
+Continue with the proposed ordinary-security routing decision, then implement
 transaction-owned intent for existing writers and prove rollback, uncertain
 commit recovery, broker/worker/signer loss and runtime grants using disposable
 services. Downstream saved-code/repair writers stay with their named tasks.

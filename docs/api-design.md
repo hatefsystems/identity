@@ -1049,6 +1049,13 @@ types in the existing audit envelope v2. This installs a reader, not a writer,
 route, notification or new audit-chain format. Existing audit, administrative and
 legal event types, chain verification and Class B membership are unchanged.
 
+The T41B owner decision of 2026-12-07 limits retained post-purge affected-account
+attribution to the existing approved Class B inventory. Reserved changes remain
+Class C: their live subject FK may become NULL after authorized purge without
+changing signed bytes or chain verification. Linkable actor/other metadata still
+requires existing privacy controls. This does not waive transaction-owned
+mandatory intent or writer coverage. See the [T41B coverage and routing proposal](t41b-audit-attribution.md).
+
 Every reserved envelope has a canonical nonzero `event_id`, `subject_id` (the
 affected account, not a credential) and `actor_id` (the authenticated actor),
 an occurrence time, literal `action_status: "success"`, and the existing

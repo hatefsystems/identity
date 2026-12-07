@@ -1918,7 +1918,7 @@ future writers.
 | Dependencies                    | T40B, T13, T14.                                                                                                                                                       |
 | Security invariants             | SEC10, SEC12, SEC14.                                                                                                                                                  |
 | Authorization requirements      | Existing recorder/worker/ledger grants, exact stable human account identity and privacy scope; attribution/disclosure requires current legal permissions.             |
-| Functional acceptance           | T41B-F01: every required security event has metadata-only audit/ledger attribution with true NULL email handling; deletion leaves existing signed chain verifiable.   |
+| Functional acceptance           | T41B-F01: every required security event has metadata-only attribution with true NULL email; post-purge account attribution is required only for existing Class B; Class C subject FKs may become NULL without changing signed bytes/chains.   |
 | Security acceptance             | T41B-S01: fabricated identity/empty digest/raw secret/private attribute and forbidden disclosure are rejected; nullable user FK never changes signed canonical bytes. |
 | Unit tests                      | T41B-U01: present/NULL email, stable account_ref, canonical serialization/user_id exclusion and allowlist coverage vectors pass.                                      |
 | Database/HTTP integration tests | T41B-I01: real signer/ledger/audit/deletion tests preserve existing v1/v2 formats, legal holds and nullable account attribution; no silent event omissions.           |
@@ -1927,7 +1927,9 @@ future writers.
 | Documentation updates           | T41B-D01: inventory exact security-event coverage, nullable attribution and retained pseudonymized metadata without claiming new legal approval.                      |
 | Completion criteria             | T41B-C01: GATE01/GATE02 and actual signer/NULL/coverage/rollback evidence; no history rewrites or invented retention approval.                                        |
 
-**T41B checkpoint, 2026-12-07.** [Architecture, exact writer coverage and acceptance](../../docs/t41b-audit-attribution.md). Existing NULL-aware capture and canonical formats are preserved; human token attribution is explicit and signer tests cover NULL email/deletion timing. Reserved durable writer routing and retained attribution remain open under the existing Class C contract. This is not full T41B acceptance; T22-C01 and T41C remain open.
+**T41B checkpoint, 2026-12-07.** [Architecture, exact writer coverage and acceptance](../../docs/t41b-audit-attribution.md). Existing NULL-aware capture and canonical formats are preserved; human token attribution is explicit and signer tests cover NULL email/deletion timing. The owner approved retained post-purge attribution for existing Class B only; reserved events keep nullable Class C subjects. Mandatory ordinary durable intent routing and writer implementation remain open. This is not full T41B acceptance; T22-C01 and T41C remain open.
+
+**Owner decision, 2026-12-07.** This interpretation of T41B-F01 does not waive mandatory event coverage or transactional intent. Existing Class B retention/holds/privacy remain; reserved events stay Class C and omit security. No new permanent identifiers, Class B membership, canonical formats, retention periods or legal bases are authorized. [Proposed ordinary-security intent routing](../../docs/t41b-audit-attribution.md#proposed-ordinary-security-intent-routing-approval-requested) awaits approval before its new lane, migration and runtime capabilities are installed. PR #21 remains draft.
 
 ### T41C
 
