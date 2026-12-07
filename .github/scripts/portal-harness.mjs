@@ -1335,6 +1335,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           public.private_profile,public.contact_verification_evidence,public.deletion_requests,
           public.deletion_notifications,public.first_passkey_enrollment_action_proofs TO portal_contact_fixture_api;
         GRANT SELECT,INSERT ON public.event_outbox TO portal_contact_fixture_api;
+        GRANT EXECUTE ON FUNCTION public.enqueue_security_change(uuid,text,text,timestamptz),public.security_enqueue_ready(text) TO portal_contact_fixture_api;
+        INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('portal_contact_fixture_api','${storeEnv.AUDIT_SUBJECT || 'identity.audit.logs'}','enqueue');
         GRANT USAGE,SELECT ON SEQUENCE public.account_auth_epoch_seq TO portal_contact_fixture_api;
         ${admin ? `GRANT SELECT ON public.legal_governance_baseline,public.legal_governance_policies,
           public.audit_log_chain,public.audit_log_head,public.mvp_audit_logs,public.security_ledger_chain,
@@ -1378,6 +1380,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         CREATE ROLE session_fixture_cleanup LOGIN NOINHERIT;
         ALTER DATABASE "${database}" SET identity.session_configuration_v1='${digest.stdout.trim()}';
         ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}`);
+      services.sqlControl.query("INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('session_fixture_api','identity.audit.logs','enqueue')");
       fixtureDB.username='session_fixture_api'; fixtureDB.password=password;
       apiEnvironment.DATABASE_URL=fixtureDB.href;
       secrets.push(password,fence,fixtureDB.href);

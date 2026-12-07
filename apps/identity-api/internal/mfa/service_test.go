@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -1012,10 +1013,17 @@ func (tx *contextRecordingTransaction) Exec(ctx context.Context, _ string, _ ...
 	return pgconn.NewCommandTag("SELECT 1"), nil
 }
 
-func (tx *contextRecordingTransaction) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+func (tx *contextRecordingTransaction) QueryRow(ctx context.Context, query string, _ ...any) pgx.Row {
 	tx.execContexts = append(tx.execContexts, ctx)
+	if strings.Contains(query, "FROM users") {
+		return contextEmptyUserRow{}
+	}
 	return contextUsernamePolicyRow{}
 }
+
+type contextEmptyUserRow struct{}
+
+func (contextEmptyUserRow) Scan(...any) error { return nil }
 
 type contextUsernamePolicyRow struct{}
 
@@ -1045,7 +1053,7 @@ func TestTransactionCorePassesBoundedChildContextToDependencies(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if operationContext == parent || operationContext != tx.beginCtx || len(tx.execContexts) != 3 {
+	if operationContext == parent || operationContext != tx.beginCtx || len(tx.execContexts) != 5 {
 		t.Fatal("transaction work escaped bounded child context")
 	}
 	for _, ctx := range tx.execContexts {

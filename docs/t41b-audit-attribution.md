@@ -39,8 +39,7 @@ files are authoritative if line numbers move.
 | [Retention](../apps/identity-api/internal/audit/retention/store.go), line 138; [legal lookup](../apps/identity-api/internal/legalhold/lookup.go), line 68                                                | Existing hold-aware maintenance, restricted legal authorization and selected disclosure; immutable chain remains verifiable after eligible body erasure.                                                                                     | No retention period, legal basis, disclosure field or permission is added.                                                                                                     |
 | [NATS connection](../apps/identity-api/internal/natsjs/natsjs.go), line 93; [operations](devops-operations.md)                                                                                           | Workload connection configuration and broker subject ACLs must authenticate publishers. Envelope workload labels alone do not authenticate a process.                                                                                        | Repository tests do not certify deployed broker credentials/ACLs. Production ACL validation remains unverified.                                                                |
 
-No schema, role, grant, broker subject, retention deadline, canonical field or
-public API field changes in this checkpoint. Runtime role probes and real
+The initial attribution checkpoint changed no schema, role, grant, broker subject, retention deadline, canonical field or public API field. The subsequently approved ordinary-intent implementation adds migration 17 and scoped workload capabilities; it preserves the existing broker subject, signed formats and retention boundaries. Runtime role probes and real
 restricted-role integration remain required; static schema inspection alone
 cannot establish deployed permissions.
 
@@ -132,7 +131,7 @@ identifiers and other linkable metadata remain subject to existing privacy
 controls; a NULL subject does not establish anonymity. T22-C01, T41C and all
 other outstanding acceptance remain independently open.
 
-## Proposed ordinary-security intent routing: approval requested
+## Approved ordinary-security intent routing
 
 Inspection confirms that `event_outbox` is the existing compatible SQL storage,
 but neither current publisher admits ordinary reserved security facts. Lifecycle
@@ -144,9 +143,7 @@ reserved intent simply by inserting it into the table.
 
 The proposed extension reuses **event_outbox and the existing audit stream,
 signer, envelope v2, Class C classification and canonical formats**. It adds no
-second audit store or security ledger. This is a new routing/permissions contract;
-its pending-copy erasure and hold behavior need explicit approval before schema
-or writers are installed.
+second audit store or security ledger. The owner approved this routing/permissions contract and delivery-copy lifecycle on 2026-12-07. Its implementation and mandatory verification are in progress; this is not production provisioning or activation.
 
 1. **Migration:** add `security_change boolean NOT NULL DEFAULT false` to
    `event_outbox`, mutually exclusive with `admin_action` and lifecycle metadata.
@@ -222,11 +219,13 @@ or writers are installed.
    verification using the existing owned-service harness. Extend an existing
    mandatory CI suite's assertions/inventory without weakening any gate.
 
-Approval requested: authorize this ordinary marker lane, its scoped worker and
-cleanup capabilities, migration, and delivery-copy lifecycle. Until approved,
-no migration, new runtime grants or mandatory writers for that lane are
-installed. The prepared proposal and attribution hardening remain reviewable in
-PR #21; mandatory implementation and T41B-C01 remain incomplete.
+**Owner approval, 2026-12-07:** implement this lane, forward migration, scoped publisher/cleanup capabilities, bounded reconciliation and exact-inclusion/hold-aware delivery-copy erasure. The owner additionally requires real dependency loss/restart, conflicting UUID content, runtime-role isolation, privacy-safe observability and complete final-source GATE01/GATE02 evidence. PR #21 remains draft and T41B-C01 stays open.
+
+**Implementation checkpoint in progress:** migration 17, scoped SECURITY DEFINER functions, workload-to-subject capability configuration (no human data), transaction-owned producers, ordinary publisher/reconciler, guarded cleanup, and command/image packaging are being implemented. The workload configuration only binds existing database role names to exact subjects/capabilities; it is not another audit store or account identifier index. SQL capabilities avoid enabling table-wide RLS on unrelated existing lanes. Runtime direct updates/deletes are rejected by the marker guard even with inherited table grants.
+
+Exact reconciliation also requires a temporary signer-observed wire digest/sequence, written atomically with a newly inserted signed node. This distinguishes conflicting unsigned subject references even after purge; a later duplicate never creates or overwrites the original observation. The receipt and bounded proof progress live only on the original delivery row and disappear with it. Canonical bytes, permanent chain nodes and Class B membership are unchanged. The existing signer receives only scoped function execution, not outbox UPDATE/DELETE.
+
+Status/worker observations expose fixed aggregate counters, oldest outstanding times and total shared outbox bytes. `pending` counts remaining ordinary delivery copies, not missing business commits; checked broker acceptance, observed matching signer inclusion and verified chain inclusion remain separate. Held/poisoned/conflicting/unproved copies remain visible and are never deleted to control backlog. Table bytes are shared-table storage, not a claim of precise per-lane size. No production-scale measurement is claimed.
 
 ## Acceptance and continuation
 
@@ -268,3 +267,20 @@ No database or protobuf contract changed, so no new generated artifact was
 introduced. Full local suites, database integration, browser and Compose runs
 are delegated to their existing workflow jobs under task-verification policy;
 manual/deployed ACL/independent legal review remain unverified.
+
+## Ordinary-intent implementation checkpoint verification
+
+The frozen local foundation passed the following focused checks before its next
+coherent push. These are checkpoint observations, not final T41B acceptance.
+
+- Real owned PostgreSQL/NATS integration with race detection: `npm exec -- nx exec -p schemas -- node "$PWD/.github/scripts/portal-harness.mjs" --integration-race-package=./internal/audit/signer`: **68 reported tests, one package, zero failures/skips; teardown confirmed**. New tests exercise transaction rollback, strict SQL admission, immutable fields, denied direct runtime writes, bounded proof/hold cleanup, conflicting unsigned subject references after purge/replay, actual separate restricted logins, real broker acceptance with lost acknowledgement, duplicate delivery after the real broker deduplication window, original wire-byte/UUID reuse, real signer inclusion and guarded cleanup. This does not claim all remaining failure/race obligations.
+- Scoped Go race tests and vet passed for audit packages and changed password/contact/registration/MFA/passkey/session/server/migration packages and commands. The new worker package is exercised through the real signer integration suite; no mock-only delivery acceptance is substituted.
+- `identity-api:sqlc-vet` passed. SQL/protobuf generated inputs were regenerated using the repository targets; generated trees remain uncommitted and will be identity-bound by hosted evidence.
+- The four affected CI policy test files passed **334 tests, zero failures/skips**: smoke-image, portal-harness, Compose and registration-browser policy tests.
+- Live documentation references and `git diff --check` passed. A preliminary proof run passed its tests but failed the harness source-freeze check after concurrent source edits; that run is rejected as acceptance. The later frozen run above passed with confirmed teardown.
+
+Still required: mandatory intent failure through each actual mutation boundary,
+additional lost-commit/restart/concurrent writer/signer/hold/purge cases, real
+broker workload ACL negatives, finalized event coverage records and final-source
+hosted GATE01/GATE02. T41B-C01 remains open. The approved retained-attribution
+scope decision alone does not close any missing writer or verification gate.

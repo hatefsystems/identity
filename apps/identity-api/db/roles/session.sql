@@ -1,10 +1,13 @@
--- Apply with psql as the deployment migrator after migration 14. Supply
+-- Apply with psql as the deployment migrator after migration 17. Supply
 -- api_role and cleanup_role as distinct, existing, restricted LOGIN roles.
 BEGIN;
 GRANT USAGE ON SCHEMA public, session_auth TO :"api_role";
 GRANT USAGE ON SCHEMA session_auth TO :"cleanup_role";
 GRANT EXECUTE ON FUNCTION session_auth.purge_expired(integer) TO :"cleanup_role";
 GRANT EXECUTE ON FUNCTION session_auth.capture_discoverable_epoch() TO :"api_role";
+GRANT EXECUTE ON FUNCTION public.enqueue_security_change(uuid,text,text,timestamptz) TO :"api_role";
+GRANT EXECUTE ON FUNCTION public.security_enqueue_ready(text) TO :"api_role";
+-- Bind the exact ordinary audit subject separately using security_intent_enqueue.sql.
 GRANT SELECT, UPDATE (id) ON public.users TO :"api_role";
 GRANT SELECT, UPDATE (sign_count, last_used_at) ON public.webauthn_credentials TO :"api_role";
 GRANT SELECT ON public.user_roles TO :"api_role";

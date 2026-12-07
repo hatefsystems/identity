@@ -1929,7 +1929,7 @@ future writers.
 
 **T41B checkpoint, 2026-12-07.** [Architecture, exact writer coverage and acceptance](../../docs/t41b-audit-attribution.md). Existing NULL-aware capture and canonical formats are preserved; human token attribution is explicit and signer tests cover NULL email/deletion timing. The owner approved retained post-purge attribution for existing Class B only; reserved events keep nullable Class C subjects. Mandatory ordinary durable intent routing and writer implementation remain open. This is not full T41B acceptance; T22-C01 and T41C remain open.
 
-**Owner decision, 2026-12-07.** This interpretation of T41B-F01 does not waive mandatory event coverage or transactional intent. Existing Class B retention/holds/privacy remain; reserved events stay Class C and omit security. No new permanent identifiers, Class B membership, canonical formats, retention periods or legal bases are authorized. [Proposed ordinary-security intent routing](../../docs/t41b-audit-attribution.md#proposed-ordinary-security-intent-routing-approval-requested) awaits approval before its new lane, migration and runtime capabilities are installed. PR #21 remains draft.
+**Owner decision, 2026-12-07.** This interpretation of T41B-F01 does not waive mandatory event coverage or transactional intent. Existing Class B retention/holds/privacy remain; reserved events stay Class C and omit security. No new permanent identifiers, Class B membership, canonical formats, retention periods or legal bases are authorized. [Approved ordinary-security intent routing](../../docs/t41b-audit-attribution.md#approved-ordinary-security-intent-routing) was approved by the owner on 2026-12-07; implementation and mandatory verification are in progress. PR #21 remains draft.
 
 ### T41C
 

@@ -201,7 +201,7 @@ func signupFixture(t *testing.T) (*Service, Authority, *testDatabase, *testTx, *
 }
 
 func TestSignupAtomicBirthWriteOrderAndFailureIsolation(t *testing.T) {
-	for _, failure := range []string{"", "username_guard", "CreateUser", "AdvanceUserLifecycleRevision", "InsertLifecycleEvent", "username_assign", "SetWebauthnUserHandle", "CreateWebauthnCredential", "SetUserPhone", "PutContactVerificationEvidence", "CompleteRegistrationAttempt", "commit"} {
+	for _, failure := range []string{"", "username_guard", "CreateUser", "AdvanceUserLifecycleRevision", "InsertLifecycleEvent", "username_assign", "SetWebauthnUserHandle", "CreateWebauthnCredential", "SetUserPhone", "PutContactVerificationEvidence", "EnqueueSecurityChange", "CompleteRegistrationAttempt", "commit"} {
 		t.Run("failure_"+failure, func(t *testing.T) {
 			s, a, _, tx, _, _, _ := signupFixture(t)
 			if failure != "" {
@@ -212,7 +212,7 @@ func TestSignupAtomicBirthWriteOrderAndFailureIsolation(t *testing.T) {
 				if err != nil || result.State != "completed" || result.Next != "login" || tx.commits != 1 {
 					t.Fatalf("complete: %v", err)
 				}
-				want := []string{"username_guard", "LockRegistrationAttempt", "CreateUser", "AdvanceUserLifecycleRevision", "InsertLifecycleEvent", "username_assign", "SetWebauthnUserHandle", "CreateWebauthnCredential", "SetUserPhone", "PutContactVerificationEvidence", "CompleteRegistrationAttempt"}
+				want := []string{"username_guard", "LockRegistrationAttempt", "CreateUser", "AdvanceUserLifecycleRevision", "InsertLifecycleEvent", "username_assign", "SetWebauthnUserHandle", "CreateWebauthnCredential", "SetUserPhone", "PutContactVerificationEvidence", "EnqueueSecurityChange", "CompleteRegistrationAttempt"}
 				last := -1
 				for _, op := range want {
 					index := -1

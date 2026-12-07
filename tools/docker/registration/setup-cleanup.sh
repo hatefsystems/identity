@@ -72,4 +72,9 @@ fi
 if [ "$contact_created" = true ]; then
   psql -X -v ON_ERROR_STOP=1 -c 'ALTER ROLE identity_contact_admission_cleanup LOGIN' >/dev/null 2>&1 || fail
 fi
+security_subject=${AUDIT_SUBJECT:-identity.audit.logs}
+case "$security_subject" in identity.audit.*) ;; *) fail;; esac
+case "$security_subject" in *[!A-Za-z0-9_.-]*) fail;; esac
+[ "${#security_subject}" -le 100 ] || fail
+psql -X -v ON_ERROR_STOP=1 -v api_role=identity_registration_api -v audit_subject="$security_subject" -f /opt/registration/security_intent_enqueue.sql >/dev/null 2>&1 || fail
 echo 'Restricted local registration and cleanup roles provisioned; existing credentials retained.'

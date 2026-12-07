@@ -33,6 +33,7 @@ export const maintenanceEntrypoints = [
   'deletion-notifier',
   'admin-legal',
   'registration-cleanup',
+  'security-intent',
   'geography',
 ];
 

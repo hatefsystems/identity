@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 )
@@ -377,6 +378,13 @@ func stageNormal(ctx context.Context, tx pgx.Tx, c db.InsertSessionCompletionPar
 	err = q.InsertNormalSession(ctx, db.InsertNormalSessionParams{Sid: sid, CookieHash: digest, AttemptID: c.AttemptID, Account: c.Account, Issued: c.Completed,
 		IdleUntil: sqlTime(idle), AbsoluteUntil: sqlTime(absolute), Ip: m.IP, UserAgent: &agent})
 	if err != nil {
+		return SQLDelivery{}, err
+	}
+	user, err := q.GetUserByID(ctx, c.Account)
+	if err != nil {
+		return SQLDelivery{}, err
+	}
+	if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), c.Account, c.Account, "authority", user.AuthVersion, map[string]string{"operation": "issued"}); err != nil {
 		return SQLDelivery{}, err
 	}
 	return SQLDelivery{Subject: c.Account, SID: sid, Cookie: cookie, Expires: absolute, DecisionUntil: earlier(deadline, idle)}, nil

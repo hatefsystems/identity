@@ -55,6 +55,8 @@ import (
 // batch state machine against a fake, and the post-MVP move of audit storage to
 // ClickHouse becomes a new adapter rather than a rewrite of the signer.
 type Store interface {
+	SecurityWireConflict(context.Context, db.SecurityWireConflictParams) (bool, error)
+	RecordSecurityInclusion(context.Context, db.RecordSecurityInclusionParams) error
 	// GetAuditLogHead reads the audit chain's durable head and whether it is
 	// consistent with the chain table, from one statement snapshot. A missing row
 	// is an error, never genesis: an uninitialized head and a genuinely empty

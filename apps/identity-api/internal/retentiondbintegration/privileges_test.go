@@ -48,7 +48,7 @@ func TestEffectiveSignerPublisherReconciliationPrivileges(t *testing.T) {
 				mustExec(t, f.ctx, f.admin, "GRANT SELECT ON public.audit_log_head,public.security_ledger_head,public.security_ledger_erasures,public.users TO "+quoted)
 				mustExec(t, f.ctx, f.admin, "GRANT UPDATE(id) ON public.users TO "+quoted)
 				mustExec(t, f.ctx, f.admin, "GRANT USAGE ON SEQUENCE public.audit_log_chain_seq,public.security_ledger_chain_seq TO "+quoted)
-				mustExec(t, f.ctx, f.admin, "GRANT EXECUTE ON FUNCTION public.advance_chain_head(text,bigint,bigint,bigint,bigint) TO "+quoted)
+				mustExec(t, f.ctx, f.admin, "GRANT EXECUTE ON FUNCTION public.advance_chain_head(text,bigint,bigint,bigint,bigint),public.record_security_inclusion(uuid,bigint,bytea),public.security_wire_conflict(uuid,bytea) TO "+quoted)
 				probe = func(ctx context.Context) error { return signer.ProbePrivileges(ctx, login) }
 			case "publishing_probe":
 				mustExec(t, f.ctx, f.admin, "GRANT SELECT,UPDATE(published_at,attempts,next_attempt_at,last_error) ON public.event_outbox TO "+quoted)

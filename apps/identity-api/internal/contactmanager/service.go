@@ -22,6 +22,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -731,6 +732,32 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 	if err := owned.SpendTx(ctx, tx); err != nil {
 		return false, safeError(err)
 	}
+	if !preserveEvidence {
+		committed, err := q.GetUserByID(ctx, u.ID)
+		if err != nil {
+			return false, ErrUnavailable
+		}
+		channel := "mobile"
+		exists := len(u.PhoneEncrypted) > 0
+		same := u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index
+		if target == contactproof.Email {
+			channel = "email"
+			exists = u.Email != nil
+			same = sameEmail
+		}
+		if !same {
+			operation := "added"
+			if exists {
+				operation = "replaced"
+			}
+			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": operation}); err != nil {
+				return false, ErrUnavailable
+			}
+		}
+		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "verified"}); err != nil {
+			return false, ErrUnavailable
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, ErrOutcomeUnknown
 	}
@@ -805,6 +832,17 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 			return false, ErrUnavailable
 		}
 		if _, err := q.DeleteCurrentContactChangeAttempt(ctx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
+			return false, ErrUnavailable
+		}
+		committed, err := q.GetUserByID(ctx, u.ID)
+		if err != nil {
+			return false, ErrUnavailable
+		}
+		channel := "mobile"
+		if target == contactproof.Email {
+			channel = "email"
+		}
+		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "removed"}); err != nil {
 			return false, ErrUnavailable
 		}
 	}

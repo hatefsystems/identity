@@ -74,6 +74,9 @@ func sessionRoleFixture(t *testing.T, f *realLoginFixture) (apiDSN, cleanupDSN s
 	if _, err = f.pool.Exec(f.ctx, sql); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = f.pool.Exec(f.ctx, "INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES($1,'identity.audit.logs','enqueue')", api); err != nil {
+		t.Fatal(err)
+	}
 	digest := session.InstallationDigest(f.browser.origin, "identity.example", "required", "150ms", "true", bytes.Repeat([]byte{9}, 32), bytes.Repeat([]byte{7}, 32))
 	if _, err = f.pool.Exec(f.ctx, "ALTER DATABASE "+pgx.Identifier{database}.Sanitize()+" SET identity.session_configuration_v1='"+hex.EncodeToString(digest[:])+"'"); err != nil {
 		t.Fatal(err)

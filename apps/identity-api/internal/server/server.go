@@ -150,6 +150,8 @@ type Deps struct {
 	// The no-op default is also what keeps existing handler tests free of audit
 	// wiring: a test asserting an HTTP status has no business building a message bus.
 	AuditRecorder audit.Recorder
+	// SecurityIntentSubject is checked installation routing for transactional events.
+	SecurityIntentSubject string
 }
 
 // Server encapsulates the HTTP server, its configuration, and dependencies.
@@ -246,6 +248,14 @@ func (s *Server) record(r *http.Request, e audit.Event) {
 // tasks.
 func (s *Server) registerMiddleware() {
 	s.router.Use(middleware.RequestID)
+	s.router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.deps.SecurityIntentSubject != "" {
+				r = r.WithContext(audit.WithSecurityIntentSubject(r.Context(), s.deps.SecurityIntentSubject))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	s.router.Use(clientip.Middleware(s.cfg.TrustedProxyCIDRs))
 	s.router.Use(s.browserBoundary)
 	s.router.Use(middleware.Recoverer)

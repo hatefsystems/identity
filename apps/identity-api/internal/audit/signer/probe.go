@@ -23,7 +23,7 @@ func ProbePrivileges(ctx context.Context, q db.DBTX) error {
 			{Name: "public.users", Select: true, UpdateColumns: []string{"id"}},
 		},
 		Sequences: []string{"public.audit_log_chain_seq", "public.security_ledger_chain_seq"},
-		Functions: []string{"public.advance_chain_head(text,bigint,bigint,bigint,bigint)"},
+		Functions: []string{"public.advance_chain_head(text,bigint,bigint,bigint,bigint)", "public.record_security_inclusion(uuid,bigint,bytea)", "public.security_wire_conflict(uuid,bytea)"},
 		Guards:    dbprivilege.EvidenceGuards(),
 	})
 }

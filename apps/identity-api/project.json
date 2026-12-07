@@ -132,6 +132,15 @@
       "dependsOn": ["sqlc-generate"],
       "cache": false
     },
+    "build-security-intent": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "apps/identity-api",
+        "command": "go build -o bin/security-intent ./cmd/security-intent"
+      },
+      "dependsOn": ["sqlc-generate"],
+      "cache": true
+    },
     "build-audit-signer": {
       "executor": "nx:run-commands",
       "options": {

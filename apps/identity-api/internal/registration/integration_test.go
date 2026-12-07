@@ -596,7 +596,7 @@ func TestRegistrationUsernameEquivalentBirthRaceOneAtomicOwner(t *testing.T) {
 		}
 	}
 	var users, claimed, credentials, receipts, intents int
-	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM users WHERE username_key IS NOT NULL),(SELECT count(*) FROM webauthn_credentials),(SELECT count(*) FROM registration_attempts WHERE state='completed'),(SELECT count(*) FROM event_outbox)`).Scan(&users, &claimed, &credentials, &receipts, &intents); err != nil || wins != 1 || users != 1 || claimed != 1 || credentials != 1 || receipts != 1 || intents != 1 {
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM users WHERE username_key IS NOT NULL),(SELECT count(*) FROM webauthn_credentials),(SELECT count(*) FROM registration_attempts WHERE state='completed'),(SELECT count(*) FROM event_outbox)`).Scan(&users, &claimed, &credentials, &receipts, &intents); err != nil || wins != 1 || users != 1 || claimed != 1 || credentials != 1 || receipts != 1 || intents != 6 {
 		t.Fatalf("race left partial account/ownership: wins=%d users=%d claimed=%d credentials=%d receipts=%d intents=%d err=%v", wins, users, claimed, credentials, receipts, intents, err)
 	}
 	var owner uuid.UUID
@@ -682,7 +682,7 @@ func TestRegistrationUsernameBirthVersusInitialAssignmentRace(t *testing.T) {
 		if users != 1 || credentials != 0 || receipts != 0 || intents != 0 {
 			t.Fatal("losing registration left partial durable birth")
 		}
-	} else if users != 2 || credentials != 1 || receipts != 1 || intents != 1 {
+	} else if users != 2 || credentials != 1 || receipts != 1 || intents != 6 {
 		t.Fatal("registration winner did not commit complete birth")
 	}
 }

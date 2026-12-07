@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -324,11 +325,12 @@ func (s *Signer) rollbackBatch(ctx context.Context, tx BatchTx) {
 // Prometheus counters because this repo has no metrics endpoint yet (Task 5.2 D6);
 // log-based alerting keys off these fields until it does.
 type batchStats struct {
-	messages          int
-	eventsWritten     int
-	ledgerRowsWritten int
-	duplicatesSkipped int
-	quarantined       int
+	messages                int
+	eventsWritten           int
+	ledgerRowsWritten       int
+	duplicatesSkipped       int
+	securityIntentConflicts int
+	quarantined             int
 	// ledgerUnattributable counts Class B events that could NOT be written to the
 	// ledger because their attribution was unusable. It deliberately does not
 	// count ordinary audit-only events.
@@ -397,6 +399,18 @@ func (s *Signer) processBatch(ctx context.Context, msgs []jetstream.Msg) error {
 	pending = append(pending, quarantined...)
 	pending = append(pending, decoded...)
 
+	for _, rec := range decoded {
+		if strings.HasPrefix(rec.envelope.EventType, "security.change.") {
+			conflict, err := store.SecurityWireConflict(batchCtx, db.SecurityWireConflictParams{ID: rec.envelope.EventID, WireHash: rec.wireDigest})
+			if err != nil {
+				s.nakAll(msgs)
+				return errors.New("signer: security wire observation unavailable")
+			}
+			if conflict {
+				stats.securityIntentConflicts++
+			}
+		}
+	}
 	kept, skipped, err := s.filterDuplicates(batchCtx, store, pending)
 	if err != nil {
 		s.nakAll(msgs)
@@ -583,6 +597,14 @@ func (s *Signer) processBatch(ctx context.Context, msgs []jetstream.Msg) error {
 			return fmt.Errorf("signer: advance audit head: %w", err)
 		}
 	}
+	for i, rec := range kept {
+		if strings.HasPrefix(rec.envelope.EventType, "security.change.") {
+			if err := store.RecordSecurityInclusion(batchCtx, db.RecordSecurityInclusionParams{ID: rec.envelope.EventID, Sequence: auditRows[i].Seq, WireHash: rec.wireDigest}); err != nil {
+				s.nakAll(msgs)
+				return errors.New("signer: security inclusion observation unavailable")
+			}
+		}
+	}
 	if len(ledgerChain) > 0 {
 		if _, err := store.InsertSecurityLedgerChain(batchCtx, ledgerChain); err != nil {
 			s.nakAll(msgs)
@@ -662,7 +684,8 @@ func split(outcomes []messageOutcome) (decoded, quarantined []pendingRecord) {
 // stage identically to published ones — they are chained by the same code path, which
 // is the point: a record about a lost event is as tamper-evident as any other.
 type pendingRecord struct {
-	envelope audit.Envelope
+	envelope   audit.Envelope
+	wireDigest []byte
 }
 
 // decode turns messages into envelopes, synthesizing a quarantine record for any
@@ -698,7 +721,7 @@ func (s *Signer) decode(msgs []jetstream.Msg) []messageOutcome {
 			})
 			continue
 		}
-		outcomes = append(outcomes, messageOutcome{msg: msg, record: pendingRecord{envelope: env}})
+		outcomes = append(outcomes, messageOutcome{msg: msg, record: pendingRecord{envelope: env, wireDigest: messageDigest(msg.Data())}})
 	}
 	return outcomes
 }
@@ -993,6 +1016,7 @@ func (s *Signer) logBatch(stats batchStats, elapsed time.Duration) {
 		slog.Int("events_written", stats.eventsWritten),
 		slog.Int("ledger_rows_written", stats.ledgerRowsWritten),
 		slog.Int("duplicates_skipped", stats.duplicatesSkipped),
+		slog.Int("security_intent_conflicts", stats.securityIntentConflicts),
 		slog.Int("quarantined", stats.quarantined),
 		// Any non-zero value here is a producer bug with compliance consequences:
 		// a declared Class B event whose attribution could not be resolved.
@@ -1051,3 +1075,5 @@ func buildLedgerRow(rec audit.LedgerRecord, seq int64) db.InsertSecurityEventsPa
 	row.AccountRef, _ = uuid.Parse(rec.AccountRef)
 	return row
 }
+
+func messageDigest(raw []byte) []byte { digest := sha256.Sum256(raw); return digest[:] }

@@ -75,7 +75,7 @@ RUN test -x /out/server && test -x /out/purge-worker && test -x /out/migrate \
     && test -x /out/security-ledger-purge && test -x /out/admin-legal \
     && test -x /out/lifecycle-publisher && test -x /out/deletion-notifier \
     && test -x /out/registration-cleanup && test -x /out/healthcheck \
-    && test -x /out/geography
+    && test -x /out/geography && test -x /out/security-intent
 
 # Explicit opt-in local target. The final/default production stage stays distroless.
 FROM alpine:3.23 AS local
@@ -109,6 +109,7 @@ COPY --from=builder /out/migrate /usr/local/bin/migrate
 # publisher would hash records the publisher did not describe. Deploy it by
 # overriding the entrypoint, with replicas: 1 — see cmd/audit-signer.
 COPY --from=builder /out/audit-signer /usr/local/bin/audit-signer
+COPY --from=builder /out/security-intent /usr/local/bin/security-intent
 COPY --from=builder /out/admin-audit-publisher /usr/local/bin/admin-audit-publisher
 COPY --from=builder /out/lifecycle-publisher /usr/local/bin/lifecycle-publisher
 COPY --from=builder /out/deletion-notifier /usr/local/bin/deletion-notifier

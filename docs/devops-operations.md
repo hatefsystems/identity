@@ -1902,9 +1902,8 @@ T27 remains enforced and T41C remains blocked.
 
 ## T41B ordinary-security routing checkpoint
 
-The [ordinary-security intent proposal](t41b-audit-attribution.md#proposed-ordinary-security-intent-routing-approval-requested)
-is awaiting architectural approval. No new publisher, cleanup capability, migration,
-runtime grant or production writer has been installed for it. Existing lifecycle
+The [ordinary-security intent proposal](t41b-audit-attribution.md#approved-ordinary-security-intent-routing)
+was approved by the owner on 2026-12-07. Implementation is in progress on the task branch; no production publisher, cleanup capability, runtime credentials or writer has been activated. Existing lifecycle
 and privileged administrative publishers must not be used as a substitute for
 mandatory reserved-event routing. Keep PR #21 draft until implementation and all
 applicable gates are complete; merge, deployment and activation remain separate.

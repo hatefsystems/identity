@@ -371,15 +371,28 @@ func run(logger *slog.Logger) (runErr error) {
 		grpcReady = grpcServer.Ready
 	}
 
+	intentAuditConfig, err := config.LoadAudit(cfg.Environment)
+	if err != nil {
+		return err
+	}
+	if pool != nil {
+		startup, cancel := context.WithTimeout(context.Background(), dbConnectTimeout)
+		ready, probeErr := db.New(pool).SecurityEnqueueReady(startup, intentAuditConfig.Subject)
+		cancel()
+		if probeErr != nil || !ready {
+			return errors.New("main: mandatory security intent routing unavailable")
+		}
+	}
 	srv := server.New(cfg, logger, server.Deps{
-		Geography:         geographyService,
-		GeographyLimiter:  geographyLimiter,
-		Registration:      registrationService,
-		RegistrationReady: registrationReady,
-		Usernames:         usernameReader,
-		UsernameReady:     usernameReady,
-		AdminActions:      adminDeps.AdminActions,
-		AdminReady:        adminDeps.AdminReady,
+		SecurityIntentSubject: intentAuditConfig.Subject,
+		Geography:             geographyService,
+		GeographyLimiter:      geographyLimiter,
+		Registration:          registrationService,
+		RegistrationReady:     registrationReady,
+		Usernames:             usernameReader,
+		UsernameReady:         usernameReady,
+		AdminActions:          adminDeps.AdminActions,
+		AdminReady:            adminDeps.AdminReady,
 		AdminRevoke: func(ctx context.Context, userID string) error {
 			return errors.Join(sessionManager.RevokeAllForUser(ctx, userID), refreshTokenStore.RevokeAllForUser(ctx, userID))
 		},

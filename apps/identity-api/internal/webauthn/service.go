@@ -16,6 +16,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
@@ -938,8 +939,35 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 		if err := fn(users, creds, tx, user, state, display); err != nil {
 			return err
 		}
-		if revoke && tx != nil {
-			return db.New(tx).RevokeUserCredentials(ctx, userID)
+		if tx != nil && revoke {
+			q := db.New(tx)
+			if err := q.RevokeUserCredentials(ctx, userID); err != nil {
+				return err
+			}
+			beforeCount := int64(state.StoredKeys)
+			if registration {
+				beforeCount = state.Passkeys
+			}
+			count, err := q.CountWebauthnCredentialsByUser(ctx, userID)
+			if err != nil {
+				return err
+			}
+			if count != beforeCount {
+				if count-beforeCount != 1 && beforeCount-count != 1 {
+					return audit.ErrSecurityIntent
+				}
+				operation := "added"
+				if count < beforeCount {
+					operation = "removed"
+				}
+				committed, err := q.GetUserByID(ctx, userID)
+				if err != nil {
+					return err
+				}
+				if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), userID, userID, "passkey", committed.AuthVersion, map[string]string{"operation": operation}); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
