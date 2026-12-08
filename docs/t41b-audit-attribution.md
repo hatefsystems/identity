@@ -1,15 +1,19 @@
 # T41B audit attribution and verification
 
-Status: **T41B-C01 open for the current delivery.** The approved implementation
-checkpoint `93e95291056dc1922349a1c1e61e04e1af94a5ab` passed all 33 applicable
-GATE01/GATE02 jobs on tested merge `7b496372ddc8b00b0adbc31970b8699ea3d0b5d8`,
-with the expected publication skip. That historical success does not replace
-verification of the delivery head. Its follow-up run on `48851c4` failed the SQL
-session browser step; the bounded diagnosis is recorded below. PR #21 stays
-[draft with required checks](https://github.com/hatefsystems/identity/pull/21/checks)
-until every applicable final-source criterion passes. Future writers remain with
-their named owners. Verification does not authorize production activation or
-establish legal approval. Baseline: `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
+Status: **Approved implementation verified on `af9bf10`; final delivery checks required.**
+The criterion review below and [automatic PR workflow 48122442552](https://github.com/hatefsystems/identity/actions/runs/48122442552)
+passed on head `af9bf10c679bf707d2b39fde65880a843f638486`, tested merge
+`28366afadd68b377868dc1b67979d1e1bb06306e`: all 33 applicable jobs succeeded,
+with only the expected publication skip. Source, generated inputs, image,
+required inventories and owned teardown were independently checked. Earlier
+failures remain recorded, including the bounded local WAL synchronization
+observation below. This is repository acceptance, without a production
+availability or release claim. PR #21 remains draft until its final evidence
+head passes [current checks](https://github.com/hatefsystems/identity/pull/21/checks).
+T41B-C01 completion requires both the actual criterion review and those final
+checks; neither attribution approval nor a green workflow alone waives a criterion.
+Future writers, T22-C01, T13 release acceptance and T41C retain their existing
+owners and requirements. Baseline: `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
 
 ## Prerequisites and baseline
 
@@ -239,12 +243,15 @@ Status/worker observations expose fixed aggregate counters, oldest outstanding t
 ## Acceptance and continuation
 
 Every criterion was rechecked against its actual writer, privacy and transaction
-boundary in addition to the complete successful workflow on `93e95291056dc1922349a1c1e61e04e1af94a5ab`.
+boundary. The runtime, SQL roles/migrations, web and schema source is unchanged
+from the reviewed `93e9529` implementation through `af9bf10` (the scoped Git diff
+is empty). The current `af9bf10` source-bound workflow and the evidence below
+validate the final diagnostic/test changes as well.
 The runtime implementation from `29a0862` is preserved; the later commits repair
 CI fixture readiness, credential parsing and verification procedures. The final
-source-bound evidence below establishes that implementation checkpoint only;
-the later delivery failure leaves current closure open. All failed attempts and
-their diagnoses remain recorded.
+source-bound evidence below distinguishes the implementation checkpoints from
+their delivery attempts. The failed `48851c4` delivery and its diagnoses remain
+recorded; the corrected `af9bf10` verification succeeded without relaxing tests.
 
 | Criterion | Final disposition and evidence                                                                                                                                                                                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -255,7 +262,7 @@ their diagnoses remain recorded.
 | T41B-X01  | **PASS**. Thirteen race packages plus real intent-failure rollback, unknown commit/publication acknowledgement, restart, conflicting UUID delivery, concurrent writer/signing/cleanup, hold and actual purge checks. Pending or mismatched copies are retained.                                                |
 | T41B-B01  | **N/A** for the audit pipeline. No UI contract changed; existing portal, geography, registration and both admin-locale regressions nevertheless passed.                                                                                                                                                        |
 | T41B-D01  | **PASS**. Approved scope, exact current/future writer inventory, source-bound evidence, runtime capabilities, pseudonymized metadata and operational limits are recorded.                                                                                                                                      |
-| T41B-C01  | **OPEN for current delivery.** Implementation `93e9529` passed the criterion review and GATE01/GATE02. The later delivery-head SQL browser failure remains unverified; every applicable final-source gate is required before closure or leaving draft. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
+| T41B-C01  | **Implementation criteria verified on `af9bf10`; final delivery checks required.** The actual writer/privacy/transaction review and complete GATE01/GATE02 passed, with independently matched evidence. T41B-C01 completion also requires the final evidence head to pass every applicable gate before leaving draft. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
 
 Current operator role grants/revocations use `rbac.ProvisionRole` and the existing
 privileged `admin.role.granted`/`admin.role.revoked` contract. The real SQL tests
@@ -685,7 +692,89 @@ response; it is recorded as FAIL, not acceptance. The clean build contains no
 temporary runtime tracing. Cleanup completed without an additional teardown
 failure. These observations leave the infrastructure/runtime diagnosis open.
 
-T41B-C01 remains open for current delivery, and PR #21 remains draft. The previous
-implementation evidence remains historical evidence; it does not authorize
-merge, deployment, runtime provisioning or production activation. T22-C01, T13
-pre-launch acceptance, T41C and downstream writer obligations are unchanged.
+At that failed-delivery checkpoint, T41B-C01 remained open and PR #21 stayed
+draft. Previous implementation evidence did not replace the failed delivery
+check or authorize merge, deployment, runtime provisioning or activation.
+T22-C01, T13 pre-launch acceptance, T41C and downstream writer obligations
+remained unchanged. The following final review records the later successful
+source-bound verification and the limits of the local diagnosis.
+
+## Final criterion review and delivery evidence
+
+The [automatic PR workflow 48122442552](https://github.com/hatefsystems/identity/actions/runs/48122442552)
+passed all 33 applicable jobs on implementation/evidence head
+`af9bf10c679bf707d2b39fde65880a843f638486`. Publication alone was expectedly
+skipped. No duplicate manual dispatch or failed-job artifact substitution was
+used. The tested merge `28366afadd68b377868dc1b67979d1e1bb06306e` has the exact
+base `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e` and task-head parents. Its Git tree
+matches the clean task-head tree, `cd6910176c7e4d5a145f12547a4974551c0906e6`.
+
+Source SHA-256 is `4e73a1ab72f0a15b60ad6db7e49ec449fdede1e906dcc5c98b88713483108f48`.
+The three generated identities remain exactly those recorded above (35 SQL,
+4 Go protobuf and 3 TypeScript protobuf files). Integration, race, registration
+and SQL-session reports independently match this source, generated inputs,
+merge revision, run ID and attempt 1. Admin evidence binds the same clean merge.
+The local source/generated fingerprint was compared after temporary diagnostic
+files were removed. No application/runtime/SQL role or migration changes occurred
+since the previously reviewed implementation; actual current/future writer
+obligations, NULL semantics, signer inclusion, immutable chains, purge/holds,
+least privilege and transaction-failure criteria therefore retain that review,
+now with complete current-source regressions. This combined evidence is the
+basis of acceptance; passing CI alone was not used to waive missing producers,
+privacy duties, exact-inclusion evidence or downstream prerequisites.
+
+| Gate/evidence | Observed result on `af9bf10` |
+| --- | --- |
+| GATE01 | All applicable unit/race, both Go lint modes, vet, SQL/protobuf and reproducibility checks, builds, image/credential-free entrypoint and frontend/CSP checks passed. |
+| GATE02 integration | Eight suites; 13,972 passing test executions, 63 package executions; zero failures/skips; owned cleanup complete. |
+| GATE02 race | Thirteen packages; 1,560 passing tests; zero failures/skips; owned cleanup complete. |
+| Portal and SQL session | Both ordinary portal locales passed with teardown. SQL report: both locales; warm/cold handoff and mismatch denial, no-script/missing-key denial, all four cache states, API/SQL restart, two themes/five viewports, both actual replicas and complete teardown. |
+| Admin and registration | Admin: both locales, 29 checks/70 layouts and clean matching worktree. Registration: 36 checks; both locales/four journeys each, zero failures/skips and complete teardown. |
+| Other regressions | Geography and fresh Compose passed. Separate manual/hardware/provider/deployed-ingress and release acceptance remain outside these results. |
+| Exact registration API image | `sha256:e27f47feaa1670aeeb34a9d0e1590b46831fcb47c979cd13ec1a5ecc3451bbc4`, bound to this run's quality artifact. |
+| Focused local checks | 195 harness/privacy tests with zero failures/skips; live documentation references and diff checks passed. The failed local full-browser run remains FAIL and is not substituted for the passing hosted run. |
+
+| Downloaded compact evidence | JSON SHA-256 |
+| --- | --- |
+| `integration-aggregate` | `daac8628b6c842e9865a11b78127048c840b7a0393503d802306435d6b5cafd8` |
+| `security-race-aggregate` | `0d0be4f04c168821e6c735ef78d141a7d672d4c55e0d001bf95246743ad34eeb` |
+| `admin-browser-aggregate` | `0af31fa288b807a4092db6bf4911a168cf858d5dbef3da871c3a2b6fb8fa6254` |
+| `registration-browser-evidence` | `2489ba9f9e17be8edd747d6c5f97d4bc3cbc7467ade72c7e560331fc11a35525` |
+
+The downloaded portal archive is artifact `16197676496`, SHA-256
+`9a76703af8a4590afb4dab8472da3d79e2489af2a25c323a041c54afabb9c467`.
+Its SQL summary and both locale summaries were checked; no screenshots or raw
+fixture values were printed. Race artifact `16195667507` and registration
+artifact `16195339794` bind this exact head/run.
+
+### Local storage latency observation and its limits
+
+An isolated lower-level diagnostic used actual checked runtime SQL connections
+and the existing nonce-issuance transaction, with the unchanged 100 ms acquisition,
+400 ms statement and 750 ms decision bounds. One 2,000-intent diagnostic observed
+a COMMIT deadline after approximately 749 ms in COMMIT itself. An independently
+connected, aggregate-only `pg_stat_activity` sampler observed `WALSync` in all
+15 samples within that failed COMMIT window. Its 1,694 samples had no monitoring
+failures and maximum observed monitoring round trip about 9.2 ms. This establishes
+storage synchronization waiting in that local failure, not a browser identity
+or CSP failure. It is not evidence of the cause of the earlier hosted disabled
+button, which was not reproduced in the final hosted suite.
+
+The lower-level loop recorded 359 failed intents and 1,642 COMMIT observations,
+including that one failed COMMIT. The other failed iterations had no COMMIT
+observation. It did not perform the HTTP layer's separate readiness/recovery
+step, so those loop counts must not be presented as a service availability rate.
+Shorter independent default/disabled-JIT controls each completed 200 nonce
+intents, and their actual privilege-query plans used no JIT in either case;
+no JIT, fsync, synchronous-commit, privilege, deadline or retry setting was
+changed in the implementation or fixture to make a test pass. All temporary
+Go tracers/samplers were removed and their disposable resources were torn down.
+
+The correct response to a missed durable-decision acknowledgement remains an
+unavailable/uncertain result, preserving atomic intent and avoiding fabricated
+success. These measurements do not certify production storage capacity or an
+availability SLO, and do not modify T13 release acceptance or T41C activation.
+No new release gate, retention approval or production authority is inferred.
+The final delivery head still needs its own complete current checks before
+PR #21 leaves draft; merging/deploying/provisioning/activation require separate
+explicit owner authorization.
