@@ -47,7 +47,7 @@ import {
 import { adminLocales, identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
 import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, startMailSink } from './portal-mail-sink.mjs';
 import { adminAppearance, adminBrowserLocales, adminEvidenceEnvironment, adminInvocation, adminWorktreeIdentity, observeAdminMarkers, observeLegalPrivacy, observeLegalWrites, observeStatusPatches, reviewAppearance, runAdminBrowser, visibleKeyboardStops } from './web-admin.browser.mjs';
-import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
+import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, portalDocumentState, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
 
 function testDirectory(prefix) {
   const parent = join(tmpdir(), 'kilo');
@@ -396,6 +396,53 @@ test('browser failures never print request headers, bodies or locator values', (
   const helperMessage = browserFailure(helperFailure, 'profile-sessions');
   assert.match(helperMessage, /at browser-localization\.mjs:187:9/);
   assert.doesNotMatch(helperMessage, /PRIVATE|cookie=|secret/);
+});
+
+test('document diagnostics expose only fixed markers and bounded counts, never private content', () => {
+  const privateValue = 'PRIVATE email=owner@example.test token=private-grant';
+  const button = { disabled: true, textContent: privateValue,
+    parentElement: { querySelectorAll: () => [{ textContent: privateValue }, {}] } };
+  const document = {
+    querySelector: (selector) => selector.includes('passkey-login') ? button : { textContent: privateValue },
+    readyState: 'complete', visibilityState: 'visible', hasFocus: () => true,
+    scripts: { length: 21, item: () => ({ src: privateValue }) },
+    cookie: privateValue, URL: privateValue, body: { textContent: privateValue },
+  };
+  const evaluate = (globals) => JSON.parse(JSON.stringify(runInNewContext(`(${portalDocumentState})()`, { document, ...globals })));
+  const state = evaluate({ next: { privateValue }, __next_f: [privateValue],
+    __sqlPrivateMount: true, __portalScriptErrors: 0, __portalRuntimeErrors: 2000,
+    __portalRejections: -1, __portalCsp: [privateValue, 'script-src-elem', 'script-src-elem'] });
+  assert.equal(state.present, true);
+  assert.equal(state.disabled, true);
+  assert.equal(state.pending, true);
+  assert.equal(state.privateMounted, true);
+  assert.equal(state.scripts, 21);
+  assert.equal(state.flightQueued, 1);
+  assert.equal(typeof state.flightConsumer, 'boolean');
+  assert.equal(state.runtimeErrors, 1000);
+  assert.equal(state.rejections, null);
+  assert.deepEqual(state.csp, ['script-src-elem']);
+  assert.doesNotMatch(JSON.stringify(state), /PRIVATE|owner@|private-grant|email=|token=/);
+
+  document.querySelector = () => null;
+  document.readyState = document.visibilityState = privateValue;
+  document.scripts.length = Infinity;
+  const unknown = evaluate({ next: null, __next_f: privateValue, __sqlPrivateMount: privateValue,
+    __portalScriptErrors: NaN, __portalRuntimeErrors: Infinity });
+  assert.equal(unknown.present, false);
+  assert.equal(unknown.disabled, null);
+  assert.equal(unknown.pending, false);
+  assert.equal(unknown.ready, 'unknown');
+  assert.equal(unknown.visibility, 'unknown');
+  assert.equal(unknown.scripts, null);
+  assert.equal(unknown.flightQueued, null);
+  assert.equal(unknown.flightConsumer, null);
+  assert.equal(unknown.privateMounted, null);
+  assert.equal(unknown.nextBootstrap, false);
+  assert.equal(unknown.scriptErrors, null);
+  assert.equal(unknown.runtimeErrors, null);
+  assert.deepEqual(unknown.csp, []);
+  assert.doesNotMatch(JSON.stringify(unknown), /PRIVATE|owner@|private-grant|email=|token=/);
 });
 
 test('portal response waits skip nonce challenges but expose real authentication failures', async () => {

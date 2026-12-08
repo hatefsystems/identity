@@ -1,15 +1,15 @@
 # T41B audit attribution and verification
 
-Status: **T41B-C01 verified for the approved repository implementation** on
-`93e95291056dc1922349a1c1e61e04e1af94a5ab` after the complete criterion review and final
-GATE01/GATE02. Its automatic PR run tested merge `7b496372ddc8b00b0adbc31970b8699ea3d0b5d8`;
-all 33 applicable jobs passed with the expected publication skip. The final
-implementation evidence and CI corrections are recorded below. Delivery also
-requires passing checks on the evidence-only branch head before PR #21 leaves
-draft; see its [current checks](https://github.com/hatefsystems/identity/pull/21/checks).
-Future writers remain with their named owners. Verification does not authorize
-production activation or establish legal approval. Baseline:
-`0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
+Status: **T41B-C01 open for the current delivery.** The approved implementation
+checkpoint `93e95291056dc1922349a1c1e61e04e1af94a5ab` passed all 33 applicable
+GATE01/GATE02 jobs on tested merge `7b496372ddc8b00b0adbc31970b8699ea3d0b5d8`,
+with the expected publication skip. That historical success does not replace
+verification of the delivery head. Its follow-up run on `48851c4` failed the SQL
+session browser step; the bounded diagnosis is recorded below. PR #21 stays
+[draft with required checks](https://github.com/hatefsystems/identity/pull/21/checks)
+until every applicable final-source criterion passes. Future writers remain with
+their named owners. Verification does not authorize production activation or
+establish legal approval. Baseline: `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
 
 ## Prerequisites and baseline
 
@@ -242,8 +242,9 @@ Every criterion was rechecked against its actual writer, privacy and transaction
 boundary in addition to the complete successful workflow on `93e95291056dc1922349a1c1e61e04e1af94a5ab`.
 The runtime implementation from `29a0862` is preserved; the later commits repair
 CI fixture readiness, credential parsing and verification procedures. The final
-source-bound evidence below supersedes the failed follow-up attempts for closure,
-while their failures and diagnoses remain recorded.
+source-bound evidence below establishes that implementation checkpoint only;
+the later delivery failure leaves current closure open. All failed attempts and
+their diagnoses remain recorded.
 
 | Criterion | Final disposition and evidence                                                                                                                                                                                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -254,7 +255,7 @@ while their failures and diagnoses remain recorded.
 | T41B-X01  | **PASS**. Thirteen race packages plus real intent-failure rollback, unknown commit/publication acknowledgement, restart, conflicting UUID delivery, concurrent writer/signing/cleanup, hold and actual purge checks. Pending or mismatched copies are retained.                                                |
 | T41B-B01  | **N/A** for the audit pipeline. No UI contract changed; existing portal, geography, registration and both admin-locale regressions nevertheless passed.                                                                                                                                                        |
 | T41B-D01  | **PASS**. Approved scope, exact current/future writer inventory, source-bound evidence, runtime capabilities, pseudonymized metadata and operational limits are recorded.                                                                                                                                      |
-| T41B-C01  | **VERIFIED for implementation `93e9529`.** Every applicable criterion above and final-source GATE01/GATE02 passed. Delivery-head CI is still required before leaving draft. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
+| T41B-C01  | **OPEN for current delivery.** Implementation `93e9529` passed the criterion review and GATE01/GATE02. The later delivery-head SQL browser failure remains unverified; every applicable final-source gate is required before closure or leaving draft. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
 
 Current operator role grants/revocations use `rbac.ProvisionRole` and the existing
 privileged `admin.role.granted`/`admin.role.revoked` contract. The real SQL tests
@@ -637,3 +638,54 @@ activity is the explicit owner prerequisite decision for T41A; implementation
 and T41C activation still depend on their respective task requirements. The
 final evidence-only delivery commit is identified in PR #21, whose current-head
 checks must pass before it becomes ready for review.
+
+## Delivery-head SQL browser failure and bounded diagnosis
+
+The evidence-only delivery head `48851c4a0c5391ff9065616bfb9d8cfb909114eb`
+was tested as merge `d7017829b4c6175a5bb3849278381125fb482c63` with the expected
+base/head parents. Its [automatic PR run](https://github.com/hatefsystems/identity/actions/runs/48092712964)
+finished with 32 successful jobs, one failure and the expected publication skip.
+The [portal job](https://github.com/hatefsystems/identity/actions/runs/48092712964/job/147570395073)
+passed the ordinary portal suite and failed the SQL-session step while waiting
+to click the Persian passkey login button. The button was present and disabled.
+That failure is not a completed SQL-session browser acceptance.
+
+Local real-service repetitions also exposed a separate post-restart bootstrap
+failure: the document and Next bootstrap loaded, no script/runtime/CSP failures
+were observed, a protected request received 503, and no private view mounted.
+Temporary, payload-free runtime instrumentation narrowed one such failure to
+nonce-issuance COMMIT: the 750 ms transaction decision deadline expired while the
+parent HTTP context had not expired. Its precise scheduling/storage cause is not
+established, and this is not proof of the cause of the hosted disabled button.
+Production deadlines, privilege probes and uncertain-commit handling were kept.
+All temporary Go instrumentation was removed before this checkpoint.
+
+Diagnostic-only runs included 200 public passkey documents across both locales
+and a subsequent 300 consecutive API restart/reload cycles without failure.
+Earlier shorter restart repetitions failed after 66, 98 and 94 successful cycles;
+the last identified the expired transaction deadline. A successful later
+repetition does not erase those failures or establish an availability SLO.
+These focused probes are not substitutes for the complete browser suite or the
+source-bound GATE01/GATE02 matrix. Their owned resources were torn down.
+
+The browser harness now reports fixed document/bootstrap markers, bounded error
+counts, admitted CSP directive names and fixed proxy failure classes. It never
+returns DOM text, cookies, URLs, exception contents or Flight queue entries.
+The database-fault diagnostic distinguishes a new document from an old-document
+request and reports only admitted method/status pairs. Mandatory assertions,
+original request identities, fault scenarios, locale/layout inventories, retry
+rules and timeout budgets are unchanged. The privacy regression test checks
+that private sentinels and unknown states cannot escape these diagnostics.
+
+The focused harness/privacy suite passed 195 tests with zero failures/skips, and
+live-tree documentation references passed. A clean-runtime execution of the full
+`web:test-sql-session-browser` target subsequently reached both locales' MFA and
+handoff scenarios but failed a Persian explicit-login assertion after a 503
+response; it is recorded as FAIL, not acceptance. The clean build contains no
+temporary runtime tracing. Cleanup completed without an additional teardown
+failure. These observations leave the infrastructure/runtime diagnosis open.
+
+T41B-C01 remains open for current delivery, and PR #21 remains draft. The previous
+implementation evidence remains historical evidence; it does not authorize
+merge, deployment, runtime provisioning or production activation. T22-C01, T13
+pre-launch acceptance, T41C and downstream writer obligations are unchanged.

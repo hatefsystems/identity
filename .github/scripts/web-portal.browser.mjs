@@ -164,6 +164,14 @@ async function newContext(browser, harness) {
   context.setDefaultNavigationTimeout(30_000);
   await context.addInitScript(() => {
     globalThis.__portalCsp = [];
+    globalThis.__portalScriptErrors = 0;
+    globalThis.__portalRuntimeErrors = 0;
+    globalThis.__portalRejections = 0;
+    addEventListener('error', (event) => {
+      if (event.target instanceof HTMLScriptElement) globalThis.__portalScriptErrors++;
+      else if (event instanceof ErrorEvent) globalThis.__portalRuntimeErrors++;
+    }, true);
+    addEventListener('unhandledrejection', () => globalThis.__portalRejections++);
     globalThis.__portalObjectURLs = new Set();
     globalThis.__portalPageShows = [];
     globalThis.__portalBroadcasts = [];
@@ -218,6 +226,32 @@ async function visit(page, origin, path) {
   return response;
 }
 
+function portalDocumentState() {
+  // Never return DOM text, URLs, exceptions or entries from the Flight queue.
+  const button = document.querySelector('button[data-testid="passkey-login"]');
+  const count = (value) => Number.isSafeInteger(value) && value >= 0 ? Math.min(value, 1000) : null;
+  const directives = ['script-src', 'script-src-elem', 'script-src-attr', 'connect-src', 'default-src', 'style-src', 'style-src-elem', 'font-src'];
+  return {
+    present: Boolean(button),
+    disabled: button?.disabled ?? null,
+    pending: Boolean(button && button.parentElement?.querySelectorAll('button').length > 1),
+    ready: ['loading', 'interactive', 'complete'].includes(document.readyState) ? document.readyState : 'unknown',
+    visibility: ['hidden', 'visible'].includes(document.visibilityState) ? document.visibilityState : 'unknown',
+    focused: document.hasFocus(),
+    scripts: count(document.scripts.length),
+    nextBootstrap: globalThis.next !== null && typeof globalThis.next === 'object',
+    flightQueued: Array.isArray(globalThis.__next_f) ? count(globalThis.__next_f.length) : null,
+    flightConsumer: Array.isArray(globalThis.__next_f) ? globalThis.__next_f.push !== Array.prototype.push : null,
+    loginLink: Boolean(document.querySelector('main a[href^="/login"]')),
+    privateView: Boolean(document.querySelector('[data-testid="portal-ready"]')),
+    privateMounted: typeof globalThis.__sqlPrivateMount === 'boolean' ? globalThis.__sqlPrivateMount : null,
+    scriptErrors: count(globalThis.__portalScriptErrors),
+    runtimeErrors: count(globalThis.__portalRuntimeErrors),
+    rejections: count(globalThis.__portalRejections),
+    csp: directives.filter((directive) => globalThis.__portalCsp?.includes(directive)),
+  };
+}
+
 async function freshTOTP(harness, fixture) {
   let current = harness.fixture('totp-code', { user_id: fixture.user_id });
   const previous = fixture.__lastEarnedTOTP;
@@ -243,10 +277,7 @@ async function signIn(page, origin, path = '/login/webauthn', { harness, fixture
   try {
     await page.getByTestId('passkey-login').click();
   } catch (error) {
-    const state = await page.evaluate(() => {
-      const button = document.querySelector('button[data-testid="passkey-login"]');
-      return { present: Boolean(button), disabled: button?.disabled ?? null };
-    }).catch(() => null);
+    const state = await page.evaluate(portalDocumentState).catch(() => null);
     console.error(JSON.stringify({ check: 'passkey-login-button', state }));
     throw error;
   }
@@ -2365,7 +2396,7 @@ export async function validatePortal(harness) {
   }
 }
 
-export { addAuthenticator, api, clean, freshTOTP, hidePortal, keyStorage, newContext, noJavaScript, operationResponse, signIn, visit };
+export { addAuthenticator, api, clean, freshTOTP, hidePortal, keyStorage, newContext, noJavaScript, operationResponse, portalDocumentState, signIn, visit };
 
 export async function runPortalBrowser({
   directory = process.env.PORTAL_BROWSER_ARTIFACT_DIR,

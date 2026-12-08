@@ -973,6 +973,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
   const lifecycle = acceptanceLifecycle();
   const waitForPortal = (check, description, timeout) => waitFor(check, description, timeout, lifecycle);
   const responseCounts = new Map();
+  const proxyFailures = new Map();
   const secrets = [];
   const routeReferences = new Set();
   const legalReferences = { accounts: new Set(), holds: new Set() };
@@ -1002,6 +1003,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     if (!starting) void close().catch(() => console.error('Disposable portal interrupted; cleanup did not certify success.'));
   }, { once: true });
   const diagnostics = () => {
+    console.error(JSON.stringify({ check: 'owned-proxy-failures', counts: Object.fromEntries(proxyFailures) }));
     console.error('Public API response counts:', redactFixtureSecrets(JSON.stringify(Object.fromEntries(responseCounts)), secrets));
     for (const { label, child, output } of children) {
       // Unknown server errors can include narratives, SQL parameters or headers
@@ -1233,6 +1235,10 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           timeout: 15_000,
         },
         (result) => {
+          if (!api && path.startsWith('/_next/') && result.statusCode >= 400) {
+            const kind = `next-resource-http-${[400,401,403,404,500,502,503,504].includes(result.statusCode) ? result.statusCode : 'other'}`;
+            proxyFailures.set(kind, (proxyFailures.get(kind) || 0) + 1);
+          }
           if (api) {
             const summary = `${request.method} ${portalRoute(path)} ${result.statusCode}`;
             responseCounts.set(summary, (responseCounts.get(summary) || 0) + 1);
@@ -1261,7 +1267,11 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         }
       );
       upstream.on('timeout', () => upstream.destroy());
-      upstream.on('error', () => {
+      upstream.on('error', (error) => {
+        const scope = api ? 'api' : path.startsWith('/_next/') ? 'next-resource' : 'next-document';
+        const code = ['ECONNRESET','ECONNREFUSED','EPIPE','ETIMEDOUT'].includes(error?.code) ? error.code : 'other';
+        const kind = `${scope}-${code}`;
+        proxyFailures.set(kind, (proxyFailures.get(kind) || 0) + 1);
         if (!response.headersSent)
           response.writeHead(502, { 'Cache-Control': 'private, no-store' });
         response.end();

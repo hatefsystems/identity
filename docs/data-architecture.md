@@ -1072,7 +1072,7 @@ and new factor consumers in one activated installation is prohibited by CP02.
 See the [T41B architecture, coverage and acceptance record](t41b-audit-attribution.md).
 Canonical formats and retention policies are unchanged. The approved existing
 writer integrations and exact delivery-copy lifecycle passed source-bound
-GATE01/GATE02 on `93e95291056dc1922349a1c1e61e04e1af94a5ab`; T41B-C01 is verified
-for the approved repository implementation. Evidence-only delivery-head checks
-remain mandatory before PR #21 leaves draft. Reserved readers alone still do
+GATE01/GATE02 on `93e95291056dc1922349a1c1e61e04e1af94a5ab`. T41B-C01 is open
+for current delivery after a later SQL-session browser failure. Final-source
+checks remain mandatory before closure or PR #21 leaving draft. Reserved readers alone still do
 not establish future writer durability. T22-C01, T13 release acceptance and T41C remain unchanged.
