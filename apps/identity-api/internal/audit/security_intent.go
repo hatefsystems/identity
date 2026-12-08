@@ -9,9 +9,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 )
 
 // ErrSecurityIntent deliberately omits SQL diagnostics, identities and payloads.

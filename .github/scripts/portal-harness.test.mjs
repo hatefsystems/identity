@@ -817,6 +817,15 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       state.created.push({ id: name, kind, operation: args[0], ports });
       return result(0, id);
     }
+    if (args[0] === 'cp') {
+      const [id, destination] = args[2].split(':');
+      assert(owned.has(id));
+      assert.equal(names.get(id), 'admin-test-nats');
+      assert.equal(destination, '/intent-test.conf');
+      assert(readFileSync(args[1], 'utf8').includes('publish: { allow: ["identity.audit.logs"] }'));
+      assert(!readFileSync(args[1], 'utf8').includes('nats://'));
+      return result();
+    }
     if (args[0] === 'start') {
       const id = args[1];
       assert(owned.has(id));

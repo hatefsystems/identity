@@ -389,6 +389,26 @@ func TestIntegrationCredentialMutationSessionFences(t *testing.T) {
 
 type mfaRollbackBegin struct{ pool *pgxpool.Pool }
 
+type mfaIntentFailureBegin struct{ pool *pgxpool.Pool }
+
+func (b mfaIntentFailureBegin) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := b.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return mfaIntentFailureTx{tx}, nil
+}
+
+type mfaIntentFailureTx struct{ pgx.Tx }
+
+func (tx mfaIntentFailureTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tag, err := tx.Tx.Exec(ctx, sql, args...)
+	if err == nil && strings.Contains(sql, "enqueue_security_change") {
+		return tag, errors.New("synthetic mandatory intent failure after persistence")
+	}
+	return tag, err
+}
+
 func (b mfaRollbackBegin) Begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := b.pool.Begin(ctx)
 	if err != nil {
@@ -466,6 +486,28 @@ func TestTOTPChangesRollbackFactorPendingAndAuthorityIntegration(t *testing.T) {
 					Evidence: session.Evidence{PrimaryMethod: session.MethodPassword, UV: session.UVNotApplicable, TOTPSet: true, TOTP: true, AuthenticatedAt: time.Now().UTC()}})
 			}
 			before := credentialSnapshot(ctx, t, pool, user.ID)
+			var intentsBefore int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", user.ID.String()).Scan(&intentsBefore); err != nil {
+				t.Fatal(err)
+			}
+			failing, err := mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(mfaIntentFailureBegin{pool}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failing.SetSessions(manager)
+			failing.SetAccountPolicy(policy)
+			if operation == "enable" {
+				err = failing.VerifyAndEnable(ctx, current, pending.EnrollmentID, code)
+			} else {
+				_, err = failing.Disable(ctx, current, mfaAuthorizationForSession(current, mfa.AuthorizationTOTP))
+			}
+			if !errors.Is(err, audit.ErrSecurityIntent) || !reflect.DeepEqual(before, credentialSnapshot(ctx, t, pool, user.ID)) {
+				t.Fatal("mandatory intent failure did not restore factor, enrollment and authority", err)
+			}
+			var intentsAfter int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", user.ID.String()).Scan(&intentsAfter); err != nil || intentsAfter != intentsBefore {
+				t.Fatal("failed MFA mutation retained audit intent", err)
+			}
 			svc, err = mfa.New(mfa.Config{}, q, cipher, mfa.WithTransacter(mfaRollbackBegin{pool}))
 			if err != nil {
 				t.Fatal(err)

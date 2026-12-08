@@ -80,7 +80,7 @@ func New(database Beginner, transport Transport, options Options) (*Worker, erro
 	if err != nil {
 		return nil, err
 	}
-	if transport != nil && (o.Stream == "" || len(o.Stream) > 100 || regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(o.Stream) == false) {
+	if transport != nil && (o.Stream == "" || len(o.Stream) > 100 || !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(o.Stream)) {
 		return nil, ErrUnavailable
 	}
 	return &Worker{database: database, transport: transport, options: o}, nil

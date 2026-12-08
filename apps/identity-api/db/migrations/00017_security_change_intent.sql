@@ -146,7 +146,12 @@ BEGIN
  IF NOT public.security_intent_accessible(destination,'publish') THEN RAISE EXCEPTION 'security publisher capability required' USING ERRCODE='42501'; END IF;
  IF batch_size IS NULL OR batch_size NOT BETWEEN 1 AND 200 OR destination !~ '^identity[.]audit[.][A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$' THEN
   RAISE EXCEPTION 'invalid bounded security claim' USING ERRCODE='22023'; END IF;
+ -- After signer observation, cleanup owns scheduling. A publisher must not
+ -- repeatedly postpone proof/hold processing via the shared due timestamp.
+ -- A held unsigned copy remains eligible for publication reconciliation.
  RETURN QUERY SELECT o.* FROM public.event_outbox o WHERE o.security_change AND o.subject=destination
+ AND NOT (o.security_signed_hash IS NOT NULL AND COALESCE(o.last_error IN
+ ('signer_included','held','proof_pending','proof_unavailable','content_conflict','inclusion_unproven'),false))
  AND o.next_attempt_at<=clock_timestamp() ORDER BY o.next_attempt_at,o.created_at,o.id LIMIT batch_size FOR UPDATE SKIP LOCKED;
 END $$;
 -- +goose StatementEnd
@@ -332,9 +337,9 @@ BEGIN
  IF NOT(public.security_intent_accessible(destination,'publish') OR public.security_intent_accessible(destination,'cleanup')) THEN RAISE EXCEPTION 'security observer capability required' USING ERRCODE='42501'; END IF;
  RETURN QUERY SELECT count(*),count(*) FILTER(WHERE o.published_at IS NOT NULL),
  count(*) FILTER(WHERE o.last_error='publish_unacknowledged'),count(*) FILTER(WHERE o.last_error IN ('content_conflict','inclusion_unproven','proof_unavailable')),
- count(*) FILTER(WHERE o.last_error='signer_included'),count(*) FILTER(WHERE o.last_error='invalid_envelope'),count(*) FILTER(WHERE o.last_error='content_conflict'),
+ count(*) FILTER(WHERE o.security_signed_hash=sha256(convert_to(o.payload,'UTF8'))),count(*) FILTER(WHERE o.last_error='invalid_envelope'),count(*) FILTER(WHERE o.last_error='content_conflict'),
  count(*) FILTER(WHERE o.last_error='held'),count(*) FILTER(WHERE o.last_error='proof_pending'),
- min(o.created_at) FILTER(WHERE o.published_at IS NULL),min(o.created_at) FILTER(WHERE o.published_at IS NOT NULL),
+ min(o.created_at) FILTER(WHERE o.published_at IS NULL),min(o.created_at) FILTER(WHERE o.published_at IS NOT NULL AND o.security_signed_hash IS DISTINCT FROM sha256(convert_to(o.payload,'UTF8'))),
  pg_total_relation_size('public.event_outbox'::regclass)
  FROM public.event_outbox o WHERE o.security_change AND o.subject=destination;
 END $$;

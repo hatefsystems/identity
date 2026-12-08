@@ -508,7 +508,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     const privateSubnet = `10.${128 + (parseInt(runID.slice(0, 2), 16) % 64)}.${parseInt(runID.slice(2, 4), 16)}.0/24`;
     const network = createOwnedDockerResource('network', ['--label', 'ldp.task=7.5', ...(internal ? ['--internal', '--subnet', privateSubnet] : []), name], runID, lifecycle);
     cleanup.push(() => removeOwnedDockerResource(network, lifecycle));
-    const container = async (suffix, ports, image, args = [], environment = {}) => {
+    const container = async (suffix, ports, image, args = [], environment = {}, files = []) => {
       // The existing lifecycle restart test admits only this explicit broker
       // name/label. Never reuse it, or register cleanup before creation succeeds.
       const restartBroker = integration && suffix === 'nats';
@@ -522,6 +522,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
         ...(internal ? [] : ports.flatMap((port, index) => ['--publish', `127.0.0.1:${hostPorts[index]}:${port}`])),
         ...Object.entries(environment).flatMap(([key, value]) => ['--env', `${key}=${value}`]), image, ...args], runID, lifecycle);
       cleanup.push(() => removeOwnedDockerResource(owned, lifecycle));
+      for (const [source, destination] of files) operation(['cp', source, `${owned.id}:${destination}`]);
       operation(['start', owned.id]);
       const [state] = JSON.parse(operation(['inspect', owned.id]).stdout);
       // Internal-only Docker networks need no host bindings; Docker Desktop may
@@ -543,7 +544,31 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     const redisReplica = contactFaults ? await container('redis-replica', [6379], 'redis:7-alpine', [
       'redis-server', '--save', '', '--appendonly', 'no', '--replicaof', redis.id, '6379',
     ]) : undefined;
-    const nats = await container('nats', [4222, 8222], 'nats:2.10-alpine', ['-js', '-sd', '/data', '-m', '8222']);
+    // Synthetic workload credentials exist only on this owned integration broker.
+    // Existing integration controllers keep their anonymous fixture access; the
+    // explicitly authenticated publisher has only one audit subject and replies.
+    let natsFiles = [], natsArgs = ['-js', '-sd', '/data', '-m', '8222'];
+    const intentPassword = integration ? randomBytes(24).toString('hex') : undefined;
+    if (integration) {
+      const directory = await mkdtemp(resolve(tmpdir(), 'identity-intent-broker-'));
+      cleanup.push(() => rm(directory, { recursive: true, force: true }));
+      const filename = resolve(directory, 'nats.conf');
+      await writeFile(filename, `no_auth_user: controller
+authorization {
+  users: [
+    { user: controller }
+    { user: security_publisher, password: $NATS_INTENT_PASSWORD, permissions: {
+      publish: { allow: ["identity.audit.logs"] }
+      subscribe: { allow: ["_INBOX.>"] }
+    } }
+  ]
+}
+`, { mode: 0o644 });
+      natsFiles = [[filename, '/intent-test.conf']];
+      natsArgs = [...natsArgs, '-c', '/intent-test.conf'];
+    }
+    const nats = await container('nats', [4222, 8222], 'nats:2.10-alpine', natsArgs,
+      integration ? { NATS_INTENT_PASSWORD: intentPassword } : {}, natsFiles);
     await waitFor(() => operation(['exec', postgres.id, 'pg_isready', '-h', '127.0.0.1', '-U', 'portal', '-d', database], true).status === 0, 'disposable PostgreSQL', 60_000, lifecycle);
     await waitFor(() => operation(['exec', redis.id, 'redis-cli', 'ping'], true).stdout.trim() === 'PONG', 'disposable Redis', 60_000, lifecycle);
     await waitFor(async () => {
@@ -653,6 +678,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       ...(redisReplica ? { T19A_REDIS_PROMOTED_URL: `redis://127.0.0.1:${redisReplica.ports[6379]}/0` } : {}),
       NATS_URL: `nats://127.0.0.1:${nats.ports[4222]}`,
       LIFECYCLE_TEST_NATS_CONTAINER: nats.id,
+      ...(integration ? { SECURITY_INTENT_TEST_NATS_URL: `nats://security_publisher:${intentPassword}@127.0.0.1:${nats.ports[4222]}` } : {}),
     } };
   } catch (error) {
     await close();

@@ -232,7 +232,7 @@ func TestReadOnlyFreshStatusAndZeroRetry(t *testing.T) {
 	for _, run := range []func() error{
 		func() error { _, err := p.Up(ctx); return err },
 		func() error { _, err := p.UpTo(ctx, 1); return err },
-		func() error { _, err := p.DownTo(ctx, 16); return err },
+		func() error { _, err := p.DownTo(ctx, 17); return err },
 		func() error { _, err := p.Status(ctx); return err },
 	} {
 		if err := run(); err != nil {

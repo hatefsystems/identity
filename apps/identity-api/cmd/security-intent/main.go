@@ -12,12 +12,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit/securityintent"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/natsjs"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -84,9 +85,10 @@ func run(ctx context.Context, logger *slog.Logger, mode string, once bool) error
 	for {
 		var summary securityintent.Summary
 		var workErr error
-		if mode == "publish" {
+		switch mode {
+		case "publish":
 			summary, workErr = worker.PublishOnce(ctx)
-		} else if mode == "cleanup" {
+		case "cleanup":
 			summary, workErr = worker.CleanupOnce(ctx)
 		}
 		statusContext, cancelStatus := context.WithTimeout(ctx, 5*time.Second)
@@ -94,7 +96,7 @@ func run(ctx context.Context, logger *slog.Logger, mode string, once bool) error
 		cancelStatus()
 		// The typed aggregate contains only counts, timestamps and total table size.
 		// No identifier, payload, raw exception or dynamic metric label is emitted.
-		logger.Info("ordinary security worker observation", "mode", mode, "available", workErr == nil && statusErr == nil, "batch", summary, "backlog", status)
+		logger.Info("ordinary security worker observation", "mode", mode, "worker_available", workErr == nil && statusErr == nil, "batch", summary, "backlog", status)
 		if mode == "status" || once {
 			if workErr != nil || statusErr != nil || summary.Failures > 0 {
 				return securityintent.ErrUnavailable

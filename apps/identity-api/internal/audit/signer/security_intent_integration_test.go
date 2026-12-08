@@ -8,7 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/natsjs"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privacy"
 )
 
 func TestSecurityIntentAdmissionAndAtomicityIntegration(t *testing.T) {
@@ -548,6 +552,22 @@ func TestSecurityIntentRealBrokerSignerAndCleanupIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	restartSecurityBroker(t, ctx)
+	// A fresh controller connection does not imply this original connection has
+	// finished its independently jittered reconnect. Buffering stays disabled.
+	reconnected := time.Now().Add(10 * time.Second)
+	for {
+		probe, stop := context.WithTimeout(ctx, time.Second)
+		_, probeErr := stream.Info(probe)
+		stop()
+		if nc.IsConnected() && probeErr == nil {
+			break
+		}
+		if time.Now().After(reconnected) {
+			t.Fatal("original broker connection did not recover")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	// A restarted publisher has no in-memory event identity. Actual broker history
 	// survives beyond its duplicate window; the original bytes/ID are reused.
 	time.Sleep(info.Config.Duplicates + 25*time.Millisecond)
@@ -629,10 +649,24 @@ func TestSecurityIntentRealBrokerSignerAndCleanupIntegration(t *testing.T) {
 	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM public.audit_log_chain"); n != 1 {
 		t.Fatal("duplicate deliveries created distinct signed facts")
 	}
+	// Delivery bookkeeping can be absent after a lost commit acknowledgement;
+	// the original immutable intent and signer receipt remain authoritative.
+	if _, err := pool.Exec(ctx, "UPDATE event_outbox SET published_at=NULL,last_error=NULL WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
 	due()
 	result, err = worker.PublishOnce(ctx)
 	if err != nil || result.SignerIncluded != 1 || result.BrokerAccepted != 0 {
 		t.Fatal("read-only inclusion reconciliation republished a signed fact")
+	}
+	due()
+	result, err = worker.PublishOnce(ctx)
+	if err != nil || result.Inspected != 0 {
+		t.Fatal("publisher postponed delivery-copy cleanup after signer observation", err)
+	}
+	backlog, err := db.New(cleanupDB).SecurityChangeBacklog(ctx, subject)
+	if err != nil || backlog.ObservedIncluded != 1 || backlog.OldestAccepted.Valid {
+		t.Fatal("signed delivery copy was reported as missing signer inclusion", err)
 	}
 	if _, err := pool.Exec(ctx, "DELETE FROM public.users WHERE id=$1", user.ID); err != nil {
 		t.Fatal(err)
@@ -647,5 +681,401 @@ func TestSecurityIntentRealBrokerSignerAndCleanupIntegration(t *testing.T) {
 	}
 	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM public.audit_log_chain"); n != 1 {
 		t.Fatal("cleanup removed signed chain evidence")
+	}
+}
+
+// A broker credential authenticates a workload and scopes its subject. Labels in
+// the shared audit envelope still do not independently authenticate event types.
+func TestSecurityIntentAuthenticatedBrokerBoundaryIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	restrictedURL := os.Getenv("SECURITY_INTENT_TEST_NATS_URL")
+	if restrictedURL == "" {
+		t.Fatal("owned authenticated broker fixture required")
+	}
+	controller, js, err := natsjs.Connect(ctx, os.Getenv("NATS_URL"), "intent-acl-controller", nil)
+	if err != nil {
+		t.Fatal("owned controller unavailable")
+	}
+	t.Cleanup(controller.Close)
+	name := "INTENTACL_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = natsjs.EnsureStream(ctx, js, natsjs.StreamOptions{Name: name, Subjects: []string{"identity.audit.logs"}, MaxBytes: 1024 * 1024})
+	if err != nil {
+		t.Fatal("ACL stream unavailable")
+	}
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := js.DeleteStream(cleanup, name); err != nil {
+			t.Error("ACL stream teardown failed")
+		}
+	})
+	violations := make(chan error, 8)
+	publisher, err := nats.Connect(restrictedURL, nats.Name("ordinary-security-publisher-test"), nats.NoReconnect(), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { violations <- err }))
+	if err != nil {
+		t.Fatal("restricted broker login unavailable")
+	}
+	defer publisher.Close()
+	transport, err := jetstream.New(publisher)
+	if err != nil {
+		t.Fatal("restricted transport unavailable")
+	}
+	ack, err := transport.Publish(ctx, "identity.audit.logs", []byte("synthetic broker ACL probe"))
+	if err != nil || ack == nil || ack.Stream != name || ack.Sequence != 1 {
+		t.Fatal("restricted publication was not accepted")
+	}
+	for _, subject := range []string{"identity.lifecycle.created", "identity.audit.other", "$JS.API.STREAM.DELETE." + name} {
+		if err := publisher.Publish(subject, []byte("synthetic denied probe")); err != nil {
+			t.Fatal("negative probe did not reach broker")
+		}
+		if err := publisher.FlushWithContext(ctx); err != nil {
+			t.Fatal("negative probe flush unavailable")
+		}
+		select {
+		case err := <-violations:
+			if !errors.Is(err, nats.ErrPermissionViolation) {
+				t.Fatal("negative probe lacked explicit permission rejection")
+			}
+		case <-ctx.Done():
+			t.Fatal("broker did not enforce workload publication scope")
+		}
+	}
+	info, err := js.Stream(ctx, name)
+	if err != nil {
+		t.Fatal("unauthorized topology mutation escaped broker boundary")
+	}
+	state, err := info.Info(ctx)
+	if err != nil || state.State.Msgs != 1 {
+		t.Fatal("denied publication changed owned stream")
+	}
+}
+
+func TestSecurityIntentCleanupWaitsForCommittedHoldIntegration(t *testing.T) {
+	ctx, pool := signerFixture(t)
+	user, err := db.New(pool).CreateUser(ctx, db.CreateUserParams{Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := enqueueSecurityFixture(t, ctx, pool, user.ID, "added")
+	if err := runSignerFixture(t, ctx, pool, env); err != nil {
+		t.Fatal(err)
+	}
+	arg := db.CleanupSecurityChangeParams{ID: env.EventID, Subject: "identity.audit.logs", ExpectedLeaf: originalSecurityLeaf(t, env).Bytes(), ProofLimit: 10}
+	// Repeatable-read callers cannot reuse a pre-wait preservation snapshot.
+	stale, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.New(stale).CleanupSecurityChange(ctx, arg); err == nil {
+		t.Fatal("cleanup accepted stale-snapshot isolation")
+	}
+	_ = stale.Rollback(ctx)
+	holding, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holding.Rollback(context.WithoutCancel(ctx)) }()
+	if err := pglock.LockAccount(ctx, holding, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	cleaning, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleaning.Rollback(context.WithoutCancel(ctx)) }()
+	pid := cleaning.Conn().PgConn().PID()
+	type result struct {
+		state string
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() { state, err := db.New(cleaning).CleanupSecurityChange(ctx, arg); done <- result{state, err} }()
+	// Observe the actual database lock wait, without assuming goroutine timing.
+	deadline := time.Now().Add(time.Second)
+	for {
+		var blocked bool
+		if err := pool.QueryRow(ctx, "SELECT cardinality(pg_blocking_pids($1))>0", pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup did not join account preservation serialization")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	hold := uuid.New()
+	if _, err := holding.Exec(ctx, "INSERT INTO legal_holds(id,account_ref,applied_by,details_encrypted) VALUES($1,$2,$2,$3)", hold, user.ID, []byte("synthetic encrypted hold")); err != nil {
+		t.Fatal(err)
+	}
+	if err := holding.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	observed := <-done
+	if observed.err != nil || observed.state != "held" {
+		t.Fatal("cleanup missed newly committed preservation decision", observed.err)
+	}
+	if err := cleaning.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM event_outbox WHERE security_change"); n != 1 {
+		t.Fatal("hold race erased delivery copy")
+	}
+}
+
+func TestSecurityIntentConcurrentWritersSigningAndCleanupIntegration(t *testing.T) {
+	ctx, pool := signerFixture(t)
+	user, err := db.New(pool).CreateUser(ctx, db.CreateUserParams{Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const writers = 8
+	done := make(chan error, writers)
+	for range writers {
+		go func() {
+			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			if err != nil {
+				done <- err
+				return
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			if err := pglock.LockAccount(ctx, tx, user.ID); err != nil {
+				done <- err
+				return
+			}
+			var revision int64
+			if err := tx.QueryRow(ctx, "UPDATE users SET auth_version=auth_version+1 WHERE id=$1 RETURNING auth_version", user.ID).Scan(&revision); err != nil {
+				done <- err
+				return
+			}
+			if err := audit.EnqueueSecurityChangeTx(ctx, tx, "identity.audit.logs", user.ID, user.ID, "password", revision, map[string]string{"operation": "changed"}); err != nil {
+				done <- err
+				return
+			}
+			done <- tx.Commit(ctx)
+		}()
+	}
+	for range writers {
+		if err := <-done; err != nil {
+			t.Fatal("concurrent transaction failed", err)
+		}
+	}
+	rows, err := pool.Query(ctx, "SELECT payload FROM event_outbox WHERE security_change ORDER BY created_at,id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envs []audit.Envelope
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		env, err := audit.DecodeEnvelope([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		envs = append(envs, env)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(envs) != writers {
+		t.Fatal("concurrent committed intent lost", err)
+	}
+	// The signer and cleanup use independent connections and contend on the
+	// existing ledger coordination lock; neither reverses the account lock order.
+	signed := make(chan error, 1)
+	go func() { signed <- runSignerFixture(t, ctx, pool, envs...) }()
+	for _, env := range envs {
+		arg := db.CleanupSecurityChangeParams{ID: env.EventID, Subject: "identity.audit.logs", ExpectedLeaf: originalSecurityLeaf(t, env).Bytes(), ProofLimit: 100}
+		state, err := cleanupSecurityFixture(t, ctx, pool, arg)
+		if err != nil || (state != "inclusion_pending" && state != "verified_removed") {
+			t.Fatal("concurrent cleanup violated serialization", err)
+		}
+	}
+	if err := <-signed; err != nil {
+		t.Fatal("concurrent signing failed", err)
+	}
+	for _, env := range envs {
+		arg := db.CleanupSecurityChangeParams{ID: env.EventID, Subject: "identity.audit.logs", ExpectedLeaf: originalSecurityLeaf(t, env).Bytes(), ProofLimit: 100}
+		state, err := cleanupSecurityFixture(t, ctx, pool, arg)
+		if err != nil || (state != "unavailable" && state != "verified_removed") {
+			t.Fatal("exact inclusion could not be reconciled", err)
+		}
+	}
+	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM event_outbox WHERE security_change"); n != 0 {
+		t.Fatal("verified delivery copies remain")
+	}
+	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM audit_log_chain"); n != writers {
+		t.Fatal("concurrent signing lost or duplicated a committed fact")
+	}
+}
+
+// Only the explicitly named, labeled harness-owned broker may be restarted.
+func restartSecurityBroker(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if os.Getenv("LIFECYCLE_TEST_NATS_CONTAINER") != "admin-test-nats" {
+		t.Fatal("owned restartable broker required")
+	}
+	raw, err := exec.CommandContext(ctx, "docker", "inspect", "--type", "container", "admin-test-nats").Output()
+	if err != nil {
+		t.Fatal("owned broker inspection unavailable")
+	}
+	var state []struct {
+		Name   string
+		Config struct{ Labels map[string]string }
+	}
+	if json.Unmarshal(raw, &state) != nil || len(state) != 1 || state[0].Name != "/admin-test-nats" || state[0].Config.Labels["ldp.task"] != "6.3" || len(state[0].Config.Labels["ldp.run"]) != 32 {
+		t.Fatal("refusing restart outside disposable ownership")
+	}
+	restart, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(restart, "docker", "restart", "admin-test-nats").Run(); err != nil {
+		t.Fatal("owned broker restart failed")
+	}
+	// A new independently connected controller verifies durable broker recovery.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		nc, err := nats.Connect(os.Getenv("NATS_URL"), nats.Timeout(time.Second), nats.NoReconnect())
+		if err == nil {
+			nc.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("owned broker recovery unavailable")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+type securityPurgeBarrier struct {
+	inner   privacy.SubjectTxOpener
+	locked  chan struct{}
+	release <-chan struct{}
+}
+
+func (b securityPurgeBarrier) BeginSubject(ctx context.Context) (privacy.SubjectTx, error) {
+	tx, err := b.inner.BeginSubject(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return securityPurgeSubject{SubjectTx: tx, locked: b.locked, release: b.release}, nil
+}
+
+type securityPurgeSubject struct {
+	privacy.SubjectTx
+	locked  chan struct{}
+	release <-chan struct{}
+}
+
+func (b securityPurgeSubject) LockAccount(ctx context.Context, id uuid.UUID) error {
+	if err := b.SubjectTx.LockAccount(ctx, id); err != nil {
+		return err
+	}
+	close(b.locked)
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type securityPurgeAudit struct{}
+
+func (securityPurgeAudit) Record(context.Context, audit.Event) error { return nil }
+
+func TestSecurityIntentCleanupSerializedWithRealPurgeIntegration(t *testing.T) {
+	ctx, pool := signerFixture(t)
+	q := db.New(pool)
+	user, err := q.CreateUser(ctx, db.CreateUserParams{Status: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := enqueueSecurityFixture(t, ctx, pool, user.ID, "added")
+	if err := runSignerFixture(t, ctx, pool, env); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE users SET status='pending_deletion',deleted_at=clock_timestamp()-interval '48 hours' WHERE id=$1", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	opener, err := privacy.NewPgSubjectTxOpener(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	purger, err := privacy.NewPurger(privacy.PurgeConfig{GracePeriod: time.Hour, BatchSize: 1}, q, securityPurgeBarrier{inner: opener, locked: locked, release: release}, securityPurgeAudit{}, privacy.WithPurgeLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type purgeResult struct {
+		stats privacy.PurgeStats
+		err   error
+	}
+	purged := make(chan purgeResult, 1)
+	go func() { stats, err := purger.RunOnce(ctx); purged <- purgeResult{stats, err} }()
+	select {
+	case <-locked:
+	case <-ctx.Done():
+		t.Fatal("real purge did not reach account serialization")
+	}
+	cleaning, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleaning.Rollback(context.WithoutCancel(ctx)) }()
+	pid := cleaning.Conn().PgConn().PID()
+	type cleanupResult struct {
+		state string
+		err   error
+	}
+	cleaned := make(chan cleanupResult, 1)
+	leaf := originalSecurityLeaf(t, env)
+	go func() {
+		state, err := db.New(cleaning).CleanupSecurityChange(ctx, db.CleanupSecurityChangeParams{ID: env.EventID, Subject: "identity.audit.logs", ExpectedLeaf: leaf.Bytes(), ProofLimit: 100})
+		cleaned <- cleanupResult{state, err}
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		var blocked bool
+		if err := pool.QueryRow(ctx, "SELECT cardinality(pg_blocking_pids($1))>0", pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cleanup bypassed in-flight physical purge")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	released = true
+	result := <-purged
+	if result.err != nil || result.stats.Purged != 1 || result.stats.Failed != 0 {
+		t.Fatal("real purge failed", result.err)
+	}
+	cleanup := <-cleaned
+	if cleanup.err != nil || cleanup.state != "verified_removed" {
+		t.Fatal("cleanup could not verify history after concurrent purge", cleanup.err)
+	}
+	if err := cleaning.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var nullable bool
+	if err := pool.QueryRow(ctx, "SELECT user_id IS NULL FROM mvp_audit_logs WHERE seq=(SELECT seq FROM audit_log_chain WHERE event_id=$1)", env.EventID).Scan(&nullable); err != nil || !nullable {
+		t.Fatal("purge did not preserve truthful nullable audit attribution", err)
+	}
+	var terminal int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_outbox WHERE NOT security_change AND subject='identity.user.deleted' AND lifecycle_user_id=$1", user.ID).Scan(&terminal); err != nil || terminal != 1 {
+		t.Fatal("cleanup changed terminal lifecycle obligation", err)
+	}
+	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM audit_log_chain"); n != 1 {
+		t.Fatal("purge or cleanup rewrote signed history")
 	}
 }

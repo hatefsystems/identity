@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
@@ -48,6 +49,9 @@ func restrictedRegistrationPool(ctx context.Context, t *testing.T, admin *pgxpoo
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if _, err := admin.Exec(cleanup, "DELETE FROM security_intent_access WHERE role_name=$1", name); err != nil {
+			t.Error("restricted capability teardown failed")
+		}
 		if _, err := admin.Exec(cleanup, "DROP OWNED BY "+role); err != nil {
 			t.Error("restricted grants teardown failed")
 		}
@@ -62,10 +66,14 @@ func restrictedRegistrationPool(ctx context.Context, t *testing.T, admin *pgxpoo
 		"GRANT UPDATE (singleton) ON username_active_policy TO " + role,
 		"GRANT INSERT ON webauthn_credentials TO " + role,
 		"GRANT USAGE ON SEQUENCE account_auth_epoch_seq TO " + role,
+		"GRANT EXECUTE ON FUNCTION enqueue_security_change(uuid,text,text,timestamptz) TO " + role,
 	} {
 		if _, err := admin.Exec(ctx, sql); err != nil {
 			t.Fatal("restricted enrollment grants failed")
 		}
+	}
+	if _, err := admin.Exec(ctx, "INSERT INTO security_intent_access(role_name,subject,capability) VALUES($1,'identity.audit.logs','enqueue')", name); err != nil {
+		t.Fatal("restricted enrollment capability failed")
 	}
 	cfg := admin.Config().Copy()
 	cfg.ConnConfig.User, cfg.ConnConfig.Password = name, password
@@ -229,7 +237,7 @@ type registrationFaultTx struct {
 
 func (f *registrationFaultTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	tag, err := f.Tx.Exec(ctx, sql, args...)
-	if err == nil && (f.fault == "handle" && strings.Contains(sql, "SET webauthn_user_handle") || f.fault == "revoke" && strings.Contains(sql, "SET auth_version = auth_version + 1")) {
+	if err == nil && (f.fault == "handle" && strings.Contains(sql, "SET webauthn_user_handle") || f.fault == "revoke" && strings.Contains(sql, "SET auth_version = auth_version + 1") || f.fault == "audit" && strings.Contains(sql, "enqueue_security_change")) {
 		return tag, errBoom
 	}
 	return tag, err
@@ -266,7 +274,7 @@ func TestIntegrationFirstRegistrationRollbackAfterEveryWrite(t *testing.T) {
 	admin := openFactorIntegrationPool(ctx, t)
 	policy := factorAccountPolicy(ctx, t, admin)
 	pool := restrictedRegistrationPool(ctx, t, admin)
-	for _, fault := range []string{"handle", "credential", "revoke"} {
+	for _, fault := range []string{"handle", "credential", "revoke", "audit"} {
 		t.Run(fault, func(t *testing.T) {
 			id := createFactorIntegrationUser(ctx, t, admin, "first-rollback")
 			user, err := db.New(admin).GetUserByID(ctx, id)
@@ -285,13 +293,21 @@ func TestIntegrationFirstRegistrationRollbackAfterEveryWrite(t *testing.T) {
 			svc.tx = registrationFaultBeginner{pool, fault}
 			auth := newSoftAuthenticator(t)
 			auth.rpID, auth.origin = "identity.test", "https://identity.test"
-			if _, err := svc.FinishRegistration(request, id, "test-session", auth.attestation(challengeOf(options.Response.Challenge))); !errors.Is(err, errBoom) {
+			want := errBoom
+			if fault == "audit" {
+				want = audit.ErrSecurityIntent
+			}
+			if _, err := svc.FinishRegistration(request, id, "test-session", auth.attestation(challengeOf(options.Response.Challenge))); !errors.Is(err, want) {
 				t.Fatal("write fault did not surface", err)
 			}
 			after, err := db.New(admin).GetUserByID(ctx, id)
 			count, countErr := db.New(admin).CountWebauthnCredentialsByUser(ctx, id)
 			if err != nil || countErr != nil || len(after.WebauthnUserHandle) != 0 || count != 0 || after.AuthVersion != user.AuthVersion || after.LifecycleRevision != user.LifecycleRevision {
 				t.Fatal("SQL rollback left partial state")
+			}
+			var intents int
+			if err := admin.QueryRow(ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", id.String()).Scan(&intents); err != nil || intents != 0 {
+				t.Fatal("rollback retained mandatory audit intent", err)
 			}
 			pending := svc.challenges.(*MemoryChallengeStore)
 			if len(pending.firstSlots) != 1 {
@@ -357,6 +373,10 @@ func TestIntegrationFirstRegistrationUnknownFinishCommitDoesNotReplay(t *testing
 	count, countErr := db.New(admin).CountWebauthnCredentialsByUser(ctx, id)
 	if err != nil || countErr != nil || count != 1 || len(after.WebauthnUserHandle) != userHandleByteLen || after.AuthVersion != user.AuthVersion+1 || after.LifecycleRevision != user.LifecycleRevision {
 		t.Fatal("unknown finish was not one atomic security mutation")
+	}
+	var intents int
+	if err := admin.QueryRow(ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", id.String()).Scan(&intents); err != nil || intents != 1 {
+		t.Fatal("unknown finish did not preserve exactly one original audit intent", err)
 	}
 	if len(svc.challenges.(*MemoryChallengeStore).firstSlots) != 1 {
 		t.Fatal("uncertain finish released account slot")

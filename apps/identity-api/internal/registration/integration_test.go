@@ -688,7 +688,7 @@ func TestRegistrationUsernameBirthVersusInitialAssignmentRace(t *testing.T) {
 }
 
 func TestRegistrationUsernameSQLBirthFailuresRollbackOwnership(t *testing.T) {
-	for _, stage := range []string{"account", "username", "credential", "receipt", "outbox"} {
+	for _, stage := range []string{"account", "username", "credential", "receipt", "outbox", "security_intent"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx, pool := registrationDatabase(t)
 			namespace := registrationUsernameNamespace(ctx, t, pool)
@@ -703,6 +703,8 @@ func TestRegistrationUsernameSQLBirthFailuresRollbackOwnership(t *testing.T) {
 				table, event, condition = "registration_attempts", "UPDATE", "NEW.state='completed'"
 			case "outbox":
 				table = "event_outbox"
+			case "security_intent":
+				table, condition = "event_outbox", "NEW.security_change"
 			}
 			registrationExec(ctx, t, pool, `CREATE FUNCTION registration_username_fixture_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture private username SQL failure'; END $$`)
 			registrationExec(ctx, t, pool, "CREATE TRIGGER registration_username_fixture_failure BEFORE "+event+" ON "+pgx.Identifier{table}.Sanitize()+" FOR EACH ROW WHEN ("+condition+") EXECUTE FUNCTION registration_username_fixture_failure()")

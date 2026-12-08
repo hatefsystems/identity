@@ -430,7 +430,8 @@ func TestPasswordHTTPProofOnlyChangeNoopAndPurposeIsolationIntegration(t *testin
 
 type passwordRollbackDatabase struct {
 	passwordmanager.Beginner
-	calls int
+	calls     int
+	statement string
 }
 type passwordRollbackTx struct {
 	pgx.Tx
@@ -447,7 +448,11 @@ func (d *passwordRollbackDatabase) BeginTx(ctx context.Context, options pgx.TxOp
 
 func (tx *passwordRollbackTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	tag, err := tx.Tx.Exec(ctx, sql, args...)
-	if err == nil && strings.HasPrefix(sql, "-- name: UpdateUserPassword ") {
+	statement := tx.database.statement
+	if statement == "" {
+		statement = "-- name: UpdateUserPassword "
+	}
+	if err == nil && strings.Contains(sql, statement) {
 		tx.database.calls++
 		return tag, errors.New("injected failure after proof consumption and verifier write")
 	}
@@ -455,31 +460,39 @@ func (tx *passwordRollbackTx) Exec(ctx context.Context, sql string, args ...any)
 }
 
 func TestPasswordHTTPRollbackRestoresProofAndVerifierIntegration(t *testing.T) {
-	f := newRealPasswordFixture(t, true)
-	a := f.account(t, "password_only", false)
-	current, cookies := f.issue(t, a, session.MethodPassword)
-	proof := f.proof(t, current, cookies, a.secret)
-	database := &passwordRollbackDatabase{Beginner: f.pool}
-	mutations, err := passwordmanager.New(passwordmanager.Deps{DB: database, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}, Proofs: f.proofs})
-	if err != nil {
-		t.Fatal(err)
+	for _, statement := range []string{"-- name: UpdateUserPassword ", "enqueue_security_change"} {
+		t.Run(statement, func(t *testing.T) {
+			f := newRealPasswordFixture(t, true)
+			a := f.account(t, "password_only", false)
+			current, cookies := f.issue(t, a, session.MethodPassword)
+			proof := f.proof(t, current, cookies, a.secret)
+			database := &passwordRollbackDatabase{Beginner: f.pool, statement: statement}
+			mutations, err := passwordmanager.New(passwordmanager.Deps{DB: database, Queries: db.New(f.pool), Sessions: f.manager, Limiter: f.limiter, Policy: accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: f.names, ContactCipher: f.cipher}, Proofs: f.proofs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.server.deps.Passwords = mutations
+			f.mutate(t, current, cookies, "change", "private rollback replacement", "", proof, 503)
+			if database.calls != 1 {
+				t.Fatal("rollback fault did not reach verifier write")
+			}
+			f.assertState(t, a, a.user.AuthVersion, &a.secret)
+			var intents int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", a.user.ID.String()).Scan(&intents); err != nil || intents != 0 {
+				t.Fatal("rollback retained mandatory audit intent", err)
+			}
+			if err := f.proofs.CheckPasswordChange(f.ctx, current, proof); err != nil {
+				t.Fatal("rollback consumed proof", err)
+			}
+			if _, err := f.manager.LookupByID(f.ctx, current.UserID, current.ID); err != nil {
+				t.Fatal("rollback revoked live session", err)
+			}
+			f.server.deps.Passwords = f.mutations
+			replacement := "private rollback replacement"
+			f.mutate(t, current, cookies, "change", replacement, "", proof, 204)
+			f.assertState(t, a, a.user.AuthVersion+1, &replacement)
+		})
 	}
-	f.server.deps.Passwords = mutations
-	f.mutate(t, current, cookies, "change", "private rollback replacement", "", proof, 503)
-	if database.calls != 1 {
-		t.Fatal("rollback fault did not reach verifier write")
-	}
-	f.assertState(t, a, a.user.AuthVersion, &a.secret)
-	if err := f.proofs.CheckPasswordChange(f.ctx, current, proof); err != nil {
-		t.Fatal("rollback consumed proof", err)
-	}
-	if _, err := f.manager.LookupByID(f.ctx, current.UserID, current.ID); err != nil {
-		t.Fatal("rollback revoked live session", err)
-	}
-	f.server.deps.Passwords = f.mutations
-	replacement := "private rollback replacement"
-	f.mutate(t, current, cookies, "change", replacement, "", proof, 204)
-	f.assertState(t, a, a.user.AuthVersion+1, &replacement)
 }
 
 func TestPasswordHTTPRejectsAmbiguousAuthorizationBeforeConsumptionIntegration(t *testing.T) {

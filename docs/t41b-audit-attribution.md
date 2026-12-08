@@ -62,26 +62,26 @@ read-only reconciliation; retries reuse original event identity.
 originating mutation or signer delivery was verified. Existing legacy audit
 names are not substitutes for a missing reserved obligation.
 
-| Event / admitted operation                   | Producer and actual transaction owner                                                     | Attribution / metadata contract                                                          | Durable intent and route                                                                                                    | Verification / status / downstream owner                                                                                            |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Password added/changed/removed               | `passwordmanager.Service.Mutate`, service.go:111                                          | `security.change.password`; resulting auth_version, operation only                       | No reserved intent in current password transaction                                                                          | **Confirmed gap**; reader only. T24/T22A own future business redesign, T41B routing remains open.                                   |
-| Passkey added/removed                        | `webauthn` registration/removal; server/webauthn.go:835,585 best-effort recorder          | Existing `auth.webauthn.credential.*` Class B; reserved `security.change.passkey` reader | Current recorder follows mutation; no reserved transactional intent                                                         | **Confirmed durable gap**; T25 future enrollment redesign remains separate.                                                         |
-| TOTP enabled/replaced/disabled               | `mfa` mutation; server/mfa.go:207,253 recorder                                            | Existing enabled/disabled Class B; reserved `security.change.totp` reader                | Current recorder is best effort; replacement obligation is not proved by enabled schema                                     | **Confirmed durable gap**; T26 future lifecycle separate.                                                                           |
-| Email added/replaced/removed/verified        | `contactmanager.Finish/Remove`, service.go:598,742; registration owns initial association | Reserved contact channel/operation/auth_version; exact provenance remains T14            | Email projection uses lifecycle email-v1 at service.go:720, not reserved contact intent; present-email removal gate remains | **Confirmed coverage gap**; T27/T27A downstream lifecycle.                                                                          |
-| Mobile added/replaced/removed/verified       | Contact transaction; server/phone.go:232,268 legacy recorder                              | Existing verified/removed Class B; reserved metadata-only contact reader                 | No reserved durable contact fact                                                                                            | **Confirmed gap**; no fabricated email; T27/T27A downstream.                                                                        |
-| Contact cooldown started/cleared             | Current contact eligibility transaction where present                                     | Reserved contact operation and checked auth_version                                      | Projection notification or passive expiry is not proof of a committed cooldown fact                                         | **Not established**; T27A owns future transition writers.                                                                           |
-| Role granted/revoked                         | Existing admin action/role transaction                                                    | Existing privileged Class C audit; reserved `security.change.role` omits role details    | Existing admin transactional lane only, not an ordinary reserved-change lane                                                | **Existing admin intent, reserved gap**; T17/T17A future business features excluded.                                                |
-| Normal authority issued/revoked              | SQL session authority finalizer/revocation transaction                                    | Reserved `security.change.authority`; committed checked/resulting auth_version           | No reserved transactional security intent demonstrated                                                                      | **Confirmed coverage gap**; T16A/T22A integrations need ordinary routing. Refresh/passive expiry are not issuance/revocation facts. |
-| MFA backup family issued/regenerated/revoked | Existing recovery-code batch service is not proof of approved family protocol             | `code_family`, family=mfa_backup, positive generation/revision                           | No approved-family writer demonstrated                                                                                      | **Reader only**; T28A writer obligation. Regeneration is one fact, not a second revocation.                                         |
-| MFA backup used                              | Existing recovery code consumption is not primary-bound T28B acceptance                   | `code_family/used`, mfa_backup only                                                      | No approved-family writer demonstrated                                                                                      | **Reader only**; T28B. Distinct uses need distinct IDs at same generation.                                                          |
-| ARC family issued/regenerated/revoked        | Future family transaction                                                                 | `code_family`, family=arc; never used                                                    | No writer                                                                                                                   | **Reader only**; T28A.                                                                                                              |
-| ARC restricted grant                         | Future consume-and-grant transaction                                                      | `arc/granted`; consumed positive ARC generation                                          | No writer                                                                                                                   | **Reader only**; T28C. No duplicate code-family used fact and no normal authority.                                                  |
-| ARC password repair                          | Future exact-grant repair transaction                                                     | `arc/repaired`, factor=password, auth_version and family_generation                      | No writer                                                                                                                   | **Reader only**; T29A. No duplicate ordinary password fact.                                                                         |
-| ARC passkey repair                           | Future exact-grant repair transaction                                                     | `arc/repaired`, factor=passkey                                                           | No writer                                                                                                                   | **Reader only**; T29B.                                                                                                              |
-| ARC TOTP repair                              | Future exact-grant repair transaction                                                     | `arc/repaired`, factor=totp                                                              | No writer                                                                                                                   | **Reader only**; T29C.                                                                                                              |
-| Deletion request                             | `privacy.Initiate` transaction, service.go:402                                            | lifecycle v1 updated/pending_deletion, status marker, lifecycle_revision                 | **Existing transactional lifecycle outbox**; separate privacy audit best effort                                             | Existing lifecycle integration tests; not proof of audit-chain inclusion. T30A authority redesign excluded.                         |
-| Deletion cancellation                        | Privacy reclaim transaction, service.go:561                                               | lifecycle v1 updated/active, status marker, lifecycle_revision                           | **Existing transactional lifecycle outbox**                                                                                 | Existing lifecycle/privacy integration tests; T30B redesign excluded.                                                               |
-| Physical purge                               | `Purger.purgeSubject`, privacy/purge.go:282,387                                           | lifecycle v1 deleted tombstone; last locked lifecycle_revision+1, no status              | **Existing hold-checked transactional outbox**, terminal row independent of users FK                                        | Existing lifecycle/purge/hold tests; no new retention authority.                                                                    |
+| Event / admitted operation                   | Producer and actual transaction owner                                                     | Attribution / metadata contract                                                          | Durable intent and route                                                                                                  | Verification / status / downstream owner                                                                                                                                   |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Password added/changed/removed               | `passwordmanager.Service.Mutate`, service.go:111                                          | `security.change.password`; resulting auth_version, operation only                       | Mandatory reserved intent in the same mutation/proof/version transaction                                                  | **Implemented, verification in progress**; explicit intent-failure rollback test. T24/T22A redesign stays downstream.                                                      |
+| Passkey added/removed                        | `webauthn` registration/removal; server/webauthn.go:835,585 best-effort recorder          | Existing `auth.webauthn.credential.*` Class B; reserved `security.change.passkey` reader | Reserved added/removed intent in the existing deciding transaction; Class B recorder preserved                            | **Implemented, verification in progress**; restricted-login rollback and unknown-commit tests. T25 remains separate.                                                       |
+| TOTP enabled/replaced/disabled               | `mfa` mutation; server/mfa.go:207,253 recorder                                            | Existing enabled/disabled Class B; reserved `security.change.totp` reader                | Reserved intent derived from actual locked enabled/secret changes; Class B recorder preserved                             | **Implemented, verification in progress**; factor/enrollment/authority rollback on intent failure. T26 remains separate.                                                   |
+| Email added/replaced/removed/verified        | `contactmanager.Finish/Remove`, service.go:598,742; registration owns initial association | Reserved contact channel/operation/auth_version; exact provenance remains T14            | Reserved association and verification facts plus existing lifecycle projection in one transaction; removal gate preserved | **Implemented, verification in progress**; failure after enqueue restores contact/evidence/version. T27/T27A remain downstream.                                            |
+| Mobile added/replaced/removed/verified       | Contact transaction; server/phone.go:232,268 legacy recorder                              | Existing verified/removed Class B; reserved metadata-only contact reader                 | Reserved contact intent in actual Finish/Remove and initial verified registration transactions                            | **Implemented, verification in progress**; truthful NULL email retained. T27/T27A remain downstream.                                                                       |
+| Contact cooldown started/cleared             | Current contact eligibility transaction where present                                     | Reserved contact operation and checked auth_version                                      | Projection notification or passive expiry is not proof of a committed cooldown fact                                       | **Not established**; T27A owns future transition writers.                                                                                                                  |
+| Role granted/revoked                         | Existing admin action/role transaction                                                    | Existing privileged Class C audit; reserved `security.change.role` omits role details    | Existing operator admin.role.granted/revoked intent stays in its privileged lane and approved metadata contract           | **Existing transactional coverage retained**; operator launcher attests workload/actor, no ordinary API label fabricated. Future reserved role writers belong to T17/T17A. |
+| Normal authority issued/revoked              | SQL session authority finalizer/revocation transaction                                    | Reserved `security.change.authority`; committed checked/resulting auth_version           | Reserved issued/revoked intent in SQL normal-authority finalization/explicit revocation transaction                       | **Implemented, verification in progress**; real-replica issuance/revocation failure tests. Refresh/passive expiry emit no fact.                                            |
+| MFA backup family issued/regenerated/revoked | Existing recovery-code batch service is not proof of approved family protocol             | `code_family`, family=mfa_backup, positive generation/revision                           | No approved-family writer demonstrated                                                                                    | **Reader only**; T28A writer obligation. Regeneration is one fact, not a second revocation.                                                                                |
+| MFA backup used                              | Existing recovery code consumption is not primary-bound T28B acceptance                   | `code_family/used`, mfa_backup only                                                      | No approved-family writer demonstrated                                                                                    | **Reader only**; T28B. Distinct uses need distinct IDs at same generation.                                                                                                 |
+| ARC family issued/regenerated/revoked        | Future family transaction                                                                 | `code_family`, family=arc; never used                                                    | No writer                                                                                                                 | **Reader only**; T28A.                                                                                                                                                     |
+| ARC restricted grant                         | Future consume-and-grant transaction                                                      | `arc/granted`; consumed positive ARC generation                                          | No writer                                                                                                                 | **Reader only**; T28C. No duplicate code-family used fact and no normal authority.                                                                                         |
+| ARC password repair                          | Future exact-grant repair transaction                                                     | `arc/repaired`, factor=password, auth_version and family_generation                      | No writer                                                                                                                 | **Reader only**; T29A. No duplicate ordinary password fact.                                                                                                                |
+| ARC passkey repair                           | Future exact-grant repair transaction                                                     | `arc/repaired`, factor=passkey                                                           | No writer                                                                                                                 | **Reader only**; T29B.                                                                                                                                                     |
+| ARC TOTP repair                              | Future exact-grant repair transaction                                                     | `arc/repaired`, factor=totp                                                              | No writer                                                                                                                 | **Reader only**; T29C.                                                                                                                                                     |
+| Deletion request                             | `privacy.Initiate` transaction, service.go:402                                            | lifecycle v1 updated/pending_deletion, status marker, lifecycle_revision                 | **Existing transactional lifecycle outbox**; separate privacy audit best effort                                           | Existing lifecycle integration tests; not proof of audit-chain inclusion. T30A authority redesign excluded.                                                                |
+| Deletion cancellation                        | Privacy reclaim transaction, service.go:561                                               | lifecycle v1 updated/active, status marker, lifecycle_revision                           | **Existing transactional lifecycle outbox**                                                                               | Existing lifecycle/privacy integration tests; T30B redesign excluded.                                                                                                      |
+| Physical purge                               | `Purger.purgeSubject`, privacy/purge.go:282,387                                           | lifecycle v1 deleted tombstone; last locked lifecycle_revision+1, no status              | **Existing hold-checked transactional outbox**, terminal row independent of users FK                                      | Existing lifecycle/purge/hold tests; no new retention authority.                                                                                                           |
 
 Legacy login, step-up, OAuth, phone, passkey, TOTP and recovery events retain
 the existing Class B inventory. Failed/unresolvable attempts, session logout,
@@ -221,7 +221,7 @@ second audit store or security ledger. The owner approved this routing/permissio
 
 **Owner approval, 2026-12-07:** implement this lane, forward migration, scoped publisher/cleanup capabilities, bounded reconciliation and exact-inclusion/hold-aware delivery-copy erasure. The owner additionally requires real dependency loss/restart, conflicting UUID content, runtime-role isolation, privacy-safe observability and complete final-source GATE01/GATE02 evidence. PR #21 remains draft and T41B-C01 stays open.
 
-**Implementation checkpoint in progress:** migration 17, scoped SECURITY DEFINER functions, workload-to-subject capability configuration (no human data), transaction-owned producers, ordinary publisher/reconciler, guarded cleanup, and command/image packaging are being implemented. The workload configuration only binds existing database role names to exact subjects/capabilities; it is not another audit store or account identifier index. SQL capabilities avoid enabling table-wide RLS on unrelated existing lanes. Runtime direct updates/deletes are rejected by the marker guard even with inherited table grants.
+**Implemented foundation, verification in progress:** migration 17, scoped SECURITY DEFINER functions, workload-to-subject capability configuration (no human data), transaction-owned producers, ordinary publisher/reconciler, guarded cleanup, and command/image packaging are implemented on the draft branch. The workload configuration only binds existing database role names to exact subjects/capabilities; it is not another audit store or account identifier index. SQL capabilities avoid enabling table-wide RLS on unrelated existing lanes. Runtime direct updates/deletes are rejected by the marker guard even with inherited table grants.
 
 Exact reconciliation also requires a temporary signer-observed wire digest/sequence, written atomically with a newly inserted signed node. This distinguishes conflicting unsigned subject references even after purge; a later duplicate never creates or overwrites the original observation. The receipt and bounded proof progress live only on the original delivery row and disappear with it. Canonical bytes, permanent chain nodes and Class B membership are unchanged. The existing signer receives only scoped function execution, not outbox UPDATE/DELETE.
 
@@ -229,19 +229,19 @@ Status/worker observations expose fixed aggregate counters, oldest outstanding t
 
 ## Acceptance and continuation
 
-| Criterion | Checkpoint disposition                                                                                                                                     |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T41B-F01  | **Open**: existing nullable Class B attribution reused; reserved writer/durable routing gaps above remain; post-purge attribution scope is owner-approved. |
-| T41B-S01  | Focused boundary hardening and negative tests; complete prohibited disclosure/transactional writer evidence remains open.                                  |
-| T41B-U01  | Existing canonical/allowlist vectors plus new attribution tests; final check results recorded with delivery evidence.                                      |
-| T41B-I01  | Real signer fixture expanded; hosted signer/retention/lifecycle/role tests required on this source. Missing originating writers remain unverified.         |
-| T41B-X01  | Existing concurrency/failure suites retained; no claim of mandatory reserved-intent rollback, all-topology failover or universal exactly-once delivery.    |
-| T41B-B01  | N/A for pipeline; no admin/legal UI contracts changed. Existing workflow browser regressions remain required.                                              |
-| T41B-D01  | Architecture, event inventory, privacy boundary and open obligations recorded here.                                                                        |
-| T41B-C01  | **Open** until ordinary routing/writer implementation and all applicable evidence are complete. PR remains draft.                                          |
+| Criterion | Checkpoint disposition                                                                                                                                                     |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T41B-F01  | **Open**: implemented writers and approved scope recorded above; final-source coverage and failure evidence remain required.                                               |
+| T41B-S01  | Focused boundary hardening and negative tests; complete prohibited disclosure/transactional writer evidence remains open.                                                  |
+| T41B-U01  | Existing canonical/allowlist vectors plus new attribution tests; final check results recorded with delivery evidence.                                                      |
+| T41B-I01  | Real signer fixture expanded; hosted signer/retention/lifecycle/role tests required on this source. Future writers remain explicitly assigned downstream.                  |
+| T41B-X01  | Existing concurrency/failure suites retained; targeted mandatory-intent rollback/race tests added; final evidence pending, no all-topology failover or exactly-once claim. |
+| T41B-B01  | N/A for pipeline; no admin/legal UI contracts changed. Existing workflow browser regressions remain required.                                                              |
+| T41B-D01  | Architecture, event inventory, privacy boundary and open obligations recorded here.                                                                                        |
+| T41B-C01  | **Open** until ordinary routing/writer implementation and all applicable evidence are complete. PR remains draft.                                                          |
 
-Continue with the proposed ordinary-security routing decision, then implement
-transaction-owned intent for existing writers and prove rollback, uncertain
+Continue verifying the approved ordinary-security routing and implemented
+transaction-owned intent for existing writers: rollback, uncertain
 commit recovery, broker/worker/signer loss and runtime grants using disposable
 services. Downstream saved-code/repair writers stay with their named tasks.
 Do not close T22-C01, T13 release acceptance or T41C. No production-scale
@@ -284,3 +284,77 @@ additional lost-commit/restart/concurrent writer/signer/hold/purge cases, real
 broker workload ACL negatives, finalized event coverage records and final-source
 hosted GATE01/GATE02. T41B-C01 remains open. The approved retained-attribution
 scope decision alone does not close any missing writer or verification gate.
+
+## Mutation and workload verification checkpoint, 2026-12-08
+
+The next checkpoint adds real rollback probes after ordinary intent persistence
+for password, passkey, TOTP, contact and complete account birth, plus SQL normal
+issuance/revocation denial. Unknown passkey commit acknowledgement preserves one
+original intent and does not replay enrollment. Migration history and exact
+application-table inventory assertions now include migration 17 and its one
+workload capability table; no previous migration was edited.
+
+A frozen owned signer race run passed **71 tests, one package, zero failures and
+zero skips**, with complete teardown. It adds concurrent account writers and
+signing/cleanup, rejects repeatable-read cleanup, and observes a real account-lock
+wait before a newly committed hold. A synthetic authenticated broker publisher
+can publish only to the existing audit subject; other audit/lifecycle subjects
+and stream deletion are rejected. The shared subject still cannot distinguish
+reserved event types from arbitrary same-subject content. Typed envelope/schema
+validation and authenticated provisioned workloads remain necessary. Subsequent
+restart additions require fresh evidence before acceptance.
+
+The geography-only acceptance runtime retains its read-only grants. Startup
+requires the enqueue capability for runtimes with relevant account, passkey or
+normal-session mutation rights; the actual mutation transactions always require
+the scoped enqueue boundary and roll back if it fails. No read-only worker gains
+enqueue permissions to satisfy startup.
+
+Historical exact-head CI run [47852943247](https://github.com/hatefsystems/identity/actions/runs/47852943247)
+on `6d575417c362d3d14cab4727b7597786032c4ef7` failed lint, stale migration/inventory
+assertions, restricted first-passkey runtime grants and geography startup. Those
+results are not acceptance. PR #21 remains draft; final-source GATE01/GATE02 and
+remaining explicit failure/restart/purge obligations are still required.
+
+The broader owned `test-security-db` diagnosis reported **3,667 passed tests,
+four failures, zero skips and confirmed teardown**. The remaining function
+inventory assertion is corrected from 15 to 29 (migration 17 introduces exactly
+14 public functions). The restart fixture now waits for the original client's
+independently jittered reconnect; reconnect buffering remains disabled. A
+focused owned dependency diagnosis then passed the initial migration, SQL MFA
+completion and ordinary broker/signer/cleanup tests. This is diagnostic evidence,
+not the required complete suite inventory. The isolated SQL MFA failure did not
+reproduce; final-source hosted evidence remains required.
+
+Operational capacity assumptions: the default publisher processes at most 50
+rows per batch and polls every five seconds; its per-message publication wait
+is at most five seconds within a 30-second batch. These bounds are configuration
+limits, not measured throughput. Reconciliation retries are capped at one hour.
+Cleanup proves at most 1,000 chain nodes per copy per call and persists progress;
+its cost grows with retained chain length. Operators must provision capacity
+above sustained mutation volume, monitor lag and shared database growth, and
+alert on unavailable or missing worker observations. Broker publication holds
+only delivery-row locks; contention with signer receipts remains bounded by the
+worker deadline. Unverified backlog is never erased to meet capacity targets.
+
+A subsequent frozen signer race checkpoint passed **72 tests, one package, zero
+failures/skips and complete teardown**, including real broker restart and the
+actual privacy purger racing with guarded delivery-copy cleanup. The purge
+still commits its existing terminal lifecycle obligation, nulls only the live
+audit subject reference, and leaves signed history intact.
+
+Final review also corrected publisher/cleanup scheduling: once a receipt-bearing
+copy has been observed as included or entered cleanup processing, publication
+polls cannot keep moving its shared due timestamp. Unsigned held copies remain
+eligible for bounded reconciliation. Aggregate observed-inclusion counts use
+matching signer wire receipts, and inclusion-lag age excludes those already
+observed copies. These are signer observations; verified chain inclusion still
+requires the guarded proof. Fresh evidence for this scheduling correction is
+required before delivery acceptance.
+
+The scheduling correction passed the frozen owned signer race suite: **72 tests,
+one package, zero failures/skips; teardown confirmed**. SQL vet, focused Go race
+and integration-tag vet, live documentation references and diff formatting also
+passed. The 186 harness policy tests passed with the synthetic broker fixture.
+These are focused checkpoint checks; the full hosted matrix on the pushed SHA
+remains mandatory and T41B-C01 remains open.
