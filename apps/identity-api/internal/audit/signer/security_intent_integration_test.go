@@ -332,15 +332,11 @@ func TestSecurityIntentSubjectConflictSurvivesPurgeAndReplayIntegration(t *testi
 	if originalSecurityLeaf(t, original) != originalSecurityLeaf(t, conflicting) {
 		t.Fatal("nullable FK entered canonical bytes")
 	}
-	if err := runSignerFixture(t, ctx, pool, conflicting); err != nil {
-		t.Fatal(err)
-	}
+	runSecurityEnvelopeThroughBroker(ctx, t, pool, conflicting)
 	if _, err := pool.Exec(ctx, "DELETE FROM public.users WHERE id=ANY($1::uuid[])", []uuid.UUID{subject.ID, other.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runSignerFixture(t, ctx, pool, original); err != nil {
-		t.Fatal(err)
-	}
+	runSecurityEnvelopeThroughBroker(ctx, t, pool, original)
 	leaf := originalSecurityLeaf(t, original)
 	state, err := q.InspectSecurityChange(ctx, db.InspectSecurityChangeParams{ID: original.EventID, Subject: "identity.audit.logs", ExpectedLeaf: leaf.Bytes()})
 	if err != nil || state != "content_conflict" {
@@ -563,7 +559,7 @@ func TestSecurityIntentRealBrokerSignerAndCleanupIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	restartSecurityBroker(t, ctx)
+	restartSecurityBroker(ctx, t)
 	// A fresh controller connection does not imply this original connection has
 	// finished its independently jittered reconnect. Buffering stays disabled.
 	reconnected := time.Now().Add(10 * time.Second)
@@ -922,7 +918,7 @@ func TestSecurityIntentConcurrentWritersSigningAndCleanupIntegration(t *testing.
 }
 
 // Only the explicitly named, labeled harness-owned broker may be restarted.
-func restartSecurityBroker(t *testing.T, ctx context.Context) {
+func restartSecurityBroker(ctx context.Context, t *testing.T) {
 	t.Helper()
 	if os.Getenv("LIFECYCLE_TEST_NATS_CONTAINER") != "admin-test-nats" {
 		t.Fatal("owned restartable broker required")
@@ -1088,5 +1084,97 @@ func TestSecurityIntentCleanupSerializedWithRealPurgeIntegration(t *testing.T) {
 	}
 	if n := countSigner(t, ctx, pool, "SELECT count(*) FROM audit_log_chain"); n != 1 {
 		t.Fatal("purge or cleanup rewrote signed history")
+	}
+}
+
+// This negative transport fixture uses the actual authenticated audit-subject
+// publisher, JetStream durable consumer and signer. Each invocation has a fresh
+// stream to force both deliveries through the signer; window expiry is tested separately.
+func runSecurityEnvelopeThroughBroker(ctx context.Context, t *testing.T, pool *pgxpool.Pool, env audit.Envelope) {
+	t.Helper()
+	controller, js, err := natsjs.Connect(ctx, os.Getenv("NATS_URL"), "wire-conflict-controller", nil)
+	if err != nil {
+		t.Fatal("owned conflict broker unavailable")
+	}
+	defer controller.Close()
+	name := "CONFLICT_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = natsjs.EnsureStream(ctx, js, natsjs.StreamOptions{Name: name, Subjects: []string{"identity.audit.logs"}, MaxBytes: 1024 * 1024, Duplicates: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal("owned conflict stream unavailable")
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := js.DeleteStream(cleanup, name); err != nil {
+			t.Error("owned conflict stream teardown failed")
+		}
+	}()
+	consumer, err := natsjs.EnsureConsumer(ctx, js, name, natsjs.ConsumerOptions{Durable: "wire_conflict", FilterSubject: "identity.audit.logs", AckWait: 45 * time.Second, MaxAckPending: 10, MaxDeliver: 5})
+	if err != nil {
+		t.Fatal("owned conflict consumer unavailable")
+	}
+	publisherURL := os.Getenv("SECURITY_INTENT_TEST_NATS_URL")
+	if publisherURL == "" {
+		t.Fatal("authenticated conflict publisher required")
+	}
+	publisher, transport, err := natsjs.Connect(ctx, publisherURL, "wire-conflict-publisher", nil)
+	if err != nil {
+		t.Fatal("authenticated conflict publisher unavailable")
+	}
+	defer publisher.Close()
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal("conflict fixture serialization failed")
+	}
+	msg := &nats.Msg{Subject: "identity.audit.logs", Data: raw, Header: nats.Header{}}
+	msg.Header.Set(jetstream.MsgIDHeader, env.EventID.String())
+	msg.Header.Set(jetstream.ExpectedStreamHeader, name)
+	ack, err := transport.PublishMsg(ctx, msg)
+	if err != nil || ack == nil || ack.Stream != name || ack.Sequence == 0 {
+		t.Fatal("conflict fixture lacked broker acceptance")
+	}
+	store, err := signer.NewPoolStore(pool)
+	if err != nil {
+		t.Fatal("conflict signer store unavailable")
+	}
+	opener, err := signer.NewPgBatchTxOpener(pool)
+	if err != nil {
+		t.Fatal("conflict signer transaction unavailable")
+	}
+	locker, err := pglock.NewPgAdvisoryLocker(pool, pglock.AuditSignerKey)
+	if err != nil {
+		t.Fatal("conflict signer lock unavailable")
+	}
+	signing, err := signer.New(signer.Config{BatchSize: 10, FlushInterval: 10 * time.Millisecond, LedgerRetention: 180 * 24 * time.Hour}, store, opener, consumer, signer.WithAdvisoryLocker(locker))
+	if err != nil {
+		t.Fatal("conflict signer configuration unavailable")
+	}
+	running, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- signing.RunUntilDone(running) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error("conflict signer did not stop cleanly")
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("conflict signer shutdown unavailable")
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		observed, err := consumer.Info(ctx)
+		if err != nil {
+			t.Fatal("conflict delivery observation unavailable")
+		}
+		if observed.NumPending == 0 && observed.NumAckPending == 0 && observed.AckFloor.Stream >= ack.Sequence {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("conflicting envelope did not reach a committed signer acknowledgement")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

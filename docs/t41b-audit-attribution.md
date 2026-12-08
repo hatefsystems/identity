@@ -375,3 +375,21 @@ runtime grants, timeouts and acceptance inventories are unchanged.
 Registration image acceptance and Compose acceptance were blocked by that quality
 failure and remain unverified. The release publication job is inapplicable to a
 task branch. Complete final-source GATE01/GATE02 remains required; C01 stays open.
+
+## Real conflicting-wire verification
+
+The conflicting-subject/purge/replay case now publishes through the actual
+restricted authenticated JetStream publisher and durable consumer before the
+real signer. Consumer acknowledgement is observed independently of PubAck. The
+second original-UUID delivery uses a fresh disposable stream to force it through
+the signer; the separate ordinary-retry case proves actual dedup-window expiry.
+The conflicting signer receipt cannot be repaired by replay after both nullable
+subject FKs have vanished. Exact reconciliation and cleanup remain denied, the
+original delivery copy remains, and no second signed fact is created.
+
+This frozen local signer race run passed **72 tests, one package, zero failures
+and skips, complete teardown**. A second hosted quality run on `5f0fc85` exposed
+one remaining context-order helper hidden by repeated-diagnostic caps; all helper
+signatures were searched and corrected. No lint suppression or assertion change
+was introduced. Final-source hosted verification remains required, including
+image-bound registration and Compose; C01 stays open.
