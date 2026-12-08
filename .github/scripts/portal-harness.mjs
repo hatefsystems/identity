@@ -524,13 +524,33 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       cleanup.push(() => removeOwnedDockerResource(owned, lifecycle));
       for (const [source, destination] of files) operation(['cp', source, `${owned.id}:${destination}`]);
       operation(['start', owned.id]);
-      const [state] = JSON.parse(operation(['inspect', owned.id]).stdout);
       // Internal-only Docker networks need no host bindings; Docker Desktop may
       // report null even if a caller attempts --publish. Use only private handles.
+      // A successful start can precede publication of the inspect port mapping.
+      // Poll only this owned ID; never replace a failed service or relax binding
+      // validation while waiting for Docker's network state to become visible.
+      let state;
+      await waitFor(() => {
+        [state] = JSON.parse(operation(['inspect', owned.id]).stdout);
+        assert.equal(state.Id, owned.id, 'Docker startup ownership ID changed');
+        assert(state.State && !['exited', 'dead', 'removing'].includes(state.State.Status),
+          `Disposable ${suffix} stopped before publishing ports`);
+        if (!state.State.Running) return false;
+        return internal || ports.every((port) => {
+          const bindings = state.NetworkSettings?.Ports?.[`${port}/tcp`];
+          if (bindings == null) return false;
+          assert(Array.isArray(bindings), 'Invalid disposable port bindings');
+          return bindings.length > 0;
+        });
+      }, `disposable ${suffix} port bindings`, 10_000, lifecycle);
       const exposed = internal ? {} : Object.fromEntries(ports.map((port, index) => {
-        const [binding] = state.NetworkSettings.Ports[`${port}/tcp`];
+        const bindings = state.NetworkSettings.Ports[`${port}/tcp`];
+        assert.equal(bindings.length, 1, 'Disposable port has multiple bindings');
+        const [binding] = bindings;
         assert.equal(binding.HostIp, '127.0.0.1');
-        if (restartBroker) assert.equal(Number(binding.HostPort), hostPorts[index]);
+        assert(/^\d+$/.test(binding.HostPort) && Number(binding.HostPort) > 0 &&
+          Number(binding.HostPort) <= 65535, 'Invalid disposable host port');
+        if (hostPorts[index]) assert.equal(Number(binding.HostPort), hostPorts[index]);
         return [port, Number(binding.HostPort)];
       }));
       return { id, containerID: owned.id, ports: exposed };

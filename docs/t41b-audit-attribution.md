@@ -1,9 +1,14 @@
-# T41B verified audit attribution
+# T41B audit attribution and verification
 
-Status: **T41B-C01 verified for the approved in-repository scope** on implementation
-`29a08629bef217331045dec13714cbceeca5a884`. Current writer coverage and evidence are
-recorded below; future writers remain with their named owners. Verification does
-not authorize production activation or establish legal approval. Baseline: `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
+Status: **Implementation complete for the approved repository scope; T41B-C01
+reopened for final-branch verification.** The successful implementation checkpoint
+`29a08629bef217331045dec13714cbceeca5a884` and its evidence remain recorded below.
+Later verification on `2377c28` and `2929edb` did not pass every mandatory job;
+that historical checkpoint does not certify the current branch. PR #21 stays
+draft until final-source GATE01/GATE02 and all applicable criteria pass. Future
+writers remain with their named owners. Verification does not authorize production
+activation or establish legal approval. Baseline:
+`0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
 
 ## Prerequisites and baseline
 
@@ -245,7 +250,7 @@ boundary in addition to the successful workflow. Results apply to implementation
 | T41B-X01  | **PASS**. Thirteen race packages plus real intent-failure rollback, unknown commit/publication acknowledgement, restart, conflicting UUID delivery, concurrent writer/signing/cleanup, hold and actual purge checks. Pending or mismatched copies are retained.                                                |
 | T41B-B01  | **N/A** for the audit pipeline. No UI contract changed; existing portal, geography, registration and both admin-locale regressions nevertheless passed.                                                                                                                                                        |
 | T41B-D01  | **PASS**. Approved scope, exact current/future writer inventory, source-bound evidence, runtime capabilities, pseudonymized metadata and operational limits are recorded.                                                                                                                                      |
-| T41B-C01  | **VERIFIED** for the approved repository implementation after the criterion review above and complete GATE01/GATE02. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
+| T41B-C01  | **OPEN for current-branch verification.** The implementation checkpoint passed the review above; subsequent mandatory CI failures require diagnosis and final-source GATE01/GATE02 before closure. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
 
 Current operator role grants/revocations use `rbac.ProvisionRole` and the existing
 privileged `admin.role.granted`/`admin.role.revoked` contract. The real SQL tests
@@ -471,3 +476,29 @@ settle that prerequisite, not activate writers. T41B alone does not make T41C
 executable; T22-C01 and the other named downstream acceptance obligations remain
 unchanged. [PR #21](https://github.com/hatefsystems/identity/pull/21) is the delivery
 vehicle; merge and production activation require separate explicit approval.
+
+## Final-branch CI follow-up, 2026-12-08
+
+The [PR workflow for `2929edb`](https://github.com/hatefsystems/identity/actions/runs/48048661871)
+ran once automatically: 31 jobs passed, two failed, and publication was expectedly
+skipped. The registration race cell failed before Go tests began, at Docker
+loopback port discovery (`portal-harness.mjs:531`). The aggregate then correctly
+rejected the failed race-cell prerequisite; this was not an input checksum error.
+Portal, actionproof and MFA passed in this run; their previous failures remain
+historical evidence, not a claim of stable completion.
+
+The harness now waits at most ten seconds, within its existing overall deadline,
+for the owned running container's port bindings. It rejects stopped services,
+non-loopback, malformed, multiple or changed explicit bindings, and cleans up
+only resources whose immutable Docker ID and ownership label match. Delayed
+binding, deadline, stopped-service and isolation negatives are covered locally;
+the actual registration race cell and full inventories must pass on the pushed
+revision. No test assertion, production timeout, package inventory or release
+condition was relaxed. The automatic PR run is reused; no duplicate manual
+workflow is dispatched.
+
+Focused local evidence for this correction: all **193 harness tests passed**, with
+zero failures/skips. Real disposable PostgreSQL, Redis and authenticated NATS
+started successfully with the corrected discovery path and confirmed complete
+owned-resource teardown. The live documentation reference check also passed.
+These focused results do not replace the hosted integration and race inventories.

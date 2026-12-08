@@ -756,11 +756,12 @@ test('portal evidence never certifies startup, assertion, cleanup, callback or p
   }
 });
 
-function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullBindings = false } = {}) {
+function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullBindings = false,
+  pendingBindings = 0, stoppedService, hostIP = '127.0.0.1', hostPort, extraBinding = false } = {}) {
   const state = { created: [], started: [], removed: [], reservedPorts: 0, releasedPorts: 0, ownershipViolation: false, rejectedName: null, executions: [], fetches: 0, internal: false };
   const owned = new Set();
   const bindings = new Map();
-  const names = new Map(), labels = new Map();
+  const names = new Map(), labels = new Map(), inspections = new Map();
   let network;
   const result = (status = 0, stdout = '') => ({ status, stdout, stderr: status ? 'PRIVATE Docker diagnostic' : '' });
   t.mock.method(net, 'createServer', () => {
@@ -845,9 +846,15 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       const id = [...names].find(([id, name]) => id === args.at(-1) || name === args.at(-1))?.[0];
       assert(owned.has(id));
       if (args[0] === 'network') return result(0, JSON.stringify([{ Id: id, Labels: labels.get(id) }]));
-      const Ports = internalNullBindings ? Object.fromEntries([5432, 6379, 4222, 8222].map((port) => [`${port}/tcp`, null])) : Object.fromEntries(Object.entries(bindings.get(id)).map(([port, binding]) =>
-        [`${port}/tcp`, [{ HostIp: '127.0.0.1', HostPort: String(binding.actual) }]]));
-      return result(0, JSON.stringify([{ Id: id, Config: { Labels: labels.get(id) }, NetworkSettings: { Ports } }]));
+      const attempt = (inspections.get(id) || 0) + 1;
+      inspections.set(id, attempt);
+      const ready = attempt > pendingBindings;
+      const published = { HostIp: hostIP, HostPort: hostPort };
+      const Ports = internalNullBindings || !ready ? Object.fromEntries([5432, 6379, 4222, 8222].map((port) => [`${port}/tcp`, null])) : Object.fromEntries(Object.entries(bindings.get(id)).map(([port, binding]) =>
+        [`${port}/tcp`, [{ ...published, HostPort: hostPort ?? String(binding.actual) }, ...(extraBinding ? [published] : [])]]));
+      const stopped = names.get(id).split('-').at(-1) === stoppedService;
+      return result(0, JSON.stringify([{ Id: id, Config: { Labels: labels.get(id) },
+        State: { Running: !stopped, Status: stopped ? 'exited' : 'running' }, NetworkSettings: { Ports } }]));
     }
     if ((args[0] === 'container' || args[0] === 'network') && args[1] === 'ls') return result(0, [...owned].filter((id) => args[0] === 'network' ? names.get(id) === network : names.get(id) !== network).join('\n'));
     if (args[0] === 'exec') { assert([...names].some(([id, name]) => owned.has(id) && name === args[1])); state.executions.push(args); return result(0, 'PONG'); }
@@ -865,6 +872,48 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   return state;
+}
+
+test('owned services wait for delayed Docker bindings without recreating resources', async (t) => {
+  const state = mockPortalDocker(t, { pendingBindings: 2 });
+  const services = await startPortalServices({ integration: true });
+  try {
+    assert.equal(state.created.length, 3);
+    assert.equal(state.started.length, 3);
+    const broker = state.created.find(({ kind }) => kind === 'nats');
+    assert.equal(new URL(services.environment.NATS_URL).port, String(broker.ports[4222].actual));
+    assert.equal(state.reservedPorts, state.releasedPorts);
+  } finally { await services.close(); }
+  assert.deepEqual(state.removed, ['nats', 'redis', 'postgres', 'network']);
+  assert.equal(state.ownershipViolation, false);
+});
+
+test('stopped Docker service fails startup and retires only owned resources', async (t) => {
+  const state = mockPortalDocker(t, { pendingBindings: 2, stoppedService: 'postgres' });
+  await assert.rejects(startPortalServices(), /Disposable postgres stopped before publishing ports/);
+  assert.deepEqual(state.removed, ['postgres', 'network']);
+  assert.equal(state.ownershipViolation, false);
+});
+
+test('pending Docker bindings obey the lifecycle deadline and still clean up', async (t) => {
+  const state = mockPortalDocker(t, { pendingBindings: Infinity });
+  let checks = 0;
+  const lifecycle = { check(teardown) { if (!teardown && ++checks > 5) throw new Error('Fixture deadline reached'); },
+    remaining() { return 1000; } };
+  await assert.rejects(startPortalServices({ lifecycle }), /Fixture deadline reached/);
+  assert.deepEqual(state.removed, ['postgres', 'network']);
+  assert.equal(state.ownershipViolation, false);
+});
+
+for (const [label, options] of [['non-loopback', { hostIP: '0.0.0.0' }],
+  ['invalid port', { hostPort: '0' }], ['multiple bindings', { extraBinding: true }],
+  ['changed explicit port', { hostPort: '40000' }]]) {
+  test(`Docker startup rejects ${label} bindings and preserves owned cleanup`, async (t) => {
+    const state = mockPortalDocker(t, options);
+    await assert.rejects(startPortalServices({ sqlSessions: true }));
+    assert.deepEqual(state.removed, ['postgres', 'network']);
+    assert.equal(state.ownershipViolation, false);
+  });
 }
 
 test('internal browser services tolerate null Docker bindings and expose only private handles', async (t) => {
