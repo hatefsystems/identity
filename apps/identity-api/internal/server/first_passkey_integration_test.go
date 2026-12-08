@@ -88,6 +88,9 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if _, err := f.pool.Exec(cleanup, "DELETE FROM security_intent_access WHERE role_name=$1", role); err != nil {
+			t.Error("owned first HTTP capability teardown failed")
+		}
 		if _, err := f.pool.Exec(cleanup, "DROP OWNED BY "+quoted); err != nil {
 			t.Error("owned first HTTP grants teardown failed")
 		}
@@ -105,6 +108,10 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 	exec("GRANT UPDATE(guard) ON username_active_policy TO " + quoted)
 	exec("GRANT USAGE ON SEQUENCE account_auth_epoch_seq TO " + quoted)
 	exec("GRANT INSERT ON webauthn_credentials TO " + quoted)
+	exec("GRANT EXECUTE ON FUNCTION enqueue_security_change(uuid,text,text,timestamptz) TO " + quoted)
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO security_intent_access(role_name,subject,capability) VALUES($1,'identity.audit.logs','enqueue')", role); err != nil {
+		t.Fatal("owned first HTTP capability unavailable")
+	}
 	exec("GRANT SELECT,INSERT,DELETE ON first_passkey_enrollment_action_proofs,account_deletion_action_proofs,password_change_action_proofs TO " + quoted)
 	cfg := f.pool.Config().Copy()
 	cfg.ConnConfig.User, cfg.ConnConfig.Password = role, secret

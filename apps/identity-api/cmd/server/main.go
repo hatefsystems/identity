@@ -371,15 +371,43 @@ func run(logger *slog.Logger) (runErr error) {
 		grpcReady = grpcServer.Ready
 	}
 
+	intentAuditConfig, err := config.LoadAudit(cfg.Environment)
+	if err != nil {
+		return err
+	}
+	if pool != nil {
+		startup, cancel := context.WithTimeout(context.Background(), dbConnectTimeout)
+		// A public geography reader has no account mutation capability and must
+		// remain read-only. Every runtime with relevant writes must admit intent
+		// before serving; actual mutation transactions always fail closed too.
+		var writer bool
+		probeErr := pool.QueryRow(startup, `SELECT EXISTS (
+ SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE ((n.nspname='public' AND c.relname IN ('users','webauthn_credentials')) OR
+        (n.nspname='session_auth' AND c.relname='browser_session'))
+ AND (pg_catalog.has_any_column_privilege(current_user,c.oid,'INSERT') OR
+      pg_catalog.has_any_column_privilege(current_user,c.oid,'UPDATE') OR
+      pg_catalog.has_table_privilege(current_user,c.oid,'DELETE'))
+)`).Scan(&writer)
+		ready := !writer
+		if probeErr == nil && writer {
+			ready, probeErr = db.New(pool).SecurityEnqueueReady(startup, intentAuditConfig.Subject)
+		}
+		cancel()
+		if probeErr != nil || !ready {
+			return errors.New("main: mandatory security intent routing unavailable")
+		}
+	}
 	srv := server.New(cfg, logger, server.Deps{
-		Geography:         geographyService,
-		GeographyLimiter:  geographyLimiter,
-		Registration:      registrationService,
-		RegistrationReady: registrationReady,
-		Usernames:         usernameReader,
-		UsernameReady:     usernameReady,
-		AdminActions:      adminDeps.AdminActions,
-		AdminReady:        adminDeps.AdminReady,
+		SecurityIntentSubject: intentAuditConfig.Subject,
+		Geography:             geographyService,
+		GeographyLimiter:      geographyLimiter,
+		Registration:          registrationService,
+		RegistrationReady:     registrationReady,
+		Usernames:             usernameReader,
+		UsernameReady:         usernameReady,
+		AdminActions:          adminDeps.AdminActions,
+		AdminReady:            adminDeps.AdminReady,
 		AdminRevoke: func(ctx context.Context, userID string) error {
 			return errors.Join(sessionManager.RevokeAllForUser(ctx, userID), refreshTokenStore.RevokeAllForUser(ctx, userID))
 		},

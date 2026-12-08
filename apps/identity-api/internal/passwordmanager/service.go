@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
@@ -266,6 +267,14 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 			return false, ErrUnavailable
 		}
 		if err := q.RevokeUserCredentials(ctx, id); err != nil {
+			return false, ErrUnavailable
+		}
+		committed, err := q.GetUserByID(ctx, id)
+		if err != nil {
+			return false, ErrUnavailable
+		}
+		eventOperation := map[string]string{"add": "added", "change": "changed", "remove": "removed"}[operation]
+		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), id, id, "password", committed.AuthVersion, map[string]string{"operation": eventOperation}); err != nil {
 			return false, ErrUnavailable
 		}
 	}

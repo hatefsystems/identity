@@ -66,7 +66,7 @@ WHERE c.action_id = sqlc.arg('action_id')
 -- Without this query the first signal would be a DSAR complaint that a
 -- downstream service still holds the subject's data.
 SELECT COUNT(*)::bigint AS pending,
-       COUNT(*) FILTER (WHERE NOT admin_action)::bigint AS pending_lifecycle,
+       COUNT(*) FILTER (WHERE NOT admin_action AND NOT security_change)::bigint AS pending_lifecycle,
        COALESCE(MIN(created_at), sqlc.arg('as_of')::timestamptz)::timestamptz AS oldest_at
 FROM event_outbox
 WHERE published_at IS NULL;

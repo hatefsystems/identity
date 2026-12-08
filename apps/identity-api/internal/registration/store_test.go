@@ -214,6 +214,9 @@ type testTx struct {
 }
 
 func queryName(sql string) string {
+	if sql == "SELECT clock_timestamp()" {
+		return "SecurityIntentTime"
+	}
 	if strings.Contains(sql, "SET LOCAL") {
 		return "timeouts"
 	}
@@ -241,6 +244,9 @@ func (tx *testTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	tx.ops = append(tx.ops, name)
 	if ctx.Err() != nil {
 		return registrationRow{err: ctx.Err()}
+	}
+	if name == "SecurityIntentTime" {
+		return securityIntentTimeRow{time.Now().UTC().Truncate(time.Microsecond)}
 	}
 	if tx.onQuery != nil {
 		return tx.onQuery(name, args)
@@ -637,3 +643,7 @@ func TestEmailProofRequiresIndependentTokenOriginalJKTAndDeadline(t *testing.T) 
 		})
 	}
 }
+
+type securityIntentTimeRow struct{ at time.Time }
+
+func (r securityIntentTimeRow) Scan(dest ...any) error { *dest[0].(*time.Time) = r.at; return nil }

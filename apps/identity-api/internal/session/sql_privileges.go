@@ -54,7 +54,7 @@ func SQLRoleContract() dbprivilege.Contract {
 		guards = append(guards, dbprivilege.Guard{Table: "session_auth." + name, Name: "session_graph", Function: "session_auth.check_graph()", Type: 29})
 	}
 	guards = append(guards, dbprivilege.Guard{Table: "public.users", Name: "session_authority_account_purge", Function: "session_auth.before_account_erasure()", Type: 11})
-	return dbprivilege.Contract{Tables: tables, Guards: guards, Functions: []string{"session_auth.capture_discoverable_epoch()"}}
+	return dbprivilege.Contract{Tables: tables, Guards: guards, Functions: []string{"session_auth.capture_discoverable_epoch()", "public.enqueue_security_change(uuid,text,text,timestamptz)", "public.security_enqueue_ready(text)"}}
 }
 
 // PrimaryIdentity is provisioned out of band. Fence must attest the exclusive

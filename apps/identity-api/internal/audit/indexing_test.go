@@ -228,3 +228,71 @@ func TestIndexingRecorderEmailSpecificCapture(t *testing.T) {
 		})
 	}
 }
+
+type nullableIdentitySourceFunc func(context.Context, uuid.UUID) (*string, error)
+
+func (f nullableIdentitySourceFunc) GetUserEmailForBlindIndex(ctx context.Context, id uuid.UUID) (*string, error) {
+	return f(ctx, id)
+}
+
+func TestIndexingRecorderStableAccountAcrossContactStates(t *testing.T) {
+	indexer, err := blindindex.New([]byte(strings.Repeat("p", 32)), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, account := envelopeTestEvent()
+	for _, tc := range []struct {
+		name        string
+		email       *string
+		unavailable bool
+	}{
+		{name: "present", email: new("before@example.test")},
+		{name: "replaced", email: new("after@example.test")},
+		{name: "absent"},
+		{name: "unavailable", unavailable: true},
+		{name: "blank", email: new("")},
+		{name: "whitespace", email: new("  ")},
+		{name: "mobile is not email", email: new("+989120000001")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := &capturedRecorder{}
+			r, err := NewIndexingRecorder(next, nullableIdentitySourceFunc(func(_ context.Context, id uuid.UUID) (*string, error) {
+				if id != account {
+					t.Fatal("contact changed lookup account")
+				}
+				if tc.unavailable {
+					return nil, errors.New("private database diagnostic")
+				}
+				return tc.email, nil
+			}), indexer, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Record(t.Context(), e); err != nil {
+				t.Fatal(err)
+			}
+			got := next.event.Security
+			if got.AccountRef != account {
+				t.Fatal("contact state changed stable account identity")
+			}
+			if got.IdentityAbsent != (tc.email == nil && !tc.unavailable) {
+				t.Fatal("unavailable/invalid identity conflated with SQL NULL")
+			}
+			if tc.email != nil {
+				digest, err := indexer.ComputeEmail(*tc.email)
+				if err == nil {
+					if got.IdentityBlindIndex == nil || *got.IdentityBlindIndex != digest {
+						t.Fatal("present email lost capture")
+					}
+				} else if got.IdentityBlindIndex != nil {
+					t.Fatal("invalid identity produced a digest")
+				}
+			} else if got.IdentityBlindIndex != nil {
+				t.Fatal("missing identity produced a digest")
+			}
+			if e.Security.IdentityAbsent || e.Security.IdentityBlindIndex != nil {
+				t.Fatal("capture mutated original event")
+			}
+		})
+	}
+}

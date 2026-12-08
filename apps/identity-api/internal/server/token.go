@@ -150,9 +150,11 @@ func (s *Server) recordTokenIssued(r *http.Request, resp *token.Response) {
 			"dpop_bound": r.Header.Get(dpop.HeaderProof) != "",
 		},
 	}
-	// A malformed subject is treated as no subject rather than dropping the event:
+	// Only a service-resolved human principal with a nonzero account UUID may
+	// establish attribution. A client UUID or request grant_type cannot do so.
+	// An invalid subject is treated as no subject rather than dropping the event:
 	// the grant did happen, and the client/scope context is still worth recording.
-	if subject, parseErr := uuid.Parse(resp.Subject); parseErr == nil {
+	if subject, parseErr := uuid.Parse(resp.Subject); resp.PrincipalType == token.PrincipalUser && parseErr == nil && subject != uuid.Nil {
 		e.ActorID = subject
 		e.SubjectID = &subject
 		e.Security = &audit.SecurityContext{
@@ -160,9 +162,9 @@ func (s *Server) recordTokenIssued(r *http.Request, resp *token.Response) {
 			ClientID:   resp.ClientID,
 			Scope:      resp.Scope,
 		}
-	} else if resp.Subject != "" {
-		s.logger.Error("token endpoint: issued response carries a non-UUID subject",
-			"error", parseErr.Error())
+	} else if resp.PrincipalType == token.PrincipalUser || resp.Subject != "" {
+		// Fixed diagnostic: neither malformed identity nor parser text is safe to log.
+		s.logger.Error("token endpoint: issued response has no authoritative human audit subject")
 	}
 	s.record(r, e)
 }

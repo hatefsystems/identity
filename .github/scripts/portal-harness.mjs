@@ -284,6 +284,23 @@ export function failureCategories(output) {
   return [...categories, ...new Set([...output.matchAll(/\bSQLSTATE[ :]+([0-9A-Z]{5})/g)].map((match) => `sqlstate-${match[1]}`))].slice(0, 12);
 }
 
+export function disposableServiceFailure(service, state, output) {
+  assert(['postgres', 'redis', 'redis-replica', 'nats'].includes(service), 'Unknown disposable service');
+  const categories = [
+    ['resource', /out of memory|cannot allocate memory|resource temporarily unavailable|no space left on device|failed to create.*thread/i],
+    ['permission', /permission denied|operation not permitted/i],
+    ['port', /address already in use|bind.*failed/i],
+    ['configuration', /error parsing|parse error|invalid.*config|unknown.*option/i],
+    ['storage', /read-only file system|could not (?:open|write|create)|unable to (?:open|write|create)/i],
+    ['initialization', /initdb: error|database files are incompatible|database system identifier differs/i],
+  ].filter(([, pattern]) => typeof output === 'string' && pattern.test(output)).map(([category]) => category);
+  return { check: 'disposable-service-startup', service,
+    status: ['created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead'].includes(state?.Status) ? state.Status : 'unknown',
+    exitCode: Number.isInteger(state?.ExitCode) && state.ExitCode >= 0 && state.ExitCode <= 255 ? state.ExitCode : null,
+    oomKilled: typeof state?.OOMKilled === 'boolean' ? state.OOMKilled : null,
+    logs: typeof output === 'string' ? 'available' : 'unavailable', categories };
+}
+
 export function browserFailure(error, stage = 'unknown') {
   const kind = error?.name === 'AssertionError' ? 'assertion' : 'operation';
   const location = typeof error?.stack === 'string'
@@ -508,7 +525,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     const privateSubnet = `10.${128 + (parseInt(runID.slice(0, 2), 16) % 64)}.${parseInt(runID.slice(2, 4), 16)}.0/24`;
     const network = createOwnedDockerResource('network', ['--label', 'ldp.task=7.5', ...(internal ? ['--internal', '--subnet', privateSubnet] : []), name], runID, lifecycle);
     cleanup.push(() => removeOwnedDockerResource(network, lifecycle));
-    const container = async (suffix, ports, image, args = [], environment = {}) => {
+    const container = async (suffix, ports, image, args = [], environment = {}, files = []) => {
       // The existing lifecycle restart test admits only this explicit broker
       // name/label. Never reuse it, or register cleanup before creation succeeds.
       const restartBroker = integration && suffix === 'nats';
@@ -522,14 +539,43 @@ export async function startPortalServices({ integration = false, lifecycle, inte
         ...(internal ? [] : ports.flatMap((port, index) => ['--publish', `127.0.0.1:${hostPorts[index]}:${port}`])),
         ...Object.entries(environment).flatMap(([key, value]) => ['--env', `${key}=${value}`]), image, ...args], runID, lifecycle);
       cleanup.push(() => removeOwnedDockerResource(owned, lifecycle));
+      for (const [source, destination] of files) operation(['cp', source, `${owned.id}:${destination}`]);
       operation(['start', owned.id]);
-      const [state] = JSON.parse(operation(['inspect', owned.id]).stdout);
       // Internal-only Docker networks need no host bindings; Docker Desktop may
       // report null even if a caller attempts --publish. Use only private handles.
+      // A successful start can precede publication of the inspect port mapping.
+      // Poll only this owned ID; never replace a failed service or relax binding
+      // validation while waiting for Docker's network state to become visible.
+      let state;
+      await waitFor(() => {
+        [state] = JSON.parse(operation(['inspect', owned.id]).stdout);
+        assert.equal(state.Id, owned.id, 'Docker startup ownership ID changed');
+        if (!state.State || ['exited', 'dead', 'removing'].includes(state.State.Status)) {
+          let output;
+          try {
+            const logs = operation(['logs', '--tail', '40', owned.id], true);
+            if (logs.status === 0) output = logs.stdout + logs.stderr;
+          } catch { /* Unknown logs remain unavailable; never emit raw Docker errors. */ }
+          const summary = disposableServiceFailure(suffix, state.State, output);
+          console.error(JSON.stringify(summary));
+          assert.fail(`Disposable ${suffix} stopped before publishing ports`);
+        }
+        if (!state.State.Running) return false;
+        return internal || ports.every((port) => {
+          const bindings = state.NetworkSettings?.Ports?.[`${port}/tcp`];
+          if (bindings == null) return false;
+          assert(Array.isArray(bindings), 'Invalid disposable port bindings');
+          return bindings.length > 0;
+        });
+      }, `disposable ${suffix} port bindings`, 10_000, lifecycle);
       const exposed = internal ? {} : Object.fromEntries(ports.map((port, index) => {
-        const [binding] = state.NetworkSettings.Ports[`${port}/tcp`];
+        const bindings = state.NetworkSettings.Ports[`${port}/tcp`];
+        assert.equal(bindings.length, 1, 'Disposable port has multiple bindings');
+        const [binding] = bindings;
         assert.equal(binding.HostIp, '127.0.0.1');
-        if (restartBroker) assert.equal(Number(binding.HostPort), hostPorts[index]);
+        assert(/^\d+$/.test(binding.HostPort) && Number(binding.HostPort) > 0 &&
+          Number(binding.HostPort) <= 65535, 'Invalid disposable host port');
+        if (hostPorts[index]) assert.equal(Number(binding.HostPort), hostPorts[index]);
         return [port, Number(binding.HostPort)];
       }));
       return { id, containerID: owned.id, ports: exposed };
@@ -543,7 +589,34 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     const redisReplica = contactFaults ? await container('redis-replica', [6379], 'redis:7-alpine', [
       'redis-server', '--save', '', '--appendonly', 'no', '--replicaof', redis.id, '6379',
     ]) : undefined;
-    const nats = await container('nats', [4222, 8222], 'nats:2.10-alpine', ['-js', '-sd', '/data', '-m', '8222']);
+    // Synthetic workload credentials exist only on this owned integration broker.
+    // Existing integration controllers keep their anonymous fixture access; the
+    // explicitly authenticated publisher has only one audit subject and replies.
+    let natsFiles = [], natsArgs = ['-js', '-sd', '/data', '-m', '8222'];
+    // NATS parses environment substitutions as configuration values. Bare hex
+    // can be interpreted as a number (for example, a leading digit and "e").
+    // Keep all 192 random bits and force a string token with a fixed prefix.
+    const intentPassword = integration ? `fixture_${randomBytes(24).toString('hex')}` : undefined;
+    if (integration) {
+      const directory = await mkdtemp(resolve(tmpdir(), 'identity-intent-broker-'));
+      cleanup.push(() => rm(directory, { recursive: true, force: true }));
+      const filename = resolve(directory, 'nats.conf');
+      await writeFile(filename, `no_auth_user: controller
+authorization {
+  users: [
+    { user: controller }
+    { user: security_publisher, password: $NATS_INTENT_PASSWORD, permissions: {
+      publish: { allow: ["identity.audit.logs"] }
+      subscribe: { allow: ["_INBOX.>"] }
+    } }
+  ]
+}
+`, { mode: 0o644 });
+      natsFiles = [[filename, '/intent-test.conf']];
+      natsArgs = [...natsArgs, '-c', '/intent-test.conf'];
+    }
+    const nats = await container('nats', [4222, 8222], 'nats:2.10-alpine', natsArgs,
+      integration ? { NATS_INTENT_PASSWORD: intentPassword } : {}, natsFiles);
     await waitFor(() => operation(['exec', postgres.id, 'pg_isready', '-h', '127.0.0.1', '-U', 'portal', '-d', database], true).status === 0, 'disposable PostgreSQL', 60_000, lifecycle);
     await waitFor(() => operation(['exec', redis.id, 'redis-cli', 'ping'], true).stdout.trim() === 'PONG', 'disposable Redis', 60_000, lifecycle);
     await waitFor(async () => {
@@ -653,6 +726,7 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       ...(redisReplica ? { T19A_REDIS_PROMOTED_URL: `redis://127.0.0.1:${redisReplica.ports[6379]}/0` } : {}),
       NATS_URL: `nats://127.0.0.1:${nats.ports[4222]}`,
       LIFECYCLE_TEST_NATS_CONTAINER: nats.id,
+      ...(integration ? { SECURITY_INTENT_TEST_NATS_URL: `nats://security_publisher:${intentPassword}@127.0.0.1:${nats.ports[4222]}` } : {}),
     } };
   } catch (error) {
     await close();
@@ -899,6 +973,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
   const lifecycle = acceptanceLifecycle();
   const waitForPortal = (check, description, timeout) => waitFor(check, description, timeout, lifecycle);
   const responseCounts = new Map();
+  const proxyFailures = new Map();
   const secrets = [];
   const routeReferences = new Set();
   const legalReferences = { accounts: new Set(), holds: new Set() };
@@ -928,6 +1003,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     if (!starting) void close().catch(() => console.error('Disposable portal interrupted; cleanup did not certify success.'));
   }, { once: true });
   const diagnostics = () => {
+    console.error(JSON.stringify({ check: 'owned-proxy-failures', counts: Object.fromEntries(proxyFailures) }));
     console.error('Public API response counts:', redactFixtureSecrets(JSON.stringify(Object.fromEntries(responseCounts)), secrets));
     for (const { label, child, output } of children) {
       // Unknown server errors can include narratives, SQL parameters or headers
@@ -1159,6 +1235,10 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           timeout: 15_000,
         },
         (result) => {
+          if (!api && path.startsWith('/_next/') && result.statusCode >= 400) {
+            const kind = `next-resource-http-${[400,401,403,404,500,502,503,504].includes(result.statusCode) ? result.statusCode : 'other'}`;
+            proxyFailures.set(kind, (proxyFailures.get(kind) || 0) + 1);
+          }
           if (api) {
             const summary = `${request.method} ${portalRoute(path)} ${result.statusCode}`;
             responseCounts.set(summary, (responseCounts.get(summary) || 0) + 1);
@@ -1187,7 +1267,11 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         }
       );
       upstream.on('timeout', () => upstream.destroy());
-      upstream.on('error', () => {
+      upstream.on('error', (error) => {
+        const scope = api ? 'api' : path.startsWith('/_next/') ? 'next-resource' : 'next-document';
+        const code = ['ECONNRESET','ECONNREFUSED','EPIPE','ETIMEDOUT'].includes(error?.code) ? error.code : 'other';
+        const kind = `${scope}-${code}`;
+        proxyFailures.set(kind, (proxyFailures.get(kind) || 0) + 1);
         if (!response.headersSent)
           response.writeHead(502, { 'Cache-Control': 'private, no-store' });
         response.end();
@@ -1335,6 +1419,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           public.private_profile,public.contact_verification_evidence,public.deletion_requests,
           public.deletion_notifications,public.first_passkey_enrollment_action_proofs TO portal_contact_fixture_api;
         GRANT SELECT,INSERT ON public.event_outbox TO portal_contact_fixture_api;
+        GRANT EXECUTE ON FUNCTION public.enqueue_security_change(uuid,text,text,timestamptz),public.security_enqueue_ready(text) TO portal_contact_fixture_api;
+        INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('portal_contact_fixture_api','${storeEnv.AUDIT_SUBJECT || 'identity.audit.logs'}','enqueue');
         GRANT USAGE,SELECT ON SEQUENCE public.account_auth_epoch_seq TO portal_contact_fixture_api;
         ${admin ? `GRANT SELECT ON public.legal_governance_baseline,public.legal_governance_policies,
           public.audit_log_chain,public.audit_log_head,public.mvp_audit_logs,public.security_ledger_chain,
@@ -1378,6 +1464,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         CREATE ROLE session_fixture_cleanup LOGIN NOINHERIT;
         ALTER DATABASE "${database}" SET identity.session_configuration_v1='${digest.stdout.trim()}';
         ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}`);
+      services.sqlControl.query("INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('session_fixture_api','identity.audit.logs','enqueue')");
       fixtureDB.username='session_fixture_api'; fixtureDB.password=password;
       apiEnvironment.DATABASE_URL=fixtureDB.href;
       secrets.push(password,fence,fixtureDB.href);

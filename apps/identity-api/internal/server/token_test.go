@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/clients"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
@@ -772,5 +775,55 @@ func TestTokenEndpointRejectsUnlinkedCodeIssuance(t *testing.T) {
 		if _, err := svc.IssueCodeContext(context.Background(), data); !errors.Is(err, session.ErrAccountIneligible) {
 			t.Fatalf("unlinked code issuance accepted: %v", err)
 		}
+	}
+}
+
+// The response principal is authoritative; request grant type and UUID shape
+// must never convert a workload into a human account.
+func TestTokenAuditRequiresAuthoritativeHumanPrincipal(t *testing.T) {
+	account := uuid.NewString()
+	for _, tc := range []struct {
+		name, principal, subject, requestGrant string
+		human                                  bool
+	}{
+		{"user", token.PrincipalUser, account, token.GrantAuthorizationCode, true},
+		{"refresh", token.PrincipalUser, account, token.GrantRefreshToken, true},
+		{"request cannot change principal", token.PrincipalUser, account, token.GrantClientCredentials, true},
+		{"client UUID", token.PrincipalClient, account, token.GrantAuthorizationCode, false},
+		{"client without subject", token.PrincipalClient, "", token.GrantClientCredentials, false},
+		{"unknown principal", "", account, token.GrantAuthorizationCode, false},
+		{"invalid principal", "unsupported", account, token.GrantAuthorizationCode, false},
+		{"missing account", token.PrincipalUser, "", token.GrantAuthorizationCode, false},
+		{"zero account", token.PrincipalUser, uuid.Nil.String(), token.GrantAuthorizationCode, false},
+		{"malformed account", token.PrincipalUser, "private@example.test", token.GrantAuthorizationCode, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &webAuthnNameAudit{}
+			s := &Server{deps: Deps{AuditRecorder: recorder}, logger: slog.New(slog.DiscardHandler)}
+			req := httptest.NewRequest(http.MethodPost, "/oauth2/token", nil)
+			req.PostForm = url.Values{"grant_type": {tc.requestGrant}}
+			response := &token.Response{PrincipalType: tc.principal, Subject: tc.subject, ClientID: account, Scope: "openid"}
+			s.recordTokenIssued(req, response)
+			if len(recorder.events) != 1 {
+				t.Fatal("issued fact was lost")
+			}
+			event := recorder.events[0]
+			if event.EventType != audit.EventTokenIssued || event.ActionStatus != audit.StatusSuccess {
+				t.Fatal("issued event changed")
+			}
+			if tc.human {
+				if event.Security == nil || event.SubjectID == nil || event.SubjectID.String() != account || event.ActorID.String() != account || event.Security.AccountRef.String() != account {
+					t.Fatal("human attribution lost")
+				}
+			} else if event.Security != nil || event.SubjectID != nil || event.ActorID != uuid.Nil {
+				t.Fatal("fabricated human attribution")
+			}
+			wire := httptest.NewRecorder()
+			writeJSON(wire, http.StatusOK, response)
+			raw := wire.Body.String()
+			if strings.Contains(raw, account) || strings.Contains(raw, "principal") || strings.Contains(raw, "subject") {
+				t.Fatal("internal attribution leaked to token response")
+			}
+		})
 	}
 }

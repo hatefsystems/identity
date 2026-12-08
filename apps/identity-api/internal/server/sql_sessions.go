@@ -294,6 +294,9 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 			if n != 1 {
 				return session.ErrNoSession
 			}
+			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), row.Account, row.Account, "authority", row.Version, map[string]string{"operation": "revoked"}); err != nil {
+				return err
+			}
 		case r.URL.Path == "/api/v1/users/me/sessions":
 			digest := session.AuthorityDigest()
 			entries, e := q.ListLiveNormalSessions(ctx, db.ListLiveNormalSessionsParams{Account: row.Account, Version: row.Version, RulesHash: digest[:]})

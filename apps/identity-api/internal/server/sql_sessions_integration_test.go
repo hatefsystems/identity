@@ -52,6 +52,9 @@ func sessionRoleFixture(t *testing.T, f *realLoginFixture) (apiDSN, cleanupDSN s
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
+			if _, err := f.pool.Exec(f.ctx, "DELETE FROM security_intent_access WHERE role_name=$1", role); err != nil {
+				t.Error("could not retire owned session capability")
+			}
 			if _, err := f.pool.Exec(f.ctx, "DROP OWNED BY "+quoted+"; DROP ROLE "+quoted); err != nil {
 				t.Error("could not retire owned session test login", err)
 			}
@@ -72,6 +75,9 @@ func sessionRoleFixture(t *testing.T, f *realLoginFixture) (apiDSN, cleanupDSN s
 	}
 	sql := strings.NewReplacer(`:"api_role"`, pgx.Identifier{api}.Sanitize(), `:"cleanup_role"`, pgx.Identifier{cleanup}.Sanitize()).Replace(string(grants))
 	if _, err = f.pool.Exec(f.ctx, sql); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES($1,'identity.audit.logs','enqueue')", api); err != nil {
 		t.Fatal(err)
 	}
 	digest := session.InstallationDigest(f.browser.origin, "identity.example", "required", "150ms", "true", bytes.Repeat([]byte{9}, 32), bytes.Repeat([]byte{7}, 32))
@@ -353,6 +359,27 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	second := signIn(s2, user)
 	if second.Code != 204 || second.Header().Get(portalSessionHeader) == sid {
 		t.Fatalf("independent login %d", second.Code)
+	}
+	// Failure of the mandatory reserved intent must restore explicit revocation.
+	if _, err := f.pool.Exec(f.ctx, `CREATE FUNCTION session_intent_fixture_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic mandatory intent failure'; END $$;
+CREATE TRIGGER session_intent_fixture_failure BEFORE INSERT ON event_outbox FOR EACH ROW WHEN (NEW.security_change) EXECUTE FUNCTION session_intent_fixture_failure()`); err != nil {
+		t.Fatal(err)
+	}
+	if r := sqlRequest(t, s1, f.browser, "DELETE", "/api/v1/users/me/sessions/"+second.Header().Get(portalSessionHeader), nil, cookie, sid, false); r.Code != 503 || len(r.Result().Cookies()) != 0 {
+		t.Fatal("failed revocation intent released success or session invalidation")
+	}
+	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, second.Result().Cookies()[0], "", false); r.Code != 200 {
+		t.Fatal("failed intent committed revocation")
+	}
+	if r := signIn(s2, user); r.Code != 503 || r.Header().Get("Set-Cookie") != "" || r.Header().Get(portalSessionHeader) != "" {
+		t.Fatal("failed issuance intent released authority")
+	}
+	var normalCount int
+	if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", user.user.ID).Scan(&normalCount); err != nil || normalCount != 2 {
+		t.Fatal("failed issuance retained normal authority", err)
+	}
+	if _, err := f.pool.Exec(f.ctx, "DROP TRIGGER session_intent_fixture_failure ON event_outbox; DROP FUNCTION session_intent_fixture_failure()"); err != nil {
+		t.Fatal(err)
 	}
 	if r := sqlRequest(t, s1, f.browser, "DELETE", "/api/v1/users/me/sessions/"+second.Header().Get(portalSessionHeader), nil, cookie, sid, false); r.Code != 204 {
 		t.Fatalf("owner revocation %d", r.Code)

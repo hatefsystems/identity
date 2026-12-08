@@ -97,7 +97,7 @@ A cell that did not restore that artifact is not equivalent.
 | SQL vet                                                      | `quality`, step "Vet sqlc queries"                                                                                    | `npm exec -- nx run identity-api:sqlc-vet --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Protobuf lint                                                | `quality`, step "Lint canonical protobuf contracts"                                                                   | `npm exec -- nx run schemas:lint --skipNxCache`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Generated-code reproducibility                               | `quality`, step "Check generated-code reproducibility"                                                                | `schemas:generate` and `identity-api:sqlc-generate`, twice, then `diff -ru`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| API, admin, geography, migrate, lifecycle, and worker builds | `quality`, the five build steps after integration-tagged lint                                                         | `npm exec -- nx run identity-api:build --skipNxCache`; `npm exec -- nx run-many -t build-admin-audit-publisher,build-admin-roles,build-admin-legal -p identity-api --skipNxCache`; `npm exec -- nx run-many -t build-geography,build-migrate -p identity-api --skipNxCache --parallel=1`; `npm exec -- nx run identity-api:build-lifecycle-publisher --skipNxCache`; `npm exec -- nx run-many -t build-audit-signer,build-purge-worker,build-security-ledger-purge,build-deletion-notifier,build-registration-cleanup -p identity-api --skipNxCache --parallel=1` |
+| API, admin, geography, migrate, lifecycle, and worker builds | `quality`, the five build steps after integration-tagged lint                                                         | `npm exec -- nx run identity-api:build --skipNxCache`; `npm exec -- nx run-many -t build-admin-audit-publisher,build-admin-roles,build-admin-legal -p identity-api --skipNxCache`; `npm exec -- nx run-many -t build-geography,build-migrate -p identity-api --skipNxCache --parallel=1`; `npm exec -- nx run identity-api:build-lifecycle-publisher --skipNxCache`; `npm exec -- nx run-many -t build-audit-signer,build-purge-worker,build-security-ledger-purge,build-deletion-notifier,build-registration-cleanup,build-security-intent -p identity-api --skipNxCache --parallel=1` |
 | API image and credential-free entrypoint smoke               | `quality`, steps "Build non-root runtime image" and "Smoke-test packaged maintenance entrypoints without credentials" | `docker build` of `apps/identity-api/Dockerfile`, then `node .github/scripts/smoke-image.mjs api identity-api:ci`                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Eight integration suites, including retention                | `integration-cell`                                                                                                    | `npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/portal-harness.mjs" --integration-target=<target>`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Exact eight-suite inventory                                  | `security-db`                                                                                                         | `node .github/scripts/acceptance-report.mjs aggregate integration "$RUNNER_TEMP/integration-evidence" "$RUNNER_TEMP/integration-aggregate.json"`                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -206,27 +206,47 @@ The workflow triggers are `pull_request`, `push` to `main`, tags matching
 `v*`, and `workflow_dispatch`. A push to a task branch does not start it
 unless an open pull request makes GitHub send `pull_request`.
 
-- When a pull request is already open, use the run GitHub starts. Its checkout
-  is the synthetic merge commit. Accept it only when `gh run view <id> --json headSha`
-  is that merge commit and
-  `gh api repos/hatefsystems/identity/commits/<headSha> --jq '.parents[].sha'`
-  lists the expected base first and the pushed SHA second.
-- When no run will test the pushed SHA, dispatch the existing workflow:
+- When a pull request is already open, use its automatic `pull_request` run.
+  Match the workflow, repository, PR, head branch, and pushed head SHA. The
+  run API's `headSha` identifies the PR head; it is not proof of the checked-out
+  merge revision. The current workflow checks out the synthetic merge commit.
+  Read that tested revision from the source-bound acceptance artifacts, then
+  verify with `gh api repos/hatefsystems/identity/commits/<tested-revision> --jq '.parents[].sha'`
+  that its parents are the expected base first and the pushed head second.
+  Record both the pushed head and tested merge revision. Preserve all source,
+  generated-artifact, inventory, and teardown checks.
+- Allow for event-delivery delay and query existing runs again before deciding
+  no automatic run exists. A queued, pending, failed, or approval-blocked run,
+  missing artifacts, or the distinction between head and merge SHAs does not
+  justify a duplicate manual run. Diagnose or rerun the existing run's failed
+  jobs when appropriate; do not dispatch another workflow to bypass a failure
+  or approval requirement.
+- This workflow binds generated inputs, API images and acceptance reports to
+  `github.run_attempt`. A failed-job-only retry would mix attempts or lack the
+  current attempt's inputs. For a justified infrastructure retry, rerun the
+  entire existing run with `gh run rerun "$RUN_ID"`; keep the same run ID and
+  regenerate every dependent artifact on the new attempt. Do not rename older
+  artifacts, relabel their attempt, or weaken identity checks to reuse them.
+- Only when no eligible run exists and no automatic run will test the pushed
+  change (for example, a task branch without an open PR), dispatch the existing
+  workflow once:
 
 ```bash
 gh workflow run "Identity API" --ref "<task-branch>"
 ```
 
-Find the new run with:
+Find the automatic run, or the fallback dispatch when required, with:
 
 ```bash
 gh run list --workflow "Identity API" --branch "<task-branch>" --json databaseId,headSha,event,status,url,createdAt --limit 10
 ```
 
-Watch the run whose `headSha` is the pushed SHA and whose event is
-`workflow_dispatch`. Opening a pull request only to start CI needs separate
-authorization. If dispatch is unavailable, report that blocker and leave the
-branch unmerged.
+Watch the selected automatic `pull_request` run for the pushed head. For a
+fallback `workflow_dispatch`, require its `headSha` and tested artifact
+revision to equal the pushed SHA. If a dispatch response is lost, query runs
+before retrying; do not submit a second dispatch blindly. Opening a pull
+request only to start CI needs separate authorization. If dispatch is
+unavailable, report that blocker and leave the branch unmerged.
 
 `gh` 2.45.0 supports `--interval` and `--exit-status` and does not support
 `--compact`. Check `gh run watch --help` and add `--compact` only when it is

@@ -497,7 +497,7 @@ func (tx faultTx) Commit(ctx context.Context) error {
 }
 
 func TestContactManagerRealRollbackAfterEveryWriteAndSpentOwnershipIntegration(t *testing.T) {
-	for _, statement := range []string{"SetUserEmailIfAuthorized", "PutContactVerificationEvidence", "RevokeUserCredentials", "InsertLifecycleEvent", "ConsumeContactChangeAttempt"} {
+	for _, statement := range []string{"SetUserEmailIfAuthorized", "PutContactVerificationEvidence", "RevokeUserCredentials", "InsertLifecycleEvent", "ConsumeContactChangeAttempt", "EnqueueSecurityChange"} {
 		t.Run(statement, func(t *testing.T) {
 			f := realManager(t, true)
 			destination := uuid.NewString() + "@rollback.invalid"
@@ -513,6 +513,10 @@ func TestContactManagerRealRollbackAfterEveryWriteAndSpentOwnershipIntegration(t
 			}
 			if after := f.load(t); !reflect.DeepEqual(before, after) || f.intentCount(t) != 0 {
 				t.Fatal("failed write did not restore user timestamps/versions/lifecycle")
+			}
+			var intents int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", f.user.ID.String()).Scan(&intents); err != nil || intents != 0 {
+				t.Fatal("failed mutation retained audit intent", err)
 			}
 			proofAfter, err := contactproof.Read(f.ctx, db.New(f.pool), f.service.deps.Cipher, f.user.ID, "email")
 			if err != nil || !reflect.DeepEqual(proofBefore, proofAfter) {

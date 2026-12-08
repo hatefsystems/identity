@@ -25,16 +25,26 @@ import {
   clean,
   newContext,
   noJavaScript,
+  portalDocumentState,
   visit,
 } from './web-portal.browser.mjs';
 
 const sessionRoute = '/api/v1/users/me';
 const loginRoute = '/api/v1/auth/login';
-const ready = (page) => page.getByTestId('portal-ready').waitFor();
+const ready = async (page) => {
+  try {
+    await page.getByTestId('portal-ready').waitFor();
+  } catch (error) {
+    const state = await page.evaluate(portalDocumentState).catch(() => null);
+    console.error(JSON.stringify({ check: 'sql-session-document', state }));
+    throw error;
+  }
+};
 const fixtureAccount = (harness) =>
   harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
 
 async function mfaCompletion(browser, harness, locale, account, uncertain, loseRedis = false) {
+  console.log(JSON.stringify({ sqlSessionStage: 'mfa-primary', locale, uncertain, loseRedis }));
   setBrowserLocale(locale);
   const { context, observed } = await newContext(browser, harness);
   let redisDown = false;
@@ -116,22 +126,48 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
     } else {
       await page.waitForURL(harness.origin + '/dashboard');
       await ready(page);
+      console.log(JSON.stringify({ sqlSessionStage: 'mfa-api-restart', locale }));
       await harness.restartAPIs();
       await page.reload();
       await ready(page);
+      console.log(JSON.stringify({ sqlSessionStage: 'mfa-db-down', locale }));
+      const priorDocument = await page.evaluate(() => performance.timeOrigin);
+      const faultResponses = [];
+      const recordFaultResponse = (response) => {
+        if (new URL(response.url()).pathname !== sessionRoute || faultResponses.length >= 12) return;
+        const method = response.request().method();
+        if (method === 'HEAD' || method === 'GET')
+          faultResponses.push({ method, status: response.status() });
+      };
+      page.on('response', recordFaultResponse);
       harness.sqlControl.setDatabase(false);
       try {
         const unavailable = page.waitForResponse(
           (r) => r.request().method() === 'HEAD' && r.status() === 503
         );
-        await page.reload();
-        await unavailable;
+        unavailable.catch(() => {});
+        const documentResponse = await page.reload();
+        try {
+          await unavailable;
+        } catch (error) {
+          const state = await page.evaluate(portalDocumentState).catch(() => null);
+          const documentChanged = await page
+            .evaluate((prior) => performance.timeOrigin !== prior, priorDocument)
+            .catch(() => null);
+          console.error(JSON.stringify({
+            check: 'sql-mfa-denial', locale, documentChanged,
+            documentStatus: documentResponse?.status() ?? null, state, responses: faultResponses,
+          }));
+          throw error;
+        }
         await withheld(page, observed);
       } finally {
+        page.off('response', recordFaultResponse);
         harness.sqlControl.setDatabase(true);
         await harness.waitForAPIs();
       }
       await page.reload();
+      console.log(JSON.stringify({ sqlSessionStage: 'mfa-db-recovered', locale }));
       await ready(page);
     }
     await Promise.all(interceptions);
@@ -146,6 +182,7 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
 }
 
 async function passkeyMFA(browser, harness, locale, account) {
+  console.log(JSON.stringify({ sqlSessionStage: 'passkey-mfa', locale }));
   setBrowserLocale(locale);
   const { context, observed } = await newContext(browser, harness);
   try {

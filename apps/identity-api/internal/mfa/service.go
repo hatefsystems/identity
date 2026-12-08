@@ -1,6 +1,7 @@
 package mfa
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
@@ -773,8 +775,31 @@ func (s *Service) runInTx(ctx context.Context, userID uuid.UUID, fn func(context
 	if err := pglock.LockAccount(ctx, tx, userID); err != nil {
 		return fmt.Errorf("mfa: lock subject: %w", err)
 	}
+	q := db.New(tx)
+	before, err := q.GetUserByIDForUpdate(ctx, userID)
+	if err != nil {
+		return err
+	}
 	if err := fn(ctx, db.New(tx), tx, authority); err != nil {
 		return err
+	}
+	after, err := q.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	operation := ""
+	switch {
+	case !before.IsMfaEnabled && after.IsMfaEnabled:
+		operation = "enabled"
+	case before.IsMfaEnabled && !after.IsMfaEnabled:
+		operation = "disabled"
+	case before.IsMfaEnabled && after.IsMfaEnabled && !bytes.Equal(before.MfaTotpSecretEncrypted, after.MfaTotpSecretEncrypted):
+		operation = "replaced"
+	}
+	if operation != "" {
+		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), userID, userID, "totp", after.AuthVersion, map[string]string{"operation": operation}); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %v", ErrOutcomeUnknown, err)

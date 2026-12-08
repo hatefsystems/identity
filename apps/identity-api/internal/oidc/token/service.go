@@ -143,7 +143,7 @@ func (c Config) withDefaults() Config {
 
 // Response is the successful token endpoint JSON payload (RFC 6749 §5.1).
 //
-// Subject and ClientID are transport-only: they are how the HTTP layer learns who
+// PrincipalType, Subject and ClientID are transport-only: they are how the HTTP layer learns who
 // the grant was for so it can emit the audit/ledger event, and they carry `json:"-"`
 // so they never reach the wire. Returning them beats re-parsing the issued JWT,
 // which would mean verifying our own signature to recover a value we just had.
@@ -155,6 +155,9 @@ type Response struct {
 	IDToken      string `json:"id_token,omitempty"`
 	Scope        string `json:"scope,omitempty"`
 
+	// PrincipalType comes from the committed grant, never from request fields or
+	// UUID shape. Only PrincipalUser permits human audit attribution.
+	PrincipalType string `json:"-"`
 	// Subject is the users.id the tokens were issued for. It is empty for the
 	// client_credentials grant, where the token's sub is the client acting on its
 	// own behalf and no user account exists — so that grant produces an audit row
@@ -362,14 +365,15 @@ func (s *Service) exchangeAuthorizationCode(ctx context.Context, form url.Values
 		}
 
 		return &Response{
-			AccessToken:  accessToken,
-			TokenType:    tokenType,
-			ExpiresIn:    expires.Unix() - now.Unix(),
-			RefreshToken: refreshToken,
-			IDToken:      idToken,
-			Scope:        data.Scope,
-			Subject:      data.UserID,
-			ClientID:     clientID,
+			AccessToken:   accessToken,
+			TokenType:     tokenType,
+			ExpiresIn:     expires.Unix() - now.Unix(),
+			RefreshToken:  refreshToken,
+			IDToken:       idToken,
+			Scope:         data.Scope,
+			PrincipalType: PrincipalUser,
+			Subject:       data.UserID,
+			ClientID:      clientID,
 		}, nil
 	})
 }
@@ -467,13 +471,14 @@ func (s *Service) exchangeRefreshToken(ctx context.Context, form url.Values) (*R
 		}
 
 		return &Response{
-			AccessToken:  accessToken,
-			TokenType:    tokenType,
-			ExpiresIn:    expires.Unix() - now.Unix(),
-			RefreshToken: newRefreshToken,
-			Scope:        data.Scope,
-			Subject:      data.UserID,
-			ClientID:     data.ClientID,
+			AccessToken:   accessToken,
+			TokenType:     tokenType,
+			ExpiresIn:     expires.Unix() - now.Unix(),
+			RefreshToken:  newRefreshToken,
+			Scope:         data.Scope,
+			PrincipalType: PrincipalUser,
+			Subject:       data.UserID,
+			ClientID:      data.ClientID,
 		}, nil
 	})
 	// Do not reenter the account row lock from inside WithActive's callback.
@@ -551,10 +556,11 @@ func (s *Service) exchangeClientCredentials(ctx context.Context, form url.Values
 	}
 
 	return &Response{
-		AccessToken: accessToken,
-		TokenType:   tokenType,
-		ExpiresIn:   expires.Unix() - now.Unix(),
-		Scope:       scope,
+		AccessToken:   accessToken,
+		TokenType:     tokenType,
+		ExpiresIn:     expires.Unix() - now.Unix(),
+		Scope:         scope,
+		PrincipalType: PrincipalClient,
 		// Subject stays empty on purpose: see Response.Subject.
 		ClientID: client.ID,
 	}, nil

@@ -172,7 +172,7 @@ WHERE n.nspname='public' AND p.proname='advance_chain_head'`).Scan(&secdef, &pin
 		case "signer":
 			mustExec(t, ctx, admin, "GRANT INSERT ON public.security_event_ledger,public.security_ledger_chain TO "+quoted)
 			mustExec(t, ctx, admin, "GRANT USAGE ON SEQUENCE public.security_ledger_chain_seq TO "+quoted)
-			mustExec(t, ctx, admin, "GRANT EXECUTE ON FUNCTION public.advance_chain_head(text,bigint,bigint,bigint,bigint) TO "+quoted)
+			mustExec(t, ctx, admin, "GRANT EXECUTE ON FUNCTION public.advance_chain_head(text,bigint,bigint,bigint,bigint),public.record_security_inclusion(uuid,bigint,bytea),public.security_wire_conflict(uuid,bytea) TO "+quoted)
 		case "api":
 			mustExec(t, ctx, admin, "GRANT INSERT,UPDATE ON public.legal_holds TO "+quoted)
 		}
@@ -509,7 +509,7 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
 		return state
 	}
 	var history string
-	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]"
+	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]"
 	if err := f.admin.QueryRow(f.ctx, `SELECT jsonb_agg(version_id ORDER BY version_id)::text
 FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != nil || history != expectedHistory {
 		t.Fatalf("expected complete migration lineage %s, got %s: %v", expectedHistory, history, err)

@@ -26,6 +26,7 @@ import {
   integrationInvocation,
   acceptanceLifecycle,
   failureCategories,
+  disposableServiceFailure,
   firstPasskeyActionProof,
   legalCoordinateRequest,
   legalIdempotencyKey,
@@ -46,7 +47,7 @@ import {
 import { adminLocales, identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
 import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, startMailSink } from './portal-mail-sink.mjs';
 import { adminAppearance, adminBrowserLocales, adminEvidenceEnvironment, adminInvocation, adminWorktreeIdentity, observeAdminMarkers, observeLegalPrivacy, observeLegalWrites, observeStatusPatches, reviewAppearance, runAdminBrowser, visibleKeyboardStops } from './web-admin.browser.mjs';
-import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
+import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, portalDocumentState, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
 
 function testDirectory(prefix) {
   const parent = join(tmpdir(), 'kilo');
@@ -395,6 +396,53 @@ test('browser failures never print request headers, bodies or locator values', (
   const helperMessage = browserFailure(helperFailure, 'profile-sessions');
   assert.match(helperMessage, /at browser-localization\.mjs:187:9/);
   assert.doesNotMatch(helperMessage, /PRIVATE|cookie=|secret/);
+});
+
+test('document diagnostics expose only fixed markers and bounded counts, never private content', () => {
+  const privateValue = 'PRIVATE email=owner@example.test token=private-grant';
+  const button = { disabled: true, textContent: privateValue,
+    parentElement: { querySelectorAll: () => [{ textContent: privateValue }, {}] } };
+  const document = {
+    querySelector: (selector) => selector.includes('passkey-login') ? button : { textContent: privateValue },
+    readyState: 'complete', visibilityState: 'visible', hasFocus: () => true,
+    scripts: { length: 21, item: () => ({ src: privateValue }) },
+    cookie: privateValue, URL: privateValue, body: { textContent: privateValue },
+  };
+  const evaluate = (globals) => JSON.parse(JSON.stringify(runInNewContext(`(${portalDocumentState})()`, { document, ...globals })));
+  const state = evaluate({ next: { privateValue }, __next_f: [privateValue],
+    __sqlPrivateMount: true, __portalScriptErrors: 0, __portalRuntimeErrors: 2000,
+    __portalRejections: -1, __portalCsp: [privateValue, 'script-src-elem', 'script-src-elem'] });
+  assert.equal(state.present, true);
+  assert.equal(state.disabled, true);
+  assert.equal(state.pending, true);
+  assert.equal(state.privateMounted, true);
+  assert.equal(state.scripts, 21);
+  assert.equal(state.flightQueued, 1);
+  assert.equal(typeof state.flightConsumer, 'boolean');
+  assert.equal(state.runtimeErrors, 1000);
+  assert.equal(state.rejections, null);
+  assert.deepEqual(state.csp, ['script-src-elem']);
+  assert.doesNotMatch(JSON.stringify(state), /PRIVATE|owner@|private-grant|email=|token=/);
+
+  document.querySelector = () => null;
+  document.readyState = document.visibilityState = privateValue;
+  document.scripts.length = Infinity;
+  const unknown = evaluate({ next: null, __next_f: privateValue, __sqlPrivateMount: privateValue,
+    __portalScriptErrors: NaN, __portalRuntimeErrors: Infinity });
+  assert.equal(unknown.present, false);
+  assert.equal(unknown.disabled, null);
+  assert.equal(unknown.pending, false);
+  assert.equal(unknown.ready, 'unknown');
+  assert.equal(unknown.visibility, 'unknown');
+  assert.equal(unknown.scripts, null);
+  assert.equal(unknown.flightQueued, null);
+  assert.equal(unknown.flightConsumer, null);
+  assert.equal(unknown.privateMounted, null);
+  assert.equal(unknown.nextBootstrap, false);
+  assert.equal(unknown.scriptErrors, null);
+  assert.equal(unknown.runtimeErrors, null);
+  assert.deepEqual(unknown.csp, []);
+  assert.doesNotMatch(JSON.stringify(unknown), /PRIVATE|owner@|private-grant|email=|token=/);
 });
 
 test('portal response waits skip nonce challenges but expose real authentication failures', async () => {
@@ -756,11 +804,13 @@ test('portal evidence never certifies startup, assertion, cleanup, callback or p
   }
 });
 
-function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullBindings = false } = {}) {
+function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullBindings = false,
+  pendingBindings = 0, stoppedService, hostIP = '127.0.0.1', hostPort, extraBinding = false,
+  startupOutput = 'PRIVATE Docker diagnostic' } = {}) {
   const state = { created: [], started: [], removed: [], reservedPorts: 0, releasedPorts: 0, ownershipViolation: false, rejectedName: null, executions: [], fetches: 0, internal: false };
   const owned = new Set();
   const bindings = new Map();
-  const names = new Map(), labels = new Map();
+  const names = new Map(), labels = new Map(), inspections = new Map();
   let network;
   const result = (status = 0, stdout = '') => ({ status, stdout, stderr: status ? 'PRIVATE Docker diagnostic' : '' });
   t.mock.method(net, 'createServer', () => {
@@ -801,6 +851,8 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       assert.equal(args[args.indexOf('--network') + 1], network);
       assert(args.includes(`ldp.run=${network.slice('portal-browser-'.length)}`));
       assert(args.includes(name === 'admin-test-nats' ? 'ldp.task=6.3' : 'ldp.task=7.5'));
+      if (name === 'admin-test-nats') assert(args.some((arg) =>
+        /^NATS_INTENT_PASSWORD=fixture_[a-f0-9]{48}$/.test(arg)), 'Broker fixture credential must remain a string token with 192 random bits');
       const ports = {};
       for (let index = 0; index < args.length; index++) {
         if (args[index] !== '--publish') continue;
@@ -817,6 +869,15 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       state.created.push({ id: name, kind, operation: args[0], ports });
       return result(0, id);
     }
+    if (args[0] === 'cp') {
+      const [id, destination] = args[2].split(':');
+      assert(owned.has(id));
+      assert.equal(names.get(id), 'admin-test-nats');
+      assert.equal(destination, '/intent-test.conf');
+      assert(readFileSync(args[1], 'utf8').includes('publish: { allow: ["identity.audit.logs"] }'));
+      assert(!readFileSync(args[1], 'utf8').includes('nats://'));
+      return result();
+    }
     if (args[0] === 'start') {
       const id = args[1];
       assert(owned.has(id));
@@ -832,13 +893,24 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       }
       return result();
     }
+    if (args[0] === 'logs') {
+      assert(owned.has(args.at(-1)));
+      assert.deepEqual(args.slice(0, 3), ['logs', '--tail', '40']);
+      return result(0, startupOutput);
+    }
     if (args[0] === 'inspect' || (args[0] === 'network' && args[1] === 'inspect')) {
       const id = [...names].find(([id, name]) => id === args.at(-1) || name === args.at(-1))?.[0];
       assert(owned.has(id));
       if (args[0] === 'network') return result(0, JSON.stringify([{ Id: id, Labels: labels.get(id) }]));
-      const Ports = internalNullBindings ? Object.fromEntries([5432, 6379, 4222, 8222].map((port) => [`${port}/tcp`, null])) : Object.fromEntries(Object.entries(bindings.get(id)).map(([port, binding]) =>
-        [`${port}/tcp`, [{ HostIp: '127.0.0.1', HostPort: String(binding.actual) }]]));
-      return result(0, JSON.stringify([{ Id: id, Config: { Labels: labels.get(id) }, NetworkSettings: { Ports } }]));
+      const attempt = (inspections.get(id) || 0) + 1;
+      inspections.set(id, attempt);
+      const ready = attempt > pendingBindings;
+      const published = { HostIp: hostIP, HostPort: hostPort };
+      const Ports = internalNullBindings || !ready ? Object.fromEntries([5432, 6379, 4222, 8222].map((port) => [`${port}/tcp`, null])) : Object.fromEntries(Object.entries(bindings.get(id)).map(([port, binding]) =>
+        [`${port}/tcp`, [{ ...published, HostPort: hostPort ?? String(binding.actual) }, ...(extraBinding ? [published] : [])]]));
+      const stopped = names.get(id).split('-').at(-1) === stoppedService;
+      return result(0, JSON.stringify([{ Id: id, Config: { Labels: labels.get(id) },
+        State: { Running: !stopped, Status: stopped ? 'exited' : 'running', ExitCode: stopped ? 1 : 0, OOMKilled: false }, NetworkSettings: { Ports } }]));
     }
     if ((args[0] === 'container' || args[0] === 'network') && args[1] === 'ls') return result(0, [...owned].filter((id) => args[0] === 'network' ? names.get(id) === network : names.get(id) !== network).join('\n'));
     if (args[0] === 'exec') { assert([...names].some(([id, name]) => owned.has(id) && name === args[1])); state.executions.push(args); return result(0, 'PONG'); }
@@ -856,6 +928,65 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   return state;
+}
+
+test('owned services wait for delayed Docker bindings without recreating resources', async (t) => {
+  const state = mockPortalDocker(t, { pendingBindings: 2 });
+  const services = await startPortalServices({ integration: true });
+  try {
+    assert.equal(state.created.length, 3);
+    assert.equal(state.started.length, 3);
+    const broker = state.created.find(({ kind }) => kind === 'nats');
+    assert.equal(new URL(services.environment.NATS_URL).port, String(broker.ports[4222].actual));
+    assert.equal(state.reservedPorts, state.releasedPorts);
+  } finally { await services.close(); }
+  assert.deepEqual(state.removed, ['nats', 'redis', 'postgres', 'network']);
+  assert.equal(state.ownershipViolation, false);
+});
+
+test('stopped Docker service fails startup and retires only owned resources', async (t) => {
+  const state = mockPortalDocker(t, { pendingBindings: 2, stoppedService: 'postgres',
+    startupOutput: 'PRIVATE email=owner@example.invalid password=secret initdb: error: permission denied' });
+  const diagnostics = [];
+  t.mock.method(console, 'error', (value) => diagnostics.push(JSON.parse(value)));
+  await assert.rejects(startPortalServices(), /Disposable postgres stopped before publishing ports/);
+  assert.equal(diagnostics.length, 1);
+  assert.deepEqual(diagnostics[0], { check: 'disposable-service-startup', service: 'postgres',
+    status: 'exited', exitCode: 1, oomKilled: false, logs: 'available', categories: ['permission', 'initialization'] });
+  assert.doesNotMatch(JSON.stringify(diagnostics), /PRIVATE|owner@example|password|secret/);
+  assert.deepEqual(state.removed, ['postgres', 'network']);
+  assert.equal(state.ownershipViolation, false);
+});
+
+test('disposable startup diagnostics bound unknown fields and never return log content', () => {
+  const result = disposableServiceFailure('nats', { Status: 'PRIVATE', ExitCode: 999999, OOMKilled: 'PRIVATE' },
+    'PRIVATE nats://private:password@host resource temporarily unavailable');
+  assert.deepEqual(result, { check: 'disposable-service-startup', service: 'nats',
+    status: 'unknown', exitCode: null, oomKilled: null, logs: 'available', categories: ['resource'] });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|nats:\/\/|password/);
+  assert.equal(disposableServiceFailure('redis', {}, undefined).logs, 'unavailable');
+  assert.throws(() => disposableServiceFailure('PRIVATE', {}, ''), /Unknown disposable service/);
+});
+
+test('pending Docker bindings obey the lifecycle deadline and still clean up', async (t) => {
+  const state = mockPortalDocker(t, { pendingBindings: Infinity });
+  let checks = 0;
+  const lifecycle = { check(teardown) { if (!teardown && ++checks > 5) throw new Error('Fixture deadline reached'); },
+    remaining() { return 1000; } };
+  await assert.rejects(startPortalServices({ lifecycle }), /Fixture deadline reached/);
+  assert.deepEqual(state.removed, ['postgres', 'network']);
+  assert.equal(state.ownershipViolation, false);
+});
+
+for (const [label, options] of [['non-loopback', { hostIP: '0.0.0.0' }],
+  ['invalid port', { hostPort: '0' }], ['multiple bindings', { extraBinding: true }],
+  ['changed explicit port', { hostPort: '40000' }]]) {
+  test(`Docker startup rejects ${label} bindings and preserves owned cleanup`, async (t) => {
+    const state = mockPortalDocker(t, options);
+    await assert.rejects(startPortalServices({ sqlSessions: true }));
+    assert.deepEqual(state.removed, ['postgres', 'network']);
+    assert.equal(state.ownershipViolation, false);
+  });
 }
 
 test('internal browser services tolerate null Docker bindings and expose only private handles', async (t) => {

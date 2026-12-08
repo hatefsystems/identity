@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -746,6 +747,20 @@ func (s *Service) Complete(ctx context.Context, a Authority, body []byte) (Outco
 		clear(blob)
 		if err != nil {
 			return Outcome{}, ErrUnavailable
+		}
+	}
+	// The verified registration ceremony creates the authoritative human account
+	// and initial passkey/contact facts; no normal authority is issued here.
+	// Initial association/credential writes do not advance the newly allocated auth_version.
+	committedUser := user
+	if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), user.ID, user.ID, "passkey", committedUser.AuthVersion, map[string]string{"operation": "added"}); err != nil {
+		return Outcome{}, ErrUnavailable
+	}
+	for _, channel := range []string{"email", "mobile"} {
+		for _, operation := range []string{"added", "verified"} {
+			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), user.ID, user.ID, "contact", committedUser.AuthVersion, map[string]string{"channel": channel, "operation": operation}); err != nil {
+				return Outcome{}, ErrUnavailable
+			}
 		}
 	}
 	completed, err := s.deps.Store.Complete(ctx, tx, attempt, user.ID, fingerprint)

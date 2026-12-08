@@ -855,3 +855,11 @@ func TestSignerGracefulShutdown(t *testing.T) {
 		t.Error("expected advisory lock to be released on shutdown")
 	}
 }
+
+func (s *fakeStore) RecordSecurityInclusion(context.Context, db.RecordSecurityInclusionParams) error {
+	return nil
+}
+
+func (s *fakeStore) SecurityWireConflict(context.Context, db.SecurityWireConflictParams) (bool, error) {
+	return false, nil
+}

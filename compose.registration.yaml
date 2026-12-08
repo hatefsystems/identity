@@ -45,6 +45,7 @@ services:
     entrypoint: [/bin/sh, /opt/registration/setup-cleanup.sh]
     environment:
       APP_ENV: development
+      AUDIT_SUBJECT: ${AUDIT_SUBJECT:-identity.audit.logs}
       PGHOST: postgres
       PGDATABASE: identity
       PGUSER: identity
@@ -56,6 +57,7 @@ services:
     volumes:
       - ./tools/docker/registration/setup-cleanup.sh:/opt/registration/setup-cleanup.sh:ro
       - ./apps/identity-api/db/roles/contact_admission.sql:/opt/registration/contact_admission.sql:ro
+      - ./apps/identity-api/db/roles/security_intent_enqueue.sql:/opt/registration/security_intent_enqueue.sql:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

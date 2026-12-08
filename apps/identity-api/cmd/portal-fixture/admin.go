@@ -387,6 +387,8 @@ func adminWorkerRoles(ctx context.Context, pool *pgxpool.Pool, runID, subject st
 				"GRANT UPDATE(id) ON users TO "+identifier,
 				"GRANT USAGE ON SEQUENCE audit_log_chain_seq, security_ledger_chain_seq TO "+identifier,
 				"GRANT EXECUTE ON FUNCTION advance_chain_head(text,bigint,bigint,bigint,bigint) TO "+identifier,
+				"GRANT EXECUTE ON FUNCTION public.record_security_inclusion(uuid,bigint,bytea),public.security_wire_conflict(uuid,bytea) TO "+identifier,
+				"INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('"+role+"','"+strings.ReplaceAll(subject, "'", "''")+"','sign')",
 			)
 		} else {
 			// Owner API/fixture writes remain unaffected. This real publisher login

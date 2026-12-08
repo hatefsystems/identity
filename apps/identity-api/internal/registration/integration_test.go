@@ -596,7 +596,7 @@ func TestRegistrationUsernameEquivalentBirthRaceOneAtomicOwner(t *testing.T) {
 		}
 	}
 	var users, claimed, credentials, receipts, intents int
-	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM users WHERE username_key IS NOT NULL),(SELECT count(*) FROM webauthn_credentials),(SELECT count(*) FROM registration_attempts WHERE state='completed'),(SELECT count(*) FROM event_outbox)`).Scan(&users, &claimed, &credentials, &receipts, &intents); err != nil || wins != 1 || users != 1 || claimed != 1 || credentials != 1 || receipts != 1 || intents != 1 {
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM users WHERE username_key IS NOT NULL),(SELECT count(*) FROM webauthn_credentials),(SELECT count(*) FROM registration_attempts WHERE state='completed'),(SELECT count(*) FROM event_outbox)`).Scan(&users, &claimed, &credentials, &receipts, &intents); err != nil || wins != 1 || users != 1 || claimed != 1 || credentials != 1 || receipts != 1 || intents != 6 {
 		t.Fatalf("race left partial account/ownership: wins=%d users=%d claimed=%d credentials=%d receipts=%d intents=%d err=%v", wins, users, claimed, credentials, receipts, intents, err)
 	}
 	var owner uuid.UUID
@@ -682,13 +682,13 @@ func TestRegistrationUsernameBirthVersusInitialAssignmentRace(t *testing.T) {
 		if users != 1 || credentials != 0 || receipts != 0 || intents != 0 {
 			t.Fatal("losing registration left partial durable birth")
 		}
-	} else if users != 2 || credentials != 1 || receipts != 1 || intents != 1 {
+	} else if users != 2 || credentials != 1 || receipts != 1 || intents != 6 {
 		t.Fatal("registration winner did not commit complete birth")
 	}
 }
 
 func TestRegistrationUsernameSQLBirthFailuresRollbackOwnership(t *testing.T) {
-	for _, stage := range []string{"account", "username", "credential", "receipt", "outbox"} {
+	for _, stage := range []string{"account", "username", "credential", "receipt", "outbox", "security_intent"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx, pool := registrationDatabase(t)
 			namespace := registrationUsernameNamespace(ctx, t, pool)
@@ -703,6 +703,8 @@ func TestRegistrationUsernameSQLBirthFailuresRollbackOwnership(t *testing.T) {
 				table, event, condition = "registration_attempts", "UPDATE", "NEW.state='completed'"
 			case "outbox":
 				table = "event_outbox"
+			case "security_intent":
+				table, condition = "event_outbox", "NEW.security_change"
 			}
 			registrationExec(ctx, t, pool, `CREATE FUNCTION registration_username_fixture_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture private username SQL failure'; END $$`)
 			registrationExec(ctx, t, pool, "CREATE TRIGGER registration_username_fixture_failure BEFORE "+event+" ON "+pgx.Identifier{table}.Sanitize()+" FOR EACH ROW WHEN ("+condition+") EXECUTE FUNCTION registration_username_fixture_failure()")
