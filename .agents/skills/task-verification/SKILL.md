@@ -206,27 +206,41 @@ The workflow triggers are `pull_request`, `push` to `main`, tags matching
 `v*`, and `workflow_dispatch`. A push to a task branch does not start it
 unless an open pull request makes GitHub send `pull_request`.
 
-- When a pull request is already open, use the run GitHub starts. Its checkout
-  is the synthetic merge commit. Accept it only when `gh run view <id> --json headSha`
-  is that merge commit and
-  `gh api repos/hatefsystems/identity/commits/<headSha> --jq '.parents[].sha'`
-  lists the expected base first and the pushed SHA second.
-- When no run will test the pushed SHA, dispatch the existing workflow:
+- When a pull request is already open, use its automatic `pull_request` run.
+  Match the workflow, repository, PR, head branch, and pushed head SHA. The
+  run API's `headSha` identifies the PR head; it is not proof of the checked-out
+  merge revision. The current workflow checks out the synthetic merge commit.
+  Read that tested revision from the source-bound acceptance artifacts, then
+  verify with `gh api repos/hatefsystems/identity/commits/<tested-revision> --jq '.parents[].sha'`
+  that its parents are the expected base first and the pushed head second.
+  Record both the pushed head and tested merge revision. Preserve all source,
+  generated-artifact, inventory, and teardown checks.
+- Allow for event-delivery delay and query existing runs again before deciding
+  no automatic run exists. A queued, pending, failed, or approval-blocked run,
+  missing artifacts, or the distinction between head and merge SHAs does not
+  justify a duplicate manual run. Diagnose or rerun the existing run's failed
+  jobs when appropriate; do not dispatch another workflow to bypass a failure
+  or approval requirement.
+- Only when no eligible run exists and no automatic run will test the pushed
+  change (for example, a task branch without an open PR), dispatch the existing
+  workflow once:
 
 ```bash
 gh workflow run "Identity API" --ref "<task-branch>"
 ```
 
-Find the new run with:
+Find the automatic run, or the fallback dispatch when required, with:
 
 ```bash
 gh run list --workflow "Identity API" --branch "<task-branch>" --json databaseId,headSha,event,status,url,createdAt --limit 10
 ```
 
-Watch the run whose `headSha` is the pushed SHA and whose event is
-`workflow_dispatch`. Opening a pull request only to start CI needs separate
-authorization. If dispatch is unavailable, report that blocker and leave the
-branch unmerged.
+Watch the selected automatic `pull_request` run for the pushed head. For a
+fallback `workflow_dispatch`, require its `headSha` and tested artifact
+revision to equal the pushed SHA. If a dispatch response is lost, query runs
+before retrying; do not submit a second dispatch blindly. Opening a pull
+request only to start CI needs separate authorization. If dispatch is
+unavailable, report that blocker and leave the branch unmerged.
 
 `gh` 2.45.0 supports `--interval` and `--exit-status` and does not support
 `--compact`. Check `gh run watch --help` and add `--compact` only when it is
