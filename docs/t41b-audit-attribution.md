@@ -1,13 +1,14 @@
 # T41B audit attribution and verification
 
-Status: **Implementation complete for the approved repository scope; T41B-C01
-reopened for final-branch verification.** The successful implementation checkpoint
-`29a08629bef217331045dec13714cbceeca5a884` and its evidence remain recorded below.
-Later verification on `2377c28` and `2929edb` did not pass every mandatory job;
-that historical checkpoint does not certify the current branch. PR #21 stays
-draft until final-source GATE01/GATE02 and all applicable criteria pass. Future
-writers remain with their named owners. Verification does not authorize production
-activation or establish legal approval. Baseline:
+Status: **T41B-C01 verified for the approved repository implementation** on
+`93e95291056dc1922349a1c1e61e04e1af94a5ab` after the complete criterion review and final
+GATE01/GATE02. Its automatic PR run tested merge `7b496372ddc8b00b0adbc31970b8699ea3d0b5d8`;
+all 33 applicable jobs passed with the expected publication skip. The final
+implementation evidence and CI corrections are recorded below. Delivery also
+requires passing checks on the evidence-only branch head before PR #21 leaves
+draft; see its [current checks](https://github.com/hatefsystems/identity/pull/21/checks).
+Future writers remain with their named owners. Verification does not authorize
+production activation or establish legal approval. Baseline:
 `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
 
 ## Prerequisites and baseline
@@ -237,9 +238,12 @@ Status/worker observations expose fixed aggregate counters, oldest outstanding t
 
 ## Acceptance and continuation
 
-Every criterion was reviewed against its actual writer, privacy and transaction
-boundary in addition to the successful workflow. Results apply to implementation
-`29a08629bef217331045dec13714cbceeca5a884` and its source-bound artifacts.
+Every criterion was rechecked against its actual writer, privacy and transaction
+boundary in addition to the complete successful workflow on `93e95291056dc1922349a1c1e61e04e1af94a5ab`.
+The runtime implementation from `29a0862` is preserved; the later commits repair
+CI fixture readiness, credential parsing and verification procedures. The final
+source-bound evidence below supersedes the failed follow-up attempts for closure,
+while their failures and diagnoses remain recorded.
 
 | Criterion | Final disposition and evidence                                                                                                                                                                                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -250,7 +254,7 @@ boundary in addition to the successful workflow. Results apply to implementation
 | T41B-X01  | **PASS**. Thirteen race packages plus real intent-failure rollback, unknown commit/publication acknowledgement, restart, conflicting UUID delivery, concurrent writer/signing/cleanup, hold and actual purge checks. Pending or mismatched copies are retained.                                                |
 | T41B-B01  | **N/A** for the audit pipeline. No UI contract changed; existing portal, geography, registration and both admin-locale regressions nevertheless passed.                                                                                                                                                        |
 | T41B-D01  | **PASS**. Approved scope, exact current/future writer inventory, source-bound evidence, runtime capabilities, pseudonymized metadata and operational limits are recorded.                                                                                                                                      |
-| T41B-C01  | **OPEN for current-branch verification.** The implementation checkpoint passed the review above; subsequent mandatory CI failures require diagnosis and final-source GATE01/GATE02 before closure. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
+| T41B-C01  | **VERIFIED for implementation `93e9529`.** Every applicable criterion above and final-source GATE01/GATE02 passed. Delivery-head CI is still required before leaving draft. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
 
 Current operator role grants/revocations use `rbac.ProvisionRole` and the existing
 privileged `admin.role.granted`/`admin.role.revoked` contract. The real SQL tests
@@ -576,3 +580,60 @@ authenticated NATS, signer and cleanup tests both passed under the race detector
 including broker workload isolation, with complete owned teardown. No raw
 credential, parser log, payload or private identifier was published. Full hosted
 gates on the corrected revision remain mandatory before T41B-C01 closure.
+
+## Final implementation acceptance after CI repairs
+
+Implementation head: `93e95291056dc1922349a1c1e61e04e1af94a5ab`.
+Tested merge revision: `7b496372ddc8b00b0adbc31970b8699ea3d0b5d8`.
+[Automatic PR workflow 48084919630](https://github.com/hatefsystems/identity/actions/runs/48084919630),
+attempt 1: **33 successful jobs**, no failed or unexpected skipped jobs. The
+single `Publish release images` skip is required by the unchanged PR condition.
+The tested merge has the expected `0d8625e` base and `93e9529` head parents;
+its source fingerprint matches the clean local implementation tree. No duplicate
+manual workflow was used.
+
+Source SHA-256: `8ba3add131a523893759a78a71c85a5cad47bce83b26736249d586dc407f6b39`.
+All three generated-tree identities match the earlier table and were independently
+compared against the local generated files. Both integration aggregates and the
+registration report have identical revision, source, generated, run and attempt
+identities. Admin reports bind the same clean merge worktree.
+
+| Final gate | Observed result |
+| --- | --- |
+| GATE01 | Full unit/unit-race, both lint modes, vet, SQL/protobuf vet, reproducible generation, builds, image smoke and frontend/CSP checks passed. |
+| GATE02 integration | Eight suites; 13,972 passing test executions, 63 package executions; zero failures/skips; complete owned teardown. |
+| GATE02 race | Thirteen packages; 1,560 passing tests; zero failures/skips; complete owned teardown. |
+| Browser/Compose regressions | Portal, geography, both admin locales, registration and Compose passed. Admin: 29 checks/70 layouts. Registration: 36 required checks, both locales/four layouts each, zero failures/skips and complete teardown. |
+| Exact API image | `sha256:90f9147e8655ef7d0926cdc33c25c9b435b504909c2a21125a94b2c94e6b4559`; registration used the same run's immutable, checksum-bound quality image. |
+| Local focused corrections | 194 harness tests; 100 consecutive SQL proof race executions; two real authenticated broker/signer/cleanup race tests; typed NATS credential parser pairs 105/105; formatting, vet and live references passed. |
+
+| Compact evidence | Artifact ID | JSON SHA-256 |
+| --- | --- | --- |
+| `integration-aggregate` | `16180831033` | `abc5c358285e4f1b994344a8c2ae9d7ccde3cfc3d653952683af1af76cbacfc9` |
+| `security-race-aggregate` | `16178343575` | `1ad6c46e6b2d075949aebf99233795a6096ed38c4ff4f7136de8c41fb82243ef` |
+| `admin-browser-aggregate` | `16177579936` | `3007169e942e3d7df0d51da544f77e52d190f28d9939036f8b7643722f859d2c` |
+| `registration-browser-evidence` | `16181646696` | `09d5419c63419a7cb5cb26f6f32db57e1193505716bf909baadc4d0ef1719c68` |
+
+The commands and the full gate map are in the repository's task-verification
+skill. Focused corrections used `npm exec -- nx exec -p schemas -- node --test
+"$PWD/.github/scripts/portal-harness.test.mjs"`, the live references command,
+and the owned harness with Go `-tags=integration -race -count=1` for
+`TestSecurityIntentRealBrokerSignerAndCleanupIntegration` and
+`TestSecurityIntentAuthenticatedBrokerBoundaryIntegration`. The repeated proof
+check used `-race -count=100 -failfast` for
+`TestAccountDeletionSQLCodeConcurrentIssuanceIntegration`.
+
+Closure is based on the criterion matrix, actual producer/transaction review,
+privacy/least-privilege negatives, exact-inclusion/chain/purge checks and the
+complete current implementation gates together. A green CI result alone was
+not used to waive a criterion. The older intermediate failures are historical
+failures; no universal availability or production-capacity guarantee is inferred.
+
+T22-C01, T13 pre-launch release acceptance, T41C, the existing Class C storage-
+limitation gap and all named downstream writers retain their separate owners
+and requirements. No merge, deployment, production credential provisioning,
+activation or new legal approval occurred. The next notification-foundation
+activity is the explicit owner prerequisite decision for T41A; implementation
+and T41C activation still depend on their respective task requirements. The
+final evidence-only delivery commit is identified in PR #21, whose current-head
+checks must pass before it becomes ready for review.

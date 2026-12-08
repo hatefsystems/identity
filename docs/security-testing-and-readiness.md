@@ -1125,6 +1125,7 @@ durable OAuth and HA/restore activation retain their existing owners and gates.
 See the [T41B architecture, coverage and acceptance record](t41b-audit-attribution.md).
 Canonical formats and retention policies are unchanged. The approved existing
 writer integrations and exact delivery-copy lifecycle passed source-bound
-GATE01/GATE02 on `29a08629bef217331045dec13714cbceeca5a884`. Later mandatory
-CI failures reopened T41B-C01 for final-branch verification; PR #21 remains
-draft. Reserved readers alone still do not establish future writer durability. T22-C01, T13 release acceptance and T41C remain unchanged.
+GATE01/GATE02 on `93e95291056dc1922349a1c1e61e04e1af94a5ab`; T41B-C01 is verified
+for the approved repository implementation. Evidence-only delivery-head checks
+remain mandatory before PR #21 leaves draft. Reserved readers alone still do
+not establish future writer durability. T22-C01, T13 release acceptance and T41C remain unchanged.
