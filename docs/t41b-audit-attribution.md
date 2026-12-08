@@ -502,3 +502,32 @@ zero failures/skips. Real disposable PostgreSQL, Redis and authenticated NATS
 started successfully with the corrected discovery path and confirmed complete
 owned-resource teardown. The live documentation reference check also passed.
 These focused results do not replace the hosted integration and race inventories.
+
+### Actionproof race fixture readiness
+
+The [correction workflow for `0fabbb0`](https://github.com/hatefsystems/identity/actions/runs/48059356847)
+passed registration race and the other 30 applicable jobs; actionproof race and
+its dependent inventory failed. The failing assertion was the existing
+sixteen-caller SQL OTP one-winner test (`integration_test.go:463`).
+
+A temporary, payload-free pool tracer reproduced acquisition-deadline failures
+against the cold twelve-connection fixture. The ready-primary fixture now has
+sixteen connections, all established under the restricted runtime role before
+the unchanged sixteen callers start. Twenty diagnostic test executions passed
+with no acquisition failures, acquisition deadlines, query failures or lock
+timeouts. The temporary tracer was removed. Production's 100ms acquisition,
+200ms lock, 400ms statement and 750ms decision budgets are unchanged.
+
+The test still requires exactly one valid proof with the original deadline,
+exactly one persisted proof and no committed business action; every losing
+caller must still return the original no-active-code result. No acceptable-error
+set, concurrency count, runtime authority or production pool setting changed.
+Focused unit race tests and integration-tag vet passed. An intermediate
+uninstrumented batch passed 29/30 executions; the unexpected contact-code
+unavailability had zero canceled pool acquisitions. That failure is preserved
+here rather than recast as a pass. A subsequent final-source, serial batch of
+**100 consecutive real-service race executions passed**, with no database error
+classes and complete owned teardown. Only fixed SQLSTATE/error categories were
+observed; no raw database logs or payloads were published. This is measured test
+evidence, not a production capacity or universal availability guarantee. The
+hosted final-source inventories remain required before closure.

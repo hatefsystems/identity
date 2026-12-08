@@ -137,7 +137,9 @@ func newRealProofFixtureFor(t *testing.T, purpose string) realProofFixture {
 	}
 	cfg.ConnConfig.Database = name
 	cfg.ConnConfig.RuntimeParams["search_path"] = "public"
-	cfg.MaxConns = 12
+	// The one-winner race below admits sixteen simultaneous SQL callers. Give
+	// each caller a connection without changing production acquisition budgets.
+	cfg.MaxConns = 16
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal("run-owned actionproof database connection failed")
@@ -440,6 +442,27 @@ func TestAccountDeletionProofRollbackAndConcurrentConsumersIntegration(t *testin
 
 func TestAccountDeletionSQLCodeConcurrentIssuanceIntegration(t *testing.T) {
 	f := newRealProofFixture(t)
+	// This test exercises code contention on a ready primary, not connection
+	// startup or pool exhaustion. Establish all runtime connections before the
+	// unchanged 100ms acquisition and 200ms lock budgets start applying.
+	func() {
+		var ready []*pgxpool.Conn
+		defer func() {
+			for _, conn := range ready {
+				conn.Release()
+			}
+		}()
+		for range f.runtime.Config().MaxConns {
+			conn, err := f.runtime.Acquire(f.ctx)
+			if err != nil {
+				t.Fatal("concurrent issuance primary warmup failed")
+			}
+			ready = append(ready, conn)
+			if err := conn.Ping(f.ctx); err != nil {
+				t.Fatal("concurrent issuance primary not ready")
+			}
+		}
+	}()
 	handle, deadline := f.challenge(t)
 	code := f.delivery.lastCode()
 	results := make(chan error, 16)
@@ -460,7 +483,7 @@ func TestAccountDeletionSQLCodeConcurrentIssuanceIntegration(t *testing.T) {
 		if err == nil {
 			winners++
 		} else if err != contactcode.ErrNoActiveCode {
-			t.Fatal("real concurrent OTP verification failed unexpectedly", err)
+			t.Fatalf("real concurrent OTP verification failed unexpectedly: %v (canceled pool acquisitions: %d)", err, f.runtime.Stat().CanceledAcquireCount())
 		}
 	}
 	if proofs, actions := f.counts(t); winners != 1 || proofs != 1 || actions != 0 {
