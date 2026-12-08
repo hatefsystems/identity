@@ -353,3 +353,29 @@ wire formats, operator-only genesis/provisioning, policy approval and legal rete
 are unchanged. See [active setup](admin-operations.md#migration-and-contraction)
 and the still-unchecked production/manual checklist. Historical acceptance and
 prior plans retain their original evidence and do not certify the new baseline.
+
+### Ordinary-security intent (T41B)
+
+This section records the owner-approved implementation at
+`29a08629bef217331045dec13714cbceeca5a884`, separately from the older architecture
+snapshot above. Migration 17 adds the mutually exclusive `security_change` lane
+to the existing `event_outbox`. Active password, passkey, TOTP, contact and SQL
+normal-authority writers persist metadata intent in their originating transaction;
+registration birth persists its distinct initial passkey/contact facts there too.
+
+Dedicated scoped enqueue, publisher, signer-receipt and cleanup capabilities reuse
+the existing audit subject, envelope v2 and signer. Broker acceptance, matching
+signer observation and verified chain inclusion are separate states. Cleanup
+requires the original wire receipt, canonical content, bounded chain proof and
+fresh preservation checks under the existing ledger/account lock order. Unknown,
+conflicting or held copies remain retained. Existing administrative and deletion
+lifecycle lanes keep their own contracts and privileges.
+
+Class B retains its existing account_ref and NULL-aware identity indexing.
+Reserved changes stay Class C, with nullable subject references excluded from
+signed canonical bytes. No new permanent account identifier, canonical format,
+retention period or legal basis is introduced. The shared broker subject does not
+independently authenticate event types or human identities. The
+[coverage, acceptance and operational record](t41b-audit-attribution.md) contains
+exact current/future writer boundaries and passed source-bound GATE01/GATE02.
+Production provisioning, policy approval and writer activation remain separate.

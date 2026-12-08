@@ -93,7 +93,7 @@ recorded documentation evidence.
 | T38        | Aggregate: T38A, T38B, T38C, T38D | No explicit status recorded                         | Planned four independent UI responsibilities          |
 | T39        | T39                               | No explicit status recorded                         | Blocked independent physical acceptance               |
 | T40        | Aggregate: T40A, T40B             | No explicit status recorded                         | Planned private snapshot and early event contract     |
-| T41        | Aggregate: T41A, T41B, T41C       | No explicit status recorded                         | Planned foundation/attribution; Blocked activation    |
+| T41        | Aggregate: T41A, T41B, T41C       | No explicit status recorded                         | T41A planned; T41B-C01 verified; activation blocked    |
 | T42        | T42A, T42B, T42C, T42D, T42       | No explicit status recorded                         | Planned bounded prerequisites; Blocked final release  |
 
 Historic Phase aliases are references, not one-to-one equivalences or inherited
@@ -1911,7 +1911,7 @@ future writers.
 
 | Section                         | Requirement                                                                                                                                                           |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T41B - Preserve Nullable Stable Audit Attribution and Security Coverage. Status: Checkpoint implemented; T41B-C01 open.                                                                             |
+| ID/title                        | T41B - Preserve Nullable Stable Audit Attribution and Security Coverage. Status: T41B-C01 verified for the approved repository scope.                                                                             |
 | Objective                       | Cover security operations without email-dependent attribution or rewritten immutable audit/ledger history.                                                            |
 | Scope                           | Existing nullable account_ref/user attribution, NULL-aware identity_blind_index, canonical formats/leaves/readers and event-to-audit coverage inventory.              |
 | Explicit out of scope           | Empty-email digest, raw PII/secrets in audit, new canonical format, retention/hold changes, automatic attribution from CLIENT UUID or universal anonymity guarantee.  |
@@ -1927,9 +1927,9 @@ future writers.
 | Documentation updates           | T41B-D01: inventory exact security-event coverage, nullable attribution and retained pseudonymized metadata without claiming new legal approval.                      |
 | Completion criteria             | T41B-C01: GATE01/GATE02 and actual signer/NULL/coverage/rollback evidence; no history rewrites or invented retention approval.                                        |
 
-**T41B checkpoint, 2026-12-07.** [Architecture, exact writer coverage and acceptance](../../docs/t41b-audit-attribution.md). Existing NULL-aware capture and canonical formats are preserved; human token attribution is explicit and signer tests cover NULL email/deletion timing. The owner approved retained post-purge attribution for existing Class B only; reserved events keep nullable Class C subjects. The owner-approved ordinary durable intent lane and existing password/passkey/TOTP/contact/SQL authority integrations are implemented; final verification remains open. This is not full T41B acceptance; T22-C01 and T41C remain open.
+**T41B verified, 2026-12-08.** [Architecture, exact writer coverage, criteria and evidence](../../docs/t41b-audit-attribution.md). The approved ordinary-security intent lane, existing mutation integrations and exact guarded delivery-copy lifecycle are implemented. Criterion-by-criterion review and [all applicable GATE01/GATE02 jobs](https://github.com/hatefsystems/identity/actions/runs/48011552401) passed on `29a08629bef217331045dec13714cbceeca5a884`: eight integration suites, thirteen race packages, zero failures/skips and confirmed owned teardown; registration, Compose and existing browser regressions also passed. T41B-C01 is verified for the approved in-repository scope. T22-C01, T13 pre-launch release acceptance, T41C and downstream writer obligations remain unchanged.
 
-**Owner decision, 2026-12-07.** This interpretation of T41B-F01 does not waive mandatory event coverage or transactional intent. Existing Class B retention/holds/privacy remain; reserved events stay Class C and omit security. No new permanent identifiers, Class B membership, canonical formats, retention periods or legal bases are authorized. [Approved ordinary-security intent routing](../../docs/t41b-audit-attribution.md#approved-ordinary-security-intent-routing) was approved by the owner on 2026-12-07; implementation and mandatory verification are in progress. PR #21 remains draft.
+**Owner decisions, 2026-12-07.** Retained post-purge account attribution applies only to existing Class B. Reserved events remain nullable Class C and omit security; this does not waive mandatory transactional intent. The owner approved migration 17 and the [ordinary-security routing/lifecycle design](../../docs/t41b-audit-attribution.md#approved-ordinary-security-intent-routing). No new permanent account identifiers, Class B membership, canonical formats, retention periods or legal bases are introduced. Merge, deployment, production credentials and writer activation still require separate explicit approval.
 
 ### T41C
 
