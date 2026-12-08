@@ -221,6 +221,12 @@ unless an open pull request makes GitHub send `pull_request`.
   justify a duplicate manual run. Diagnose or rerun the existing run's failed
   jobs when appropriate; do not dispatch another workflow to bypass a failure
   or approval requirement.
+- This workflow binds generated inputs, API images and acceptance reports to
+  `github.run_attempt`. A failed-job-only retry would mix attempts or lack the
+  current attempt's inputs. For a justified infrastructure retry, rerun the
+  entire existing run with `gh run rerun "$RUN_ID"`; keep the same run ID and
+  regenerate every dependent artifact on the new attempt. Do not rename older
+  artifacts, relabel their attempt, or weaken identity checks to reuse them.
 - Only when no eligible run exists and no automatic run will test the pushed
   change (for example, a task branch without an open PR), dispatch the existing
   workflow once:

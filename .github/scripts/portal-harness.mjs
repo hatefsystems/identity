@@ -284,6 +284,23 @@ export function failureCategories(output) {
   return [...categories, ...new Set([...output.matchAll(/\bSQLSTATE[ :]+([0-9A-Z]{5})/g)].map((match) => `sqlstate-${match[1]}`))].slice(0, 12);
 }
 
+export function disposableServiceFailure(service, state, output) {
+  assert(['postgres', 'redis', 'redis-replica', 'nats'].includes(service), 'Unknown disposable service');
+  const categories = [
+    ['resource', /out of memory|cannot allocate memory|resource temporarily unavailable|no space left on device|failed to create.*thread/i],
+    ['permission', /permission denied|operation not permitted/i],
+    ['port', /address already in use|bind.*failed/i],
+    ['configuration', /error parsing|parse error|invalid.*config|unknown.*option/i],
+    ['storage', /read-only file system|could not (?:open|write|create)|unable to (?:open|write|create)/i],
+    ['initialization', /initdb: error|database files are incompatible|database system identifier differs/i],
+  ].filter(([, pattern]) => typeof output === 'string' && pattern.test(output)).map(([category]) => category);
+  return { check: 'disposable-service-startup', service,
+    status: ['created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead'].includes(state?.Status) ? state.Status : 'unknown',
+    exitCode: Number.isInteger(state?.ExitCode) && state.ExitCode >= 0 && state.ExitCode <= 255 ? state.ExitCode : null,
+    oomKilled: typeof state?.OOMKilled === 'boolean' ? state.OOMKilled : null,
+    logs: typeof output === 'string' ? 'available' : 'unavailable', categories };
+}
+
 export function browserFailure(error, stage = 'unknown') {
   const kind = error?.name === 'AssertionError' ? 'assertion' : 'operation';
   const location = typeof error?.stack === 'string'
@@ -533,8 +550,16 @@ export async function startPortalServices({ integration = false, lifecycle, inte
       await waitFor(() => {
         [state] = JSON.parse(operation(['inspect', owned.id]).stdout);
         assert.equal(state.Id, owned.id, 'Docker startup ownership ID changed');
-        assert(state.State && !['exited', 'dead', 'removing'].includes(state.State.Status),
-          `Disposable ${suffix} stopped before publishing ports`);
+        if (!state.State || ['exited', 'dead', 'removing'].includes(state.State.Status)) {
+          let output;
+          try {
+            const logs = operation(['logs', '--tail', '40', owned.id], true);
+            if (logs.status === 0) output = logs.stdout + logs.stderr;
+          } catch { /* Unknown logs remain unavailable; never emit raw Docker errors. */ }
+          const summary = disposableServiceFailure(suffix, state.State, output);
+          console.error(JSON.stringify(summary));
+          assert.fail(`Disposable ${suffix} stopped before publishing ports`);
+        }
         if (!state.State.Running) return false;
         return internal || ports.every((port) => {
           const bindings = state.NetworkSettings?.Ports?.[`${port}/tcp`];

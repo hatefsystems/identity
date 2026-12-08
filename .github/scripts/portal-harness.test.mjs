@@ -26,6 +26,7 @@ import {
   integrationInvocation,
   acceptanceLifecycle,
   failureCategories,
+  disposableServiceFailure,
   firstPasskeyActionProof,
   legalCoordinateRequest,
   legalIdempotencyKey,
@@ -757,7 +758,8 @@ test('portal evidence never certifies startup, assertion, cleanup, callback or p
 });
 
 function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullBindings = false,
-  pendingBindings = 0, stoppedService, hostIP = '127.0.0.1', hostPort, extraBinding = false } = {}) {
+  pendingBindings = 0, stoppedService, hostIP = '127.0.0.1', hostPort, extraBinding = false,
+  startupOutput = 'PRIVATE Docker diagnostic' } = {}) {
   const state = { created: [], started: [], removed: [], reservedPorts: 0, releasedPorts: 0, ownershipViolation: false, rejectedName: null, executions: [], fetches: 0, internal: false };
   const owned = new Set();
   const bindings = new Map();
@@ -842,6 +844,11 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       }
       return result();
     }
+    if (args[0] === 'logs') {
+      assert(owned.has(args.at(-1)));
+      assert.deepEqual(args.slice(0, 3), ['logs', '--tail', '40']);
+      return result(0, startupOutput);
+    }
     if (args[0] === 'inspect' || (args[0] === 'network' && args[1] === 'inspect')) {
       const id = [...names].find(([id, name]) => id === args.at(-1) || name === args.at(-1))?.[0];
       assert(owned.has(id));
@@ -854,7 +861,7 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
         [`${port}/tcp`, [{ ...published, HostPort: hostPort ?? String(binding.actual) }, ...(extraBinding ? [published] : [])]]));
       const stopped = names.get(id).split('-').at(-1) === stoppedService;
       return result(0, JSON.stringify([{ Id: id, Config: { Labels: labels.get(id) },
-        State: { Running: !stopped, Status: stopped ? 'exited' : 'running' }, NetworkSettings: { Ports } }]));
+        State: { Running: !stopped, Status: stopped ? 'exited' : 'running', ExitCode: stopped ? 1 : 0, OOMKilled: false }, NetworkSettings: { Ports } }]));
     }
     if ((args[0] === 'container' || args[0] === 'network') && args[1] === 'ls') return result(0, [...owned].filter((id) => args[0] === 'network' ? names.get(id) === network : names.get(id) !== network).join('\n'));
     if (args[0] === 'exec') { assert([...names].some(([id, name]) => owned.has(id) && name === args[1])); state.executions.push(args); return result(0, 'PONG'); }
@@ -889,10 +896,27 @@ test('owned services wait for delayed Docker bindings without recreating resourc
 });
 
 test('stopped Docker service fails startup and retires only owned resources', async (t) => {
-  const state = mockPortalDocker(t, { pendingBindings: 2, stoppedService: 'postgres' });
+  const state = mockPortalDocker(t, { pendingBindings: 2, stoppedService: 'postgres',
+    startupOutput: 'PRIVATE email=owner@example.invalid password=secret initdb: error: permission denied' });
+  const diagnostics = [];
+  t.mock.method(console, 'error', (value) => diagnostics.push(JSON.parse(value)));
   await assert.rejects(startPortalServices(), /Disposable postgres stopped before publishing ports/);
+  assert.equal(diagnostics.length, 1);
+  assert.deepEqual(diagnostics[0], { check: 'disposable-service-startup', service: 'postgres',
+    status: 'exited', exitCode: 1, oomKilled: false, logs: 'available', categories: ['permission', 'initialization'] });
+  assert.doesNotMatch(JSON.stringify(diagnostics), /PRIVATE|owner@example|password|secret/);
   assert.deepEqual(state.removed, ['postgres', 'network']);
   assert.equal(state.ownershipViolation, false);
+});
+
+test('disposable startup diagnostics bound unknown fields and never return log content', () => {
+  const result = disposableServiceFailure('nats', { Status: 'PRIVATE', ExitCode: 999999, OOMKilled: 'PRIVATE' },
+    'PRIVATE nats://private:password@host resource temporarily unavailable');
+  assert.deepEqual(result, { check: 'disposable-service-startup', service: 'nats',
+    status: 'unknown', exitCode: null, oomKilled: null, logs: 'available', categories: ['resource'] });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|nats:\/\/|password/);
+  assert.equal(disposableServiceFailure('redis', {}, undefined).logs, 'unavailable');
+  assert.throws(() => disposableServiceFailure('PRIVATE', {}, ''), /Unknown disposable service/);
 });
 
 test('pending Docker bindings obey the lifecycle deadline and still clean up', async (t) => {

@@ -531,3 +531,25 @@ classes and complete owned teardown. Only fixed SQLSTATE/error categories were
 observed; no raw database logs or payloads were published. This is measured test
 evidence, not a production capacity or universal availability guarantee. The
 hosted final-source inventories remain required before closure.
+
+### Disposable-service startup follow-up
+
+The [automatic PR run for `08705a1`](https://github.com/hatefsystems/identity/actions/runs/48072823700)
+passed all thirteen race packages, including actionproof and registration. It
+passed 31 jobs; gRPC integration failed before Go execution because an owned
+container was already stopped, and the integration inventory correctly rejected
+that prerequisite. The new state check exposed a terminal service state; the
+older absent-port error alone did not establish its cause.
+
+Startup diagnostics now report only the admitted service kind, bounded exit
+code, known Docker status, OOM flag, log availability and fixed error categories.
+At most forty owned-container log lines are classified in memory; raw lines,
+container IDs, credentials, contact data and payloads are never emitted. A
+stopped service still fails and all owned resources still unwind. This provides
+failure evidence without recreating services or waiving mandatory tests.
+
+Infrastructure retries must rerun the entire existing workflow attempt because
+source inputs, API images and reports are bound to the run attempt. A failed-job
+retry must not mix artifacts from different attempts or bypass source checks.
+No duplicate manual workflow is needed. T41B-C01 remains open pending all
+applicable final-source gates.
