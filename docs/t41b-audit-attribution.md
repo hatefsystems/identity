@@ -553,3 +553,26 @@ source inputs, API images and reports are bound to the run attempt. A failed-job
 retry must not mix artifacts from different attempts or bypass source checks.
 No duplicate manual workflow is needed. T41B-C01 remains open pending all
 applicable final-source gates.
+
+### Confirmed NATS fixture configuration cause
+
+The [diagnostic PR run for `a5e0a82`](https://github.com/hatefsystems/identity/actions/runs/48081501830)
+identified the stopped service as NATS: exit 1, OOM false, configuration failure.
+The generated bare hexadecimal credential was substituted through
+`$NATS_INTENT_PASSWORD`, whose value NATS parses as configuration syntax.
+Number-like values could therefore fail before the broker started. The missing
+port map was a consequence of that exit, not sufficient evidence of a port race.
+
+A paired real `nats-server -t` experiment tested 105 credential values against
+the exact fixture configuration. Bare values failed in 12 cases; the same 105
+values with a fixed alphabetic `fixture_` prefix all passed. An earlier independent
+105-case experiment reproduced 11 failures. The fixture now applies that prefix
+while retaining all 192 random bits. The same value configures the owned broker
+and authenticated producer URL; no production credential format or broker
+configuration changes.
+
+The 194 harness tests passed with zero failures/skips. Focused real PostgreSQL,
+authenticated NATS, signer and cleanup tests both passed under the race detector,
+including broker workload isolation, with complete owned teardown. No raw
+credential, parser log, payload or private identifier was published. Full hosted
+gates on the corrected revision remain mandatory before T41B-C01 closure.

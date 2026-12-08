@@ -804,6 +804,8 @@ function mockPortalDocker(t, { failCleanup, failCreate, failStart, internalNullB
       assert.equal(args[args.indexOf('--network') + 1], network);
       assert(args.includes(`ldp.run=${network.slice('portal-browser-'.length)}`));
       assert(args.includes(name === 'admin-test-nats' ? 'ldp.task=6.3' : 'ldp.task=7.5'));
+      if (name === 'admin-test-nats') assert(args.some((arg) =>
+        /^NATS_INTENT_PASSWORD=fixture_[a-f0-9]{48}$/.test(arg)), 'Broker fixture credential must remain a string token with 192 random bits');
       const ports = {};
       for (let index = 0; index < args.length; index++) {
         if (args[index] !== '--publish') continue;

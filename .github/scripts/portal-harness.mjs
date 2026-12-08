@@ -593,7 +593,10 @@ export async function startPortalServices({ integration = false, lifecycle, inte
     // Existing integration controllers keep their anonymous fixture access; the
     // explicitly authenticated publisher has only one audit subject and replies.
     let natsFiles = [], natsArgs = ['-js', '-sd', '/data', '-m', '8222'];
-    const intentPassword = integration ? randomBytes(24).toString('hex') : undefined;
+    // NATS parses environment substitutions as configuration values. Bare hex
+    // can be interpreted as a number (for example, a leading digit and "e").
+    // Keep all 192 random bits and force a string token with a fixed prefix.
+    const intentPassword = integration ? `fixture_${randomBytes(24).toString('hex')}` : undefined;
     if (integration) {
       const directory = await mkdtemp(resolve(tmpdir(), 'identity-intent-broker-'));
       cleanup.push(() => rm(directory, { recursive: true, force: true }));
