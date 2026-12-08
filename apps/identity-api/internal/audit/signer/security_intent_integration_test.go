@@ -108,9 +108,9 @@ func TestSecurityIntentAdmissionAndAtomicityIntegration(t *testing.T) {
 	}
 	// Independent SQL admission must agree with reserved Go schemas, including duplicates.
 	withPayload := func(payload string) string {
-		copy := env
-		copy.Payload = payload
-		encoded, err := json.Marshal(copy)
+		candidate := env
+		candidate.Payload = payload
+		encoded, err := json.Marshal(candidate)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func originalSecurityLeaf(t *testing.T, env audit.Envelope) audit.Digest {
 	return leaf
 }
 
-func enqueueSecurityFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, user uuid.UUID, operation string) audit.Envelope {
+func enqueueSecurityFixture(ctx context.Context, t *testing.T, pool *pgxpool.Pool, user uuid.UUID, operation string) audit.Envelope {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -258,8 +258,8 @@ func TestSecurityIntentExactInclusionAndGuardedCleanupIntegration(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := enqueueSecurityFixture(t, ctx, pool, user.ID, "added")
-	second := enqueueSecurityFixture(t, ctx, pool, user.ID, "changed")
+	first := enqueueSecurityFixture(ctx, t, pool, user.ID, "added")
+	second := enqueueSecurityFixture(ctx, t, pool, user.ID, "changed")
 	leaf := originalSecurityLeaf(t, first)
 	inspect := func() string {
 		t.Helper()
@@ -271,7 +271,7 @@ func TestSecurityIntentExactInclusionAndGuardedCleanupIntegration(t *testing.T) 
 	}
 	clean := func() string {
 		t.Helper()
-		state, err := cleanupSecurityFixture(t, ctx, pool, db.CleanupSecurityChangeParams{ID: first.EventID, Subject: "identity.audit.logs", ExpectedLeaf: leaf.Bytes(), ProofLimit: 1})
+		state, err := cleanupSecurityFixture(ctx, t, pool, db.CleanupSecurityChangeParams{ID: first.EventID, Subject: "identity.audit.logs", ExpectedLeaf: leaf.Bytes(), ProofLimit: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -324,7 +324,7 @@ func TestSecurityIntentSubjectConflictSurvivesPurgeAndReplayIntegration(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := enqueueSecurityFixture(t, ctx, pool, subject.ID, "added")
+	original := enqueueSecurityFixture(ctx, t, pool, subject.ID, "added")
 	conflicting := original
 	conflicting.SubjectID = other.ID.String()
 	// Only the intentionally unsigned nullable subject differs. The immutable
@@ -346,7 +346,7 @@ func TestSecurityIntentSubjectConflictSurvivesPurgeAndReplayIntegration(t *testi
 	if err != nil || state != "content_conflict" {
 		t.Fatal("subject conflict falsely reconciled after purge/replay")
 	}
-	state, err = cleanupSecurityFixture(t, ctx, pool, db.CleanupSecurityChangeParams{ID: original.EventID, Subject: "identity.audit.logs", ExpectedLeaf: leaf.Bytes(), ProofLimit: 1000})
+	state, err = cleanupSecurityFixture(ctx, t, pool, db.CleanupSecurityChangeParams{ID: original.EventID, Subject: "identity.audit.logs", ExpectedLeaf: leaf.Bytes(), ProofLimit: 1000})
 	if err != nil || state != "content_conflict" {
 		t.Fatal("conflicting immutable fact was deleted")
 	}
@@ -358,7 +358,7 @@ func TestSecurityIntentSubjectConflictSurvivesPurgeAndReplayIntegration(t *testi
 	}
 }
 
-func cleanupSecurityFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, arg db.CleanupSecurityChangeParams) (string, error) {
+func cleanupSecurityFixture(ctx context.Context, t *testing.T, pool *pgxpool.Pool, arg db.CleanupSecurityChangeParams) (string, error) {
 	t.Helper()
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -375,7 +375,7 @@ func cleanupSecurityFixture(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	return state, nil
 }
 
-func restrictedSecurityLogin(t *testing.T, ctx context.Context, admin *pgxpool.Pool, subject, kind string) *pgxpool.Pool {
+func restrictedSecurityLogin(ctx context.Context, t *testing.T, admin *pgxpool.Pool, subject, kind string) *pgxpool.Pool {
 	t.Helper()
 	names := map[string]string{"enqueue": "api_role", "publisher": "publisher_role", "cleanup": "cleanup_role", "signer": "signer_role"}
 	variable, ok := names[kind]
@@ -410,7 +410,18 @@ func restrictedSecurityLogin(t *testing.T, ctx context.Context, admin *pgxpool.P
 			t.Error("fixture role cleanup failed")
 		}
 	})
-	script, err := os.ReadFile("../../../db/roles/security_intent_" + kind + ".sql")
+	var script []byte
+	var err error
+	switch kind {
+	case "enqueue":
+		script, err = os.ReadFile("../../../db/roles/security_intent_enqueue.sql")
+	case "publisher":
+		script, err = os.ReadFile("../../../db/roles/security_intent_publisher.sql")
+	case "cleanup":
+		script, err = os.ReadFile("../../../db/roles/security_intent_cleanup.sql")
+	case "signer":
+		script, err = os.ReadFile("../../../db/roles/security_intent_signer.sql")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,10 +497,10 @@ func TestSecurityIntentRealBrokerSignerAndCleanupIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := restrictedSecurityLogin(t, ctx, pool, subject, "enqueue")
-	publisherDB := restrictedSecurityLogin(t, ctx, pool, subject, "publisher")
-	cleanupDB := restrictedSecurityLogin(t, ctx, pool, subject, "cleanup")
-	signerDB := restrictedSecurityLogin(t, ctx, pool, subject, "signer")
+	api := restrictedSecurityLogin(ctx, t, pool, subject, "enqueue")
+	publisherDB := restrictedSecurityLogin(ctx, t, pool, subject, "publisher")
+	cleanupDB := restrictedSecurityLogin(ctx, t, pool, subject, "cleanup")
+	signerDB := restrictedSecurityLogin(ctx, t, pool, subject, "signer")
 	if err := securityintent.Probe(ctx, publisherDB, subject, "publish"); err != nil {
 		t.Fatal("restricted publisher refused")
 	}
@@ -756,7 +767,7 @@ func TestSecurityIntentCleanupWaitsForCommittedHoldIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := enqueueSecurityFixture(t, ctx, pool, user.ID, "added")
+	env := enqueueSecurityFixture(ctx, t, pool, user.ID, "added")
 	if err := runSignerFixture(t, ctx, pool, env); err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +898,7 @@ func TestSecurityIntentConcurrentWritersSigningAndCleanupIntegration(t *testing.
 	go func() { signed <- runSignerFixture(t, ctx, pool, envs...) }()
 	for _, env := range envs {
 		arg := db.CleanupSecurityChangeParams{ID: env.EventID, Subject: "identity.audit.logs", ExpectedLeaf: originalSecurityLeaf(t, env).Bytes(), ProofLimit: 100}
-		state, err := cleanupSecurityFixture(t, ctx, pool, arg)
+		state, err := cleanupSecurityFixture(ctx, t, pool, arg)
 		if err != nil || (state != "inclusion_pending" && state != "verified_removed") {
 			t.Fatal("concurrent cleanup violated serialization", err)
 		}
@@ -897,7 +908,7 @@ func TestSecurityIntentConcurrentWritersSigningAndCleanupIntegration(t *testing.
 	}
 	for _, env := range envs {
 		arg := db.CleanupSecurityChangeParams{ID: env.EventID, Subject: "identity.audit.logs", ExpectedLeaf: originalSecurityLeaf(t, env).Bytes(), ProofLimit: 100}
-		state, err := cleanupSecurityFixture(t, ctx, pool, arg)
+		state, err := cleanupSecurityFixture(ctx, t, pool, arg)
 		if err != nil || (state != "unavailable" && state != "verified_removed") {
 			t.Fatal("exact inclusion could not be reconciled", err)
 		}
@@ -991,7 +1002,7 @@ func TestSecurityIntentCleanupSerializedWithRealPurgeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := enqueueSecurityFixture(t, ctx, pool, user.ID, "added")
+	env := enqueueSecurityFixture(ctx, t, pool, user.ID, "added")
 	if err := runSignerFixture(t, ctx, pool, env); err != nil {
 		t.Fatal(err)
 	}
