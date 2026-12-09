@@ -379,3 +379,12 @@ independently authenticate event types or human identities. The
 [coverage, acceptance and operational record](t41b-audit-attribution.md) contains
 exact current/future writer boundaries and passed source-bound GATE01/GATE02.
 Production provisioning, policy approval and writer activation remain separate.
+
+### Verified-destination notifications (T41A)
+
+The [planning checkpoint](t41a-notification-foundation.md) proposes reusing the
+existing notifier, encryption and SQL outbox patterns with separate Class A
+delivery intent and phase-aware provider submission outside deciding transactions.
+Recipient admission stays with the event's SQL transaction, never the broker or
+provider. This is not implemented or approved for processing; T41B's metadata
+and retention contracts are unchanged.

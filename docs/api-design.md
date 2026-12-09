@@ -1100,6 +1100,11 @@ authorization, routing, response codes or deadlines. The queued v2 intent freeze
 locale/template and v1 remains English. SMS.ir VERIFY uses the operator-configured
 provider template. See [localization](localization.md#notification-language-and-compatibility).
 
+The [T41A event and recipient proposal](t41a-notification-foundation.md#event-and-recipient-coverage)
+does not change routes, response semantics or the existing deletion payload.
+Lifecycle and audit events do not authorize notification delivery. No public
+notification status or new writer is active under this proposal.
+
 ### CP02 SQL session mode
 
 The staged T16A server accepts ordinary username/password login when enabled,

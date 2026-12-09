@@ -93,7 +93,7 @@ recorded documentation evidence.
 | T38        | Aggregate: T38A, T38B, T38C, T38D | No explicit status recorded                         | Planned four independent UI responsibilities          |
 | T39        | T39                               | No explicit status recorded                         | Blocked independent physical acceptance               |
 | T40        | Aggregate: T40A, T40B             | No explicit status recorded                         | Planned private snapshot and early event contract     |
-| T41        | Aggregate: T41A, T41B, T41C       | No explicit status recorded                         | T41A planned; T41B-C01 complete; activation blocked    |
+| T41        | Aggregate: T41A, T41B, T41C       | No explicit status recorded                         | T41A approval pending; T41B closed; activation blocked |
 | T42        | T42A, T42B, T42C, T42D, T42       | No explicit status recorded                         | Planned bounded prerequisites; Blocked final release  |
 
 Historic Phase aliases are references, not one-to-one equivalences or inherited
@@ -1891,7 +1891,7 @@ future writers.
 
 | Section                         | Requirement                                                                                                                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Planned.                                                                                                                           |
+| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Planning checkpoint; implementation blocked on owner prerequisites.                                                               |
 | Objective                       | Notify actual verified available email/mobile destinations with immutable work and truthful transport outcomes.                                                                                       |
 | Scope                           | Event-to-template/recipient rules, selected-provider email/SMS capabilities, reader-first encrypted intent/worker, locale/template/token/deadline snapshot and least-privilege delivery.              |
 | Explicit out of scope           | ARC delivery, fabricated mailbox/empty digest, queue rewrite, automatic uncertain token regeneration, provider-install authorization or exactly-once delivery.                                        |
@@ -1906,6 +1906,12 @@ future writers.
 | Browser/accessibility tests     | T41A-B01: N/A for worker; bilingual templates require independent Persian security/legal review and actual mailbox/SMS receipt, not screenshot/catalog proof.                                         |
 | Documentation updates           | T41A-D01: recipient/event obligations, provider status, v1/v2-first rollback and current mailbox-only versus target mobile capabilities recorded.                                                     |
 | Completion criteria             | T41A-C01: GATE01/GATE02, approved verified-recipient/templates and actual selected-channel receipt; existing nullable mailbox support alone is insufficient.                                          |
+
+The [assessment and proposed implementation](../../docs/t41a-notification-foundation.md)
+record the existing mailbox-only deletion queue, gaps in verified selection and
+ambiguous submission handling, and the recipient/template, processor and Class A
+processing decisions needed before runtime work. Neither T41A-C01 nor the T17
+dependency is satisfied. T27 and T41C keep their separate activation gates.
 
 ### T41B
 

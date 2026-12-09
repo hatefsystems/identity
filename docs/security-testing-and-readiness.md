@@ -1141,3 +1141,13 @@ Class C metadata remains potentially linkable, its storage-limitation gap remain
 open, and existing retention/legal-hold, privacy and disclosure controls continue.
 No new legal approval, production capacity/SLO certification, runtime provisioning
 or production activation is inferred.
+
+## T41A notification planning checkpoint
+
+See the [assessment, decision record and criterion matrix](t41a-notification-foundation.md).
+No runtime implementation or task-specific automated acceptance exists at
+this checkpoint. Current nullable email, T14, T19A and T41B evidence is not a
+substitute for verified-recipient notice tests or actual selected-channel receipt.
+T41A-C01 is open. Provider/template/processing approval, final-source GATE01/GATE02,
+independent Persian security/legal review and actual receipt remain required;
+worker browser acceptance is N/A. Keep downstream T17 and T41C gates separate.
