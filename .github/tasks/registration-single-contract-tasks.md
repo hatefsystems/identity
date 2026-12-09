@@ -1891,11 +1891,11 @@ future writers.
 
 | Section                         | Requirement                                                                                                                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Planning checkpoint; implementation blocked on owner prerequisites.                                                               |
+| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Dormant disposable foundation on task branch; T41A-C01 open.                                                                       |
 | Objective                       | Notify actual verified available email/mobile destinations with immutable work and truthful transport outcomes.                                                                                       |
 | Scope                           | Event-to-template/recipient rules, selected-provider email/SMS capabilities, reader-first encrypted intent/worker, locale/template/token/deadline snapshot and least-privilege delivery.              |
 | Explicit out of scope           | ARC delivery, fabricated mailbox/empty digest, queue rewrite, automatic uncertain token regeneration, provider-install authorization or exactly-once delivery.                                        |
-| Dependencies                    | T40B, T13, T14, T19A; external approved selected-provider/templates/data processing.                                                                                                                  |
+| Dependencies                    | T40B, T13, T14, T19A; approved external provider/templates/data processing still required for external acceptance and activation. DP-08/09 authorize isolated technical work only.                      |
 | Security invariants             | SEC05, SEC08, SEC10, SEC11, SEC12, SEC14, SEC15.                                                                                                                                                      |
 | Authorization requirements      | Server-selected existing verified recipient policy, compatible readers before writers and committed deciding-transaction intent; delivery cannot earn normal/recovery authority.                      |
 | Functional acceptance           | T41A-F01: required events select approved verified recipients, freeze each original recipient/token/locale/template/deadline and report queued/accepted/delivered/failed/unknown distinctly.          |
@@ -1907,11 +1907,11 @@ future writers.
 | Documentation updates           | T41A-D01: recipient/event obligations, provider status, v1/v2-first rollback and current mailbox-only versus target mobile capabilities recorded.                                                     |
 | Completion criteria             | T41A-C01: GATE01/GATE02, approved verified-recipient/templates and actual selected-channel receipt; existing nullable mailbox support alone is insufficient.                                          |
 
-The [assessment and proposed implementation](../../docs/t41a-notification-foundation.md)
-record the existing mailbox-only deletion queue, gaps in verified selection and
-ambiguous submission handling, and the recipient/template, processor and Class A
-processing decisions needed before runtime work. Neither T41A-C01 nor the T17
-dependency is satisfied. T27 and T41C keep their separate activation gates.
+The [authorized dormant scope and decision register](../../docs/t41a-notification-foundation.md)
+record the verified-recipient policy and separate external requirements. Technical
+work does not close T41A-C01 or authorize T17. A dormant dependency handoff would
+require a separate owner decision based on verified source. T27 and T41C retain
+their separate activation gates.
 
 ### T41B
 

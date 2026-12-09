@@ -3,9 +3,10 @@
 **Decision package `T41A-DP1` for [draft PR #23](https://github.com/hatefsystems/identity/pull/23).**
 The [owner decision register](#owner-decisions-before-implementation) records
 decisions against [reviewed revision `dbadc0ec`](https://github.com/hatefsystems/identity/blob/dbadc0ec4a803428a6999d43220c78213af3b2bf/docs/t41a-notification-foundation.md).
-The event and recipient policies are approved; approval of a policy or design
-does not authorize implementation, a migration, processing, a test send, or
-production activation. Conditional and proposed decisions remain gated.
+The owner authorized dormant implementation on `t41a` and additive migration
+only in repository-owned disposable PostgreSQL, using synthetic data. This
+does not authorize external processing, actual test sends, production writers,
+activation, or final acceptance.
 
 ## Approved Direction
 
@@ -122,16 +123,15 @@ or enabled-reader evidence keeps the writer gated, not enabled in suppression mo
 
 ## Bilingual Template Catalog
 
-**Conditional (`DP-03`): internal AI editorial review, not independent approval.**
-The owner accepted the direction, not the exact bytes. The updated candidate below
+**Provisional (`DP-03`): approved for development and disposable tests only.**
+The updated catalog below
 aligns the brand with the [Persian portal catalog](../apps/web/messages/auth.ts),
 distinguishes an address from a mailbox, and separates changes in account-side
 authenticator setup and passkey registration from changes to an app/device or an
 existing key. Paired English wording follows the same event semantics. Repair
 permission is for one factor, not a completed repair or sign-in. The original
-candidate remains at the reviewed DP1 commit; no revision
-has been issued or queued work changed. Template ID is `security_notice.<kind>`,
-candidate revision `1`, for both channels and
+candidate remains at the reviewed DP1 commit; existing queued work is unchanged.
+The new dormant template ID is `security_notice.<kind>`, revision `1`, for both channels and
 exact locales `en` and `fa-IR`. The table gives the complete event sentence;
 the following literal composition rules specify the exact body for every row.
 No substitution of names, roles, times, factors, addresses, URLs, codes, tokens,
@@ -303,12 +303,13 @@ independent receipt test does not turn the production adapter into a receipt API
 
 ## PostgreSQL Contract
 
-**Exact proposed relation shape (`DP-07`, `DP-08`); no migration is authorized.**
-No rows, policy clocks, routes, roles or grants are provisioned by this package.
-All policy durations below are required operator inputs after approval, with no
-defaults. `send_age_s` is an operational cutoff, never a credential or retention
-deadline. `settle_s` bounds outcome uncertainty; `erase_age_s` governs the Class A
-row subject to holds. No values are inherited from deletion or audit retention.
+The [forward-only migration](../apps/identity-api/db/migrations/00018_security_notices.sql)
+is the executable contract. It adds the private notice, policy and route tables,
+non-attributing channel charges and scoped helpers without planting any policy,
+route or runtime grant. The reviewed data-model excerpt below predates the
+approved defaults and aggregate counters. `send_age_s` is an operational cutoff,
+not a credential or retention deadline; `settle_s` bounds uncertainty and
+`erase_age_s` bounds ordinary metadata subject to holds.
 
 ```sql
 CREATE TYPE public.security_notice_channel AS ENUM ('email', 'sms');
@@ -539,7 +540,7 @@ requirements at the corresponding trusted adapter.
 
 ## Class A Processing
 
-**Owner engineering proposal (`DP-06`), not legal or processor approval.** Purpose is
+**Approved engineering policy (`DP-06`), not legal or processor approval.** Purpose is
 to notify the affected person of a specifically admitted security change and
 operate that attempt without false claims or unauthorized retry. Prohibit
 marketing, analytics attribution, contact enrichment, location tracking,
@@ -560,11 +561,11 @@ before implementation. Do not reuse the security ledger's legal basis or lifetim
 Scrub the encrypted destination, message and proof digest at the earliest
 permitted hold-aware opportunity once authorized submission is no longer possible
 (`accepted`, `delivered`, `failed`, `unknown` or `suppressed`). Reconciliation
-cannot rely on scrubbed contents. The proposed maximum ordinary outcome lifetime
+cannot rely on scrubbed contents. The engineering maximum ordinary outcome lifetime
 is `erase_age_s = 604800` seconds from **original creation** (seven days), including
 any separately approved sealed receipt reference. No automatic extension for
 `unknown`; no raw replies or permanent attribution index. Clearing content does
-not anonymize remaining metadata. No live retention policy is approved yet.
+not anonymize remaining metadata. This approval does not extend to live processing.
 
 Use the same authoritative subject advisory lock and a separate fresh successful
 hold check before scrub or erase. An active or unreadable hold preserves data;
@@ -594,10 +595,10 @@ erasure or processor obligation blocks that route; no unilateral legal exception
 
 ## Operational Parameters
 
-**`DP-07` design direction approved; exact values and quotas below are proposed.**
-This is a consistency and initial workload assessment, not a measured throughput
-claim or permission to enable the worker. Legacy notifier bounds are a comparison,
-not authority to change that worker, T14, T19A, T27 or T27A.
+**`DP-07` initial defaults approved for disposable verification.** These limits
+are not verified production capacity or permission to enable an external route.
+Legacy notifier bounds are a comparison, not authority to change that worker,
+T14, T19A, T27 or T27A.
 
 | Parameter                                           | Candidate                                                           | Reason and Limit                                                                                                                                                                                                                                              |
 | --------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -650,9 +651,8 @@ envelope, including suppressed intents that never use egress quota. Recommend a
 before its seven-day ceiling **if approved under DP-06**. Report holds, outages,
 remaining copies and actual misses separately; neither restored clocks nor an
 unavailable store justify an extension or a claim that physical erasure occurred.
-Explicit owner approval needs provider limits and workload forecasts. Timed
-capacity/hold evidence follows authorized owned tests and precedes enablement.
-Material limits or budget changes need a new decision.
+Production capacity and enablement still require actual provider limits and workload
+forecasts. Material changes to approved engineering limits need a new decision.
 
 ## Controlled Receipt Tests
 
@@ -698,8 +698,8 @@ cells are fixture labels, not invented verified contacts:
 
 ## Readers, Rollout and Rollback
 
-1. After `DP-08`/`DP-09`, use the next unused forward-only migration (proposed
-   `00018_security_notices.sql` after 17 on this lineage). Check the canonical
+1. Under `DP-08`/`DP-09`, `00018_security_notices.sql` follows 17 on this lineage.
+   Apply it only to run-owned disposable PostgreSQL. Check the canonical
    [migration inventory](../apps/identity-api/internal/migrate/genesis_parity_test.go)
    and fresh/upgrade schemas, CAS/constraints, lock order, and failed grant
    provisioning. No migration 17 rewrite, T14 backfill, key reuse, drop-table
@@ -727,31 +727,32 @@ cells are fixture labels, not invented verified contacts:
 
 ## Owner Decisions Before Implementation
 
-Owner decisions apply to `dbadc0ec4a803428a6999d43220c78213af3b2bf`. Record
-subsequent exact approvals by decision ID and referenced evidence, not credentials,
-addresses or copies of agreements. No row grants C01 or production authority.
+Final owner decisions apply to [revision `d915a10`](https://github.com/hatefsystems/identity/blob/d915a10fce76f6875e612ce2c5aa1b4d54005950/docs/t41a-notification-foundation.md).
+Record future external approvals by decision ID and evidence reference, not
+credentials, addresses or copies of agreements. No row grants C01 or production authority.
 
-| ID      | Owner Status                                       | Binding Decision or Remaining Evidence                                                                                                                                                                                                                                                                                      |
-| ------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DP-01` | **Approved as written**                            | 29-kind allowlist and documented exclusions, including birth, companion, broad authority, passive expiry and no-ops. Reserved downstream producers remain inactive.                                                                                                                                                         |
-| `DP-02` | **Approved as written**                            | One verified current primary (email then mobile), unchanged verified alternate for contact warnings, no unverified backup/removed contact or health-based substitution. Durably suppress known absence; rollback on determination or mandatory write failure. Preserve T14, T19A, T27 and T27A.                             |
-| `DP-03` | **Conditional**                                    | Direction, link-free content, immutable revision binding, UTF-8 and bilingual structure accepted. Exact catalog and lane approval await independent Persian security/legal review; internal editing is not qualified approval.                                                                                              |
-| `DP-04` | **Existing relay preferred; route pending**        | No new provider. Supply named approved relay and dedicated sender/profile, SMTPUTF8 decision and evidence, limits and processor approvals. No credentials accessed or provisioned.                                                                                                                                          |
-| `DP-05` | **VERIFY unchanged; notice route pending**         | Prefer separately approved SMS.ir non-OTP capability. Supply exact contract, authorized account/line, Unicode, limits, pricing and status semantics. Mobile remains disabled; no OTP placeholders.                                                                                                                          |
-| `DP-06` | **Engineering proposal only**                      | Earliest hold-aware scrubbing, ordinary maximum seven days from creation, no unknown extension, raw replies, attribution index or secondary use. Signed governance/processor terms, provider-copy handling and key custody remain open.                                                                                     |
-| `DP-07` | **Design direction approved; parameters proposed** | Scoped PostgreSQL functions, immutable work, one fenced marker, default-off reconciliation. Owner's timers and the proposed quotas, budgets and cleanup targets need exact approval; obtain provider limits and expected workload and then verify with owned services before enablement.                                    |
-| `DP-08` | **Authorization pending**                          | `DP-01`/`DP-02` and exact-main validation are recorded. Record independent catalog/lane review, selected provider/processing evidence (`DP-03` through `DP-06`), and exact operational approval (`DP-07`), then explicit authority to implement and verify on `t41a` using owned environments only. No runtime changes now. |
-| `DP-09` | **Authorization pending**                          | With applicable DP-08 prerequisites met, record separate permission to author the additive migration and apply it only in the named disposable environment. Confirm owned fresh/upgrade fixtures, restricted roles, reader-first and forward-only checks, and teardown scope. No shared/production DDL.                     |
-| `DP-10` | **Deferred**                                       | No external sends. The four-alert receipt plan still needs a separate future decision, destinations/observers and budget. Receipt is an acceptance gate, not a prerequisite to requesting permission for owned sink tests.                                                                                                  |
-| `DP-11` | **Deferral approved**                              | No production deployment, credentials, production migration or dependent-writer enablement. T41A-C01 open, T27 enforced, T41C blocked. Not CP05 or T17 authorization.                                                                                                                                                       |
+| ID      | Owner Status                                      | Binding Decision or Remaining Evidence                                                                                                                                                                                                                                                          |
+| ------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DP-01` | **Approved as written**                           | 29-kind allowlist and documented exclusions, including birth, companion, broad authority, passive expiry and no-ops. Reserved downstream producers remain inactive.                                                                                                                             |
+| `DP-02` | **Approved as written**                           | One verified current primary (email then mobile), unchanged verified alternate for contact warnings, no unverified backup/removed contact or health-based substitution. Durably suppress known absence; rollback on determination or mandatory write failure. Preserve T14, T19A, T27 and T27A. |
+| `DP-03` | **Disposable catalog approved**                   | Revised bilingual revision 1 accepted for development and synthetic verification. Qualified independent Persian security and legal review remains mandatory before external use or C01.                                                                                                         |
+| `DP-04` | **Existing SMTP architecture approved**           | Dedicated sender profile and isolated SMTP sink only now. Real relay, sender, credentials, SMTPUTF8 eligibility, limits, processing and inbox receipt remain external. Verified TLS remains required.                                                                                           |
+| `DP-05` | **Provider interface and synthetic SMS approved** | VERIFY unchanged. No non-OTP SMS.ir adapter, credential or actual mobile delivery without a verified, explicitly approved contract and line.                                                                                                                                                    |
+| `DP-06` | **Engineering policy approved**                   | Encrypted Class A work; earliest hold-aware scrub; seven-day ordinary maximum from creation; no extension for unknown; scoped keys and no raw replies, permanent index or secondary use. Legal basis, external key custody, processor and provider-copy approvals remain open.                  |
+| `DP-07` | **Initial engineering defaults approved**         | Bounded durable account/channel quotas, approved times and batch, one marker, no automatic retry or failover, and reconciliation disabled. Synthetic results are not production capacity.                                                                                                       |
+| `DP-08` | **Disposable runtime implementation authorized**  | `t41a` only, owned services and synthetic data. No external routes, production writes or downstream writer activation. C01 and external evidence remain open.                                                                                                                                   |
+| `DP-09` | **Owned additive migration authorized**           | Author v18 and apply only to repository-owned disposable PostgreSQL; verify fresh/upgrade, effective roles, transaction/hold/retention behavior, forward-only recovery and teardown. No shared or production DDL/provisioning.                                                                  |
+| `DP-10` | **Deferred**                                      | No external sends. The four-alert receipt plan still needs a separate future decision, destinations/observers and budget. Receipt is an acceptance gate, not a prerequisite to requesting permission for owned sink tests.                                                                      |
+| `DP-11` | **Deferral approved**                             | No production deployment, credentials, production migration or dependent-writer enablement. T41A-C01 open, T27 enforced, T41C blocked. Not CP05 or T17 authorization.                                                                                                                           |
 
 ## Acceptance and Handoff
 
-T41A-D01 has a reviewable design, not an approved operational contract. F01,
-S01, U01, I01 and X01 need verified implementation evidence; no T41A runtime,
-schema, restricted-role, provider or delivery test was run for this package.
+The dormant implementation and evidence inventory are tracked in the
+[readiness record](security-testing-and-readiness.md#t41a-dormant-technical-foundation).
 B01 remains N/A for the worker, not for independent Persian security/legal review
-and actual selected-channel receipt. **T41A-C01 stays open** for the approved
-policies, GATE01/GATE02, independent review and receipt. T17's direct T41A
-dependency is not satisfied. T27 stays enforced, T41C stays blocked, and no
-production activation, merge, or change to other acceptance boundaries is authorized.
+and actual selected-channel receipt. **T41A-C01 stays open.** The existing T17
+dependency is unchanged. A separately approved dependency decision could allow
+implementation against a source-verified dormant foundation without accepting
+C01, enabling external routes or waiving T17 gates. No such decision is recorded
+here and no T17 changes were made. T27 stays enforced, T41C stays blocked, and
+production activation and merge remain unauthorized.

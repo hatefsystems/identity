@@ -35,6 +35,8 @@ type relayBehavior struct {
 	preUTF8    bool
 	failStage  string
 	failCode   int
+	replyStage string
+	reply      string
 	lostACK    bool
 	oversized  bool
 	noStartTLS bool
@@ -145,6 +147,10 @@ func smtpRelay(t *testing.T, mode string, behavior relayBehavior) (Config, <-cha
 			if stall(strings.ToLower(verb)) || verb == "EHLO" && secure && stall("posttls_ehlo") {
 				return
 			}
+			if behavior.replyStage != "" && behavior.replyStage == verb {
+				_, _ = io.WriteString(conn, behavior.reply)
+				return
+			}
 			if strings.EqualFold(behavior.failStage, verb) {
 				_ = wire.PrintfLine("%d private-relay-reply private-token", behavior.failCode)
 				continue
@@ -186,10 +192,12 @@ func smtpRelay(t *testing.T, mode string, behavior relayBehavior) (Config, <-cha
 			case "DATA":
 				_ = wire.PrintfLine("354 message")
 				result.message, err = io.ReadAll(io.LimitReader(wire.DotReader(), MaxMessageBytes+1))
-				if err != nil || behavior.lostACK {
+				if err != nil || behavior.lostACK || stall("ack") {
 					return
 				}
-				if behavior.failStage == "ack" {
+				if behavior.replyStage == "ack" {
+					_, _ = io.WriteString(conn, behavior.reply)
+				} else if behavior.failStage == "ack" {
 					_ = wire.PrintfLine("%d private-relay-reply private-token", behavior.failCode)
 				} else {
 					_ = wire.PrintfLine("250 accepted")
@@ -338,6 +346,96 @@ func TestSendClassifiedRedactedACKAndNoRetry(t *testing.T) {
 	}
 }
 
+func TestSubmitClassifiesOnlyAuthoritativeMessageReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		behavior relayBehavior
+		want     Submission
+		body     bool
+	}{
+		{"accepted", relayBehavior{}, Accepted, true},
+		{"valid bare ACK", relayBehavior{replyStage: "ack", reply: "250\r\n"}, Accepted, true},
+		{"valid multiline ACK", relayBehavior{replyStage: "ack", reply: "250-queued\r\n250 OK\r\n"}, Accepted, true},
+		{"AUTH denied before message", relayBehavior{failStage: "AUTH", failCode: 535}, ProvedNotSubmitted, false},
+		{"MAIL denied", relayBehavior{failStage: "MAIL", failCode: 550}, ProviderRejected, false},
+		{"RCPT denied", relayBehavior{failStage: "RCPT", failCode: 450}, ProviderRejected, false},
+		{"DATA denied", relayBehavior{failStage: "DATA", failCode: 554}, ProviderRejected, false},
+		{"DATA permission truncated", relayBehavior{replyStage: "DATA", reply: "354 send data"}, ProvedNotSubmitted, false},
+		{"RCPT rejection truncated", relayBehavior{replyStage: "RCPT", reply: "550 unknown recipient"}, ProvedNotSubmitted, false},
+		{"final 4xx", relayBehavior{failStage: "ack", failCode: 451}, ProviderRejected, true},
+		{"final 5xx", relayBehavior{replyStage: "ack", reply: "554-rejected\r\n554\r\n"}, ProviderRejected, true},
+		{"lost ACK", relayBehavior{lostACK: true}, SubmissionUnconfirmed, true},
+		{"positive ACK truncated", relayBehavior{replyStage: "ack", reply: "250 accepted"}, SubmissionUnconfirmed, true},
+		{"negative ACK truncated", relayBehavior{replyStage: "ack", reply: "550 declined"}, SubmissionUnconfirmed, true},
+		{"bare LF ACK", relayBehavior{replyStage: "ack", reply: "250 accepted\n"}, SubmissionUnconfirmed, true},
+		{"unexpected code", relayBehavior{failStage: "ack", failCode: 251}, SubmissionUnconfirmed, true},
+		{"mixed reply codes", relayBehavior{replyStage: "ack", reply: "250-queued\r\n550 failed\r\n250 OK\r\n"}, SubmissionUnconfirmed, true},
+		{"mixed negative reply codes", relayBehavior{replyStage: "ack", reply: "451-delayed\r\n250 accepted\r\n451 delayed\r\n"}, SubmissionUnconfirmed, true},
+		{"control in ACK", relayBehavior{replyStage: "ack", reply: "250 ok\x00\r\n"}, SubmissionUnconfirmed, true},
+		{"overlong ACK", relayBehavior{replyStage: "ack", reply: "250 " + strings.Repeat("x", 507) + "\r\n"}, SubmissionUnconfirmed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, captures := smtpRelay(t, StartTLS, tc.behavior)
+			transport, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := transport.Submit(t.Context(), "user@example.test", []byte("fixture\r\n")); got != tc.want {
+				t.Fatalf("submission outcome = %v, want %v", got, tc.want)
+			}
+			result := captureRelay(t, captures)
+			wantBody := ""
+			if tc.body {
+				wantBody = "fixture\n"
+			}
+			if string(result.message) != wantBody {
+				t.Fatal("unexpected DATA body")
+			}
+		})
+	}
+}
+
+func TestSubmitCancellationBeforeAndAfterTerminatingDot(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		want  Submission
+	}{
+		{"data", ProvedNotSubmitted},
+		{"ack", SubmissionUnconfirmed},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			reached := make(chan string, 1)
+			cfg, captures := smtpRelay(t, Implicit, relayBehavior{stallStage: tc.stage, reached: reached})
+			transport, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			outcome := make(chan Submission, 1)
+			go func() { outcome <- transport.Submit(ctx, "user@example.test", []byte("fixture\r\n")) }()
+			select {
+			case <-reached:
+				cancel()
+			case <-time.After(time.Second):
+				t.Fatal("did not reach selected boundary")
+			}
+			select {
+			case got := <-outcome:
+				if got != tc.want {
+					t.Fatalf("submission outcome = %v, want %v", got, tc.want)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("submission did not stop after cancellation")
+			}
+			result := captureRelay(t, captures)
+			if (len(result.message) != 0) != (tc.stage == "ack") {
+				t.Fatal("unexpected DATA body at cancellation")
+			}
+		})
+	}
+}
+
 func TestSendValidationBeforeDial(t *testing.T) {
 	transport, err := New(Config{Host: "127.0.0.1", Port: 1, TLSMode: StartTLS, Username: "user", Password: "pass",
 		From: "accounts@example.test", Timeout: time.Second})
@@ -406,15 +504,17 @@ func TestConfigMaintainsStrictASCIIAndTLSBounds(t *testing.T) {
 
 type failedFlush struct {
 	*bytes.Reader
-	writes int
+	writes  int
+	written bytes.Buffer
 }
 
 func (f *failedFlush) Write(p []byte) (int, error) {
 	f.writes++
+	n, _ := f.written.Write(p)
 	if f.writes == 1 { // DATA command succeeds; the small message fails at Close/flush.
-		return len(p), nil
+		return n, nil
 	}
-	return 0, errors.New("private-token write failed")
+	return n, errors.New("private-token write failed")
 }
 func (*failedFlush) Close() error { return nil }
 
@@ -422,12 +522,39 @@ func TestDATAFlushFailureCannotUseBufferedPositiveACK(t *testing.T) {
 	conn := &failedFlush{Reader: bytes.NewReader([]byte("354 send message\r\n250 accepted early\r\n"))}
 	wire := textproto.NewConn(conn)
 	var failure *Error
-	err := sendData(t.Context(), wire, []byte("private-token\r\n"))
-	if !errors.As(err, &failure) || failure.stage != "write" || failure.Permanent() || conn.writes != 2 {
+	result, err := sendData(t.Context(), wire, []byte("private-token\r\n"), false)
+	if result != SubmissionUnconfirmed || !errors.As(err, &failure) || failure.stage != "write" || failure.Permanent() || conn.writes != 2 {
 		t.Fatal("buffered ACK concealed DATA flush failure")
 	}
 	if strings.Contains(err.Error(), "private-token") || errors.Unwrap(err) != nil {
 		t.Fatal("flush diagnostic exposed message material")
+	}
+}
+
+func TestSubmitWriteFailureTracksWhetherTerminatingDotCouldReachRelay(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message string
+		want    Submission
+	}{
+		{"before terminating dot", strings.Repeat("x", 8192) + "\r\n", ProvedNotSubmitted},
+		{"flushing terminating dot", "fixture\r\n", SubmissionUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &failedFlush{Reader: bytes.NewReader([]byte("354 send message\r\n"))}
+			result, err := sendData(t.Context(), textproto.NewConn(conn), []byte(tc.message), true)
+			if result != tc.want || err == nil || conn.writes != 2 || strings.HasSuffix(conn.written.String(), "\r\n.\r\n") != (tc.want == SubmissionUnconfirmed) {
+				t.Fatal("write failure was not classified at the DATA terminator boundary")
+			}
+		})
+	}
+}
+
+func TestSubmitDoesNotFlushAfterBufferedUnsolicitedReply(t *testing.T) {
+	conn := &failedFlush{Reader: bytes.NewReader([]byte("354 send message\r\n250 accepted early\r\n"))}
+	result, err := sendData(t.Context(), textproto.NewConn(conn), []byte("fixture\r\n"), true)
+	if result != ProvedNotSubmitted || err == nil || conn.written.String() != "DATA\r\n" {
+		t.Fatal("unsolicited reply was used as a final ACK")
 	}
 }
 

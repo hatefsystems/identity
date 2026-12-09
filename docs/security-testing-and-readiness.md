@@ -1142,12 +1142,27 @@ open, and existing retention/legal-hold, privacy and disclosure controls continu
 No new legal approval, production capacity/SLO certification, runtime provisioning
 or production activation is inferred.
 
-## T41A notification planning checkpoint
+## T41A dormant technical foundation
 
-See the [assessment, decision record and criterion matrix](t41a-notification-foundation.md).
-No runtime implementation or task-specific automated acceptance exists at
-this checkpoint. Current nullable email, T14, T19A and T41B evidence is not a
-substitute for verified-recipient notice tests or actual selected-channel receipt.
-T41A-C01 is open. Provider/template/processing approval, final-source GATE01/GATE02,
-independent Persian security/legal review and actual receipt remain required;
-worker browser acceptance is N/A. Keep downstream T17 and T41C gates separate.
+DP-08/09 authorize the [decision register's disposable scope](t41a-notification-foundation.md#owner-decisions-before-implementation).
+The [Go foundation](../apps/identity-api/internal/notification/securitynotice/worker.go)
+and [migration 18](../apps/identity-api/db/migrations/00018_security_notices.sql)
+are not wired to production entrypoints and ship no admitted routes or role
+grants. The old deletion v1/v2 readers and SMS.ir VERIFY remain unchanged.
+
+| Criterion | Technical Evidence Scope |
+| --- | --- |
+| T41A-F01 | Exact authenticated T14 contact, immutable event/notice/sender/locale/template/deadline, and committed submission state; neither a sink acknowledgment nor relay `250` is delivery. |
+| T41A-S01 | Strict snapshot decoding and scoped worker/producer/maintenance permissions; no bearer content, raw provider replies, delivery-driven identity authority or external route. |
+| T41A-U01 | Bilingual provisional revision 1, syntax and binding rejection, and legacy reader regression. |
+| T41A-I01 | Allowlisted `test-security-db`: fresh/upgrade owned PostgreSQL, restricted effective roles, and SMTP loopback and synthetic SMS acceptance. |
+| T41A-X01 | Account and channel quotas, holds and scrubbing/erasure, rollback, association change, and uncertain marker/result handling without resubmission. |
+| T41A-B01 | N/A for worker; qualified independent Persian security/legal review and actual controlled receipt are not replaced by text/race/sink results. |
+| T41A-D01 | [Decision register](t41a-notification-foundation.md) documents boundaries, immutable reader compatibility and rollback, outcome semantics, and unresolved mail/mobile obligations. |
+
+Use [draft PR #23](https://github.com/hatefsystems/identity/pull/23) for the combined
+source identity and GATE01/GATE02 results. Prior base evidence does not prove new
+runtime behavior; unobserved final-source checks are not passed. T41A-C01 stays
+open for final external selected-provider eligibility and legal processing,
+qualified Persian security/legal review, and actual selected-channel receipt.
+Keep T17's dependency, T27 and the T41C activation gate separate.

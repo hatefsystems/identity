@@ -245,10 +245,12 @@ func registrationRestoreJKT(t *testing.T) string {
 
 func checkRegistrationRestoredState(ctx context.Context, t *testing.T, pool *pgxpool.Pool, cipher Encryptor, f *registrationRestoreFixture) {
 	t.Helper()
-	var tables, appliedRegistration, appliedUsername, attemptCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'identity_schema_version'`).Scan(&tables); err != nil || tables != 52 {
-		t.Fatal("restore lost the exact 52-table application inventory")
+	var tables, noticeTables, appliedRegistration, appliedUsername, attemptCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE c.relname IN (
+ 'security_notices','security_notice_policies','security_notice_routes','security_notice_charges'))
+ FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'identity_schema_version'`).Scan(&tables, &noticeTables); err != nil || tables != 56 || noticeTables != 4 {
+		t.Fatal("restore lost the exact 56-table application inventory, including the four security notice tables")
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM identity_schema_version WHERE version_id=2 AND is_applied`).Scan(&appliedRegistration); err != nil || appliedRegistration != 1 {
 		t.Fatal("restored registration migration metadata is missing")
