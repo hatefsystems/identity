@@ -1,10 +1,11 @@
 # T41A Verified-Destination Notification Foundation
 
 **Decision package `T41A-DP1` for [draft PR #23](https://github.com/hatefsystems/identity/pull/23).**
-The owner approved the architecture direction only. All policy choices, template
-bytes, schema definitions, credentials and external tests below remain proposals
-unless explicitly approved by decision ID. This document does not authorize an
-implementation, migration, processor, test send or production activation.
+The [owner decision register](#owner-decisions-before-implementation) records
+decisions against [reviewed revision `dbadc0ec`](https://github.com/hatefsystems/identity/blob/dbadc0ec4a803428a6999d43220c78213af3b2bf/docs/t41a-notification-foundation.md).
+The event and recipient policies are approved; approval of a policy or design
+does not authorize implementation, a migration, processing, a test send, or
+production activation. Conditional and proposed decisions remain gated.
 
 ## Approved Direction
 
@@ -30,11 +31,10 @@ evidence of a failed security assertion. Publication did not run. The
 [last green main push](https://github.com/hatefsystems/identity/actions/runs/48172707366) and the
 [previous PR #23 run](https://github.com/hatefsystems/identity/actions/runs/48265588249)
 covered the same runtime, schema, test and workflow files, but neither is a
-passing run on this exact main SHA. One [validation-only `workflow_dispatch`](https://github.com/hatefsystems/identity/actions/runs/48272433041)
-targets the exact SHA, with release publication disabled by the existing trigger
-guard. The [PR](https://github.com/hatefsystems/identity/pull/23) records the
-baseline result and the separate automatic run for the package; do not rerun the
-cancelled push or duplicate the PR trigger.
+passing run on this exact main SHA. The [validation-only run](https://github.com/hatefsystems/identity/actions/runs/48272433041)
+passed all 33 applicable jobs on the exact main SHA; publication was the expected
+skip. See the [source-bound evidence](https://github.com/hatefsystems/identity/pull/23#issuecomment-7547561612).
+Do not rerun the cancelled push, the unchanged baseline, or the automatic PR trigger.
 
 [T40B](../.github/tasks/registration-single-contract-tasks.md#t40b), the technical
 [T13](optional-email-readers.md) contract, [T14](data-architecture.md#current-contact-evidence-t14),
@@ -45,7 +45,7 @@ and the [T41A dependency and acceptance contract](../.github/tasks/registration-
 
 ## Event and Recipient Coverage
 
-**Proposed rules (`DP-01`, `DP-02`).** Source tuples below are exact
+**Owner-approved rules (`DP-01`, `DP-02`); no writer activation.** Source tuples below are exact
 [`security.change.*` event facts](api-design.md#security-event-obligations-t40b),
 with the prefix omitted in the table. Use the committing event UUID and affected
 human `subject_id`, never the actor, issuer, operator or a request-supplied address.
@@ -122,18 +122,26 @@ or enabled-reader evidence keeps the writer gated, not enabled in suppression mo
 
 ## Bilingual Template Catalog
 
-**Exact draft bytes (`DP-03`), not reviewed translations or provider templates.**
-Template ID is `security_notice.<kind>`, revision `1`, for both channels and
+**Conditional (`DP-03`): internal AI editorial review, not independent approval.**
+The owner accepted the direction, not the exact bytes. The updated candidate below
+aligns the brand with the [Persian portal catalog](../apps/web/messages/auth.ts),
+distinguishes an address from a mailbox, and separates changes in account-side
+authenticator setup and passkey registration from changes to an app/device or an
+existing key. Paired English wording follows the same event semantics. Repair
+permission is for one factor, not a completed repair or sign-in. The original
+candidate remains at the reviewed DP1 commit; no revision
+has been issued or queued work changed. Template ID is `security_notice.<kind>`,
+candidate revision `1`, for both channels and
 exact locales `en` and `fa-IR`. The table gives the complete event sentence;
 the following literal composition rules specify the exact body for every row.
 No substitution of names, roles, times, factors, addresses, URLs, codes, tokens,
 grants, support contacts or instructions to disclose proof. Wording asserts only
 the committed change, not a delivery, identity or authorization guarantee.
 
-| Locale  | Email Subject                 | Email Guidance                                                                                             | SMS Prefix         |
-| ------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------ |
-| `en`    | Hatef Identity security alert | If you did not expect this change, open Hatef Identity directly and review your account security.          | `Hatef Identity: ` |
-| `fa-IR` | هشدار امنیتی هاتف آیدنتیتی    | اگر انتظار این تغییر را نداشتید، هاتف آیدنتیتی را مستقیماً باز کنید و وضعیت امنیتی حساب خود را بررسی کنید. | `هاتف: `           |
+| Locale  | Email Subject                 | Email Guidance                                                                                                                      | SMS Prefix         |
+| ------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `en`    | Hatef Identity security alert | If you did not expect this change, open Hatef Identity using an address you already know and review your account security.          | `Hatef Identity: ` |
+| `fa-IR` | هشدار امنیتی هویت هاتف        | اگر انتظار این تغییر را نداشتید، سامانهٔ هویت هاتف را از طریق نشانی‌ای که از قبل می‌شناسید باز کنید و امنیت حساب خود را بررسی کنید. | `هویت هاتف: `      |
 
 Email plain text is `sentence + CRLF + CRLF + guidance + CRLF`. The HTML
 alternative is exactly `<!doctype html><html lang="LOCALE" dir="DIR"><body><p>SENTENCE</p><p>GUIDANCE</p></body></html>`:
@@ -155,41 +163,47 @@ operator's locale as the subject's preference. Do not add a header or preference
 store here. Unknown values at origin fall back to English; an unsupported stored
 locale fails closed. Isolated test fixtures may specify an admitted locale.
 
-| Notice Kind              | `en` Sentence                                  | `fa-IR` Sentence                                |
-| ------------------------ | ---------------------------------------------- | ----------------------------------------------- |
-| `password_added`         | A password was added to your account.          | گذرواژه‌ای به حساب شما اضافه شد.                |
-| `password_changed`       | Your account password was changed.             | گذرواژهٔ حساب شما تغییر کرد.                    |
-| `password_removed`       | A password was removed from your account.      | گذرواژه‌ای از حساب شما حذف شد.                  |
-| `passkey_added`          | A passkey was added to your account.           | کلید عبوری به حساب شما اضافه شد.                |
-| `passkey_removed`        | A passkey was removed from your account.       | کلید عبوری از حساب شما حذف شد.                  |
-| `totp_enabled`           | Authenticator app verification was enabled.    | تأیید با برنامهٔ رمزساز فعال شد.                |
-| `totp_replaced`          | Your authenticator app was replaced.           | برنامهٔ رمزساز حساب شما جایگزین شد.             |
-| `totp_disabled`          | Authenticator app verification was disabled.   | تأیید با برنامهٔ رمزساز غیرفعال شد.             |
-| `email_added`            | A primary email was added to your account.     | ایمیل اصلی به حساب شما اضافه شد.                |
-| `email_replaced`         | Your primary email was replaced.               | ایمیل اصلی حساب شما جایگزین شد.                 |
-| `email_removed`          | Your primary email was removed.                | ایمیل اصلی از حساب شما حذف شد.                  |
-| `email_verified`         | Your primary email was verified.               | ایمیل اصلی حساب شما تأیید شد.                   |
-| `mobile_added`           | A primary mobile number was added.             | شمارهٔ همراه اصلی به حساب شما اضافه شد.         |
-| `mobile_replaced`        | Your primary mobile number was replaced.       | شمارهٔ همراه اصلی حساب شما جایگزین شد.          |
-| `mobile_removed`         | Your primary mobile number was removed.        | شمارهٔ همراه اصلی از حساب شما حذف شد.           |
-| `mobile_verified`        | Your primary mobile number was verified.       | شمارهٔ همراه اصلی حساب شما تأیید شد.            |
-| `role_granted`           | A role was granted on your account.            | نقشی به حساب شما اختصاص یافت.                   |
-| `role_revoked`           | A role was revoked on your account.            | نقشی از حساب شما پس گرفته شد.                   |
-| `mfa_backup_issued`      | MFA backup codes were issued for your account. | کدهای پشتیبان احراز هویت چندعاملی صادر شدند.    |
-| `mfa_backup_regenerated` | Your MFA backup codes were replaced.           | کدهای پشتیبان احراز هویت چندعاملی جایگزین شدند. |
-| `mfa_backup_revoked`     | Your MFA backup codes were revoked.            | کدهای پشتیبان احراز هویت چندعاملی لغو شدند.     |
-| `mfa_backup_used`        | An MFA backup code was used on your account.   | یک کد پشتیبان احراز هویت چندعاملی استفاده شد.   |
-| `arc_issued`             | Account recovery codes were issued.            | کدهای بازیابی حساب صادر شدند.                   |
-| `arc_regenerated`        | Your account recovery codes were replaced.     | کدهای بازیابی حساب شما جایگزین شدند.            |
-| `arc_revoked`            | Your account recovery codes were revoked.      | کدهای بازیابی حساب شما لغو شدند.                |
-| `repair_granted`         | A request to repair your account was approved. | درخواست ترمیم حساب شما تأیید شد.                |
-| `repair_password`        | Account repair replaced your password.         | گذرواژهٔ شما در فرایند ترمیم حساب جایگزین شد.   |
-| `repair_passkey`         | Account repair updated a passkey.              | یک کلید عبور در فرایند ترمیم حساب تغییر کرد.    |
-| `repair_totp`            | Account repair replaced an authenticator app.  | برنامهٔ رمزساز در فرایند ترمیم حساب جایگزین شد. |
+| Notice Kind              | `en` Sentence                                        | `fa-IR` Sentence                                            |
+| ------------------------ | ---------------------------------------------------- | ----------------------------------------------------------- |
+| `password_added`         | A password was added to your account.                | گذرواژه‌ای به حساب شما اضافه شد.                            |
+| `password_changed`       | Your account password was changed.                   | گذرواژهٔ حساب شما تغییر کرد.                                |
+| `password_removed`       | A password was removed from your account.            | گذرواژه‌ای از حساب شما حذف شد.                              |
+| `passkey_added`          | A passkey was added to your account.                 | کلید عبوری به حساب شما اضافه شد.                            |
+| `passkey_removed`        | A passkey was removed from your account.             | کلید عبوری از حساب شما حذف شد.                              |
+| `totp_enabled`           | Authenticator verification was enabled.              | تأیید با رمزساز در حساب شما فعال شد.                        |
+| `totp_replaced`          | Your authenticator verification setup was replaced.  | تنظیمات تأیید با رمزساز در حساب شما جایگزین شد.             |
+| `totp_disabled`          | Authenticator verification was disabled.             | تأیید با رمزساز در حساب شما غیرفعال شد.                     |
+| `email_added`            | A primary email address was added to your account.   | نشانی ایمیل اصلی به حساب شما اضافه شد.                      |
+| `email_replaced`         | Your primary email address was replaced.             | نشانی ایمیل اصلی حساب شما جایگزین شد.                       |
+| `email_removed`          | Your account's primary email address was removed.    | نشانی ایمیل اصلی از حساب شما حذف شد.                        |
+| `email_verified`         | Your primary email address was verified.             | نشانی ایمیل اصلی حساب شما تأیید شد.                         |
+| `mobile_added`           | A primary mobile number was added.                   | شمارهٔ همراه اصلی به حساب شما اضافه شد.                     |
+| `mobile_replaced`        | Your primary mobile number was replaced.             | شمارهٔ همراه اصلی حساب شما جایگزین شد.                      |
+| `mobile_removed`         | Your primary mobile number was removed.              | شمارهٔ همراه اصلی از حساب شما حذف شد.                       |
+| `mobile_verified`        | Your primary mobile number was verified.             | شمارهٔ همراه اصلی حساب شما تأیید شد.                        |
+| `role_granted`           | A role was granted on your account.                  | نقشی به حساب شما اختصاص یافت.                               |
+| `role_revoked`           | A role was removed from your account.                | نقشی از حساب شما حذف شد.                                    |
+| `mfa_backup_issued`      | MFA backup codes were issued for your account.       | کدهای پشتیبان احراز هویت چندعاملی صادر شدند.                |
+| `mfa_backup_regenerated` | Your MFA backup codes were replaced.                 | کدهای پشتیبان احراز هویت چندعاملی جایگزین شدند.             |
+| `mfa_backup_revoked`     | Your MFA backup codes were revoked.                  | کدهای پشتیبان احراز هویت چندعاملی شما باطل شدند.            |
+| `mfa_backup_used`        | One of your MFA backup codes was used.               | از یکی از کدهای پشتیبان احراز هویت چندعاملی شما استفاده شد. |
+| `arc_issued`             | Account recovery codes were issued.                  | کدهای بازیابی حساب صادر شدند.                               |
+| `arc_regenerated`        | Your account recovery codes were replaced.           | کدهای بازیابی حساب شما جایگزین شدند.                        |
+| `arc_revoked`            | Your account recovery codes were revoked.            | کدهای بازیابی حساب شما باطل شدند.                           |
+| `repair_granted`         | Permission was granted to repair one sign-in factor. | برای ترمیم فقط یک عامل احراز هویت حساب شما مجوز صادر شد.    |
+| `repair_password`        | Account repair replaced your password.               | گذرواژهٔ شما در فرایند ترمیم حساب جایگزین شد.               |
+| `repair_passkey`         | A new passkey was registered during account repair.  | در فرایند ترمیم حساب، یک کلید عبور جدید ثبت شد.             |
+| `repair_totp`            | Account repair replaced your authenticator setup.    | در فرایند ترمیم حساب، تنظیمات تأیید با رمزساز جایگزین شد.   |
 
-No selected SMS route or delivery test is authorized by these texts. Independent
-Persian security/legal review of text, mixed-direction rendering, screen preview
-and message meaning is required before approval of the `fa-IR` catalog.
+Keep unapproved locale/channel lanes gated. Independent qualified Persian
+security and legal reviewers must record sign-off against the exact candidate
+revision and lane. Back-translate against the committed events: distinguish
+account recovery codes, MFA backup codes, contact OTPs and deletion reclaim;
+no wording should imply proof of identity, a completed repair or confer access.
+Review email subject, plain text and RTL HTML and SMS previews for script/joiner
+preservation, mixed direction, lock-screen disclosure, and phishing resistance.
+This editorial pass is not qualified approval or actual receipt, and no SMS
+route or delivery test is authorized by it.
 
 ## Providers and Evidence
 
@@ -220,6 +234,17 @@ the mailbox requires it. Denial is preferable to rewriting an EAI address.
 Use the existing host syntax (canonical IP or ASCII DNS), one bare ASCII sender
 mailbox (at most 254 bytes), validated credential syntax and bounded PEM parsing.
 
+**DP-04 owner inputs, non-secret only:** relay/service and dedicated profile IDs;
+exact hostname, egress scope, port, TLS mode, verification hostname and system or
+private trust profile; authorized ASCII envelope `MAIL FROM`, visible `From` and
+stable Message-ID domain. Supply a documented capability reference for verified
+TLS/AUTH, actual permitted sender/recipient domains, post-TLS `SMTPUTF8` with
+downstream EAI support or an explicit ASCII-only decision, and message/connection/
+rate/concurrency/timeout limits with reservations for existing traffic. Confirm
+bounce/report handling and the [DP-06](#class-a-processing) processor approval.
+Do not publish or access credential values. A future authorized relay negotiation
+can verify capability; neither that nor final `DATA 250` proves inbox receipt.
+
 **SMS.ir notice assessment (`DP-05`).** The checked-in
 [VERIFY adapter](../apps/identity-api/internal/smsotp/smsir/sender.go) is not a
 notice sender. It posts only to its verification endpoint, using an Iranian
@@ -232,20 +257,37 @@ manufacture a placeholder OTP to transmit these alerts.
 The [SMS.ir publisher](https://api.github.com/users/IPeCompany)'s public PHP
 SDK [README and source at `a9c1bf0`](https://github.com/IPeCompany/smsir-php/tree/a9c1bf0259541cc0f29317f36b868186ec5a03ba),
 also identified by [release metadata](https://repo.packagist.org/p2/ipe/smsir-php.json),
-show separate sender-line `send/bulk` and `send/likeTolike` text methods and
-known-ID message/pack reports. The examples include Persian text. Those are
-evidence of a **candidate separate contract**, not a non-OTP notice-template
-guarantee, transactional line entitlement, status semantics or service approval.
-Direct service docs were not available in this review. No provider endpoint,
-credential, account configuration, or live receipt was exercised.
+show a **candidate separate contract**, not a non-OTP notice-template guarantee
+or approved entitlement. Their JSON POST wrapper uses `X-API-KEY` and the
+following documented SDK fields for the `v1` API:
+
+| SDK Route             | Documented Fields                                                                                         |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `/v1/send/bulk`       | `lineNumber`, one `messageText`, `mobiles` array, `sendDateTime` (`null` for immediate, or Unix seconds). |
+| `/v1/send/likeTolike` | Same, except positional `messageTexts` array replaces `messageText`.                                      |
+
+The examples show Persian text and `09...` mobile strings. They do not prove
+preserved Unicode, segmentation or a one-recipient entitlement on the selected
+line. The wrapper returns `{status,message,data}` for both HTTP 200 and 400;
+it does not specify generic acceptance, per-recipient outcomes, IDs or billing
+fields. VERIFY-specific success rules do not carry over. `GET /v1/send/{messageId}`
+and `GET /v1/send/pack/{packId}` describe reports by **known** IDs, not guaranteed
+receipt semantics, status finality or lookup after a lost ACK without an ID. No
+provider endpoint, credential, account configuration or receipt was exercised.
 
 Keep SMS disabled unless the owner identifies a sanctioned non-OTP notice
 template capability, or explicitly approves the separate generic text capability
-for these transactional notices with exact UTF-8 bytes. Require provider-authored
-contract and approved account/line scope, template `en`/`fa-IR` bindings or exact
-text support, supported numbers/carrier rules, reply/ID semantics, Unicode
-segments/cost and privacy terms. If the provider cannot supply them, retain the
-blocker; email-only is not T41A selected-channel acceptance.
+for these transactional notices with exact text. **DP-05 owner inputs:** named
+account/plan and sender-line ID, written entitlement for this non-OTP purpose,
+and exact provider contract/version and allowed submit payload for one recipient.
+Record exact template IDs/allowed parameters and revision binding for `en` and
+`fa-IR`, or approved generic text; canonical number format, permitted carrier/
+opt-out coverage, measured or documented Unicode/joiner handling and segments,
+payload/rate/concurrency/timeout limits and reserved OTP capacity. Supply billing
+unit/currency, failure/unknown charges, enforceable spend/credit cap, authenticated
+report schema and finality/correlation/retention (or leave receipts and
+reconciliation disabled), and DP-06 approval. Absence of a verified contract or
+processor scope keeps mobile disabled; email-only does not close T41A.
 
 | Path                                    | Acceptance                                                                                                                                             | Delivered Evidence                                                                                  | Idempotency and Ambiguity                                                                                                                        | Bounds and Reconciliation                                                                                                                                                                                        |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -459,7 +501,7 @@ No decryption or result parsing errors are allowed to expose private bytes.
 | From                                | To                                | Required SQL Guard or Evidence                                                                                                                                                                                                                                        |
 | ----------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Originating transaction             | `queued`, `suppressed`            | Exact routed intent, or one authenticated no-recipient result per the event policy.                                                                                                                                                                                   |
-| `queued`                            | `queued`                          | Claim/reclaim after expired lease only if unmarked; for a deferred preflight, set `next_at = min(clock_timestamp() + preflight_backoff_s, send_until)` without changing work.                                                                                         |
+| `queued`                            | `queued`                          | Claim/reclaim after expired lease only if unmarked; use the bounded DP-07 preflight deferral without changing work.                                                                                                                                                   |
 | `queued`                            | `suppressed`                      | Known eligibility loss, changed proof, expired send window, explicit route revocation, or deterministically invalid immutable snapshot while definitely unsubmitted. Unavailable SQL/key/config evidence is not proof of revocation or corruption.                    |
 | `queued`                            | `submitting`                      | Under the final locks: exact live lease, route/profile and matching verified evidence, clock strictly before cutoff. Atomically create the only `attempt_id`, set `attempt_marked_at` and `outcome_due_at = attempt_marked_at + settle_s`, clear lease and `next_at`. |
 | `submitting`                        | `accepted`, `failed`, `unknown`   | Exact attempt CAS, acknowledged provider acceptance, definitive rejection/proved no submit, or unconfirmed outcome. Expired outcome timer can mark only `unknown`. `attempt_marked_at` is not egress or delivery time.                                                |
@@ -497,7 +539,7 @@ requirements at the corresponding trusted adapter.
 
 ## Class A Processing
 
-**Governance proposal (`DP-06`), not a legal-basis determination.** Purpose is
+**Owner engineering proposal (`DP-06`), not legal or processor approval.** Purpose is
 to notify the affected person of a specifically admitted security change and
 operate that attempt without false claims or unauthorized retry. Prohibit
 marketing, analytics attribution, contact enrichment, location tracking,
@@ -515,16 +557,14 @@ before implementation. Do not reuse the security ledger's legal basis or lifetim
 | Logs, caches and backups           | Fixed reason codes, coarse channel/state totals and bounded ages only. Turn off request/body logging, sensitive tracing, raw queue dumps and content-bearing dead letters. Special-purpose copies, backup access and restore lifetimes follow approved Class A controls and may not replay old work; confirm key custody and sanctioned destruction with hold owners.                                                                                                                                                                                                                                                                                                       |
 | Relay/carrier and recipient copies | Send only selected recipient, configured sender and approved bytes. Approve written processor restrictions, sub-processors/transfers, access and incident notices, message/tracking policies, report and copy retention, lawful hold and deletion support. Do not promise remote erasure from an inbox or handset. Reject routes that cannot meet approved obligations.                                                                                                                                                                                                                                                                                                     |
 
-`erase_age_s` requires a signed Class A retention decision, including the
-provider-side schedule and whether evidence may be retained for unresolved work.
-The proposal is to scrub payload and evidence digest as soon as no authorized
-send remains (`accepted`, `delivered`, `failed`, `unknown` or `suppressed`) and no
-applicable hold blocks it; no dependent reconciliation may rely on erased content.
-Keep minimal outcome metadata and a specifically approved sealed receipt reference
-only until `erase_due_at`. Then remove the row when the subject is not held. An
-`unknown` case never gets a retention extension or delivery retry by default;
-retain only approved metadata for restricted exact-attempt escalation. Hashing
-or clearing content does not make remaining identifiers anonymous.
+Scrub the encrypted destination, message and proof digest at the earliest
+permitted hold-aware opportunity once authorized submission is no longer possible
+(`accepted`, `delivered`, `failed`, `unknown` or `suppressed`). Reconciliation
+cannot rely on scrubbed contents. The proposed maximum ordinary outcome lifetime
+is `erase_age_s = 604800` seconds from **original creation** (seven days), including
+any separately approved sealed receipt reference. No automatic extension for
+`unknown`; no raw replies or permanent attribution index. Clearing content does
+not anonymize remaining metadata. No live retention policy is approved yet.
 
 Use the same authoritative subject advisory lock and a separate fresh successful
 hold check before scrub or erase. An active or unreadable hold preserves data;
@@ -538,9 +578,85 @@ Do not destroy retired keys until approved live/held/backup copies no longer
 depend on them. A restore does not reopen writes or replay external work; the
 independent T42D procedure remains required.
 
+**Exact approvals still needed.** Record the controller's purpose and lawful-basis
+decision, notices/rights handling, processing assessment and owners; approve the
+seven-day ceiling, hold/error handling and any earlier cleanup target; confirm
+backup/restore access and expiry, scoped channel/receipt key custody, and the
+allowed minimum data for exact-attempt escalation (default: no provider reference).
+Any short-lived shared quota accounting needs approval without an account, recipient
+or provider-message attribution index. For **each** selected service, obtain the
+DPA/processor scope, regions, transfers and sub-processors, and the actual handling
+of queued/bounced messages, copies, reports, logs, backups and their retention.
+Require tracking/secondary-use exclusion, authorized access, incident reporting,
+preservation/deletion procedures and how to verify them. Separate controlled
+provider copies from recipient copies outside our control. An unsupported hold,
+erasure or processor obligation blocks that route; no unilateral legal exception.
+
+## Operational Parameters
+
+**`DP-07` design direction approved; exact values and quotas below are proposed.**
+This is a consistency and initial workload assessment, not a measured throughput
+claim or permission to enable the worker. Legacy notifier bounds are a comparison,
+not authority to change that worker, T14, T19A, T27 or T27A.
+
+| Parameter                                           | Candidate                                                           | Reason and Limit                                                                                                                                                                                                                                              |
+| --------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lease_s`, `preflight_backoff_s`                    | `60`, `10`                                                          | Pre-marker only. Claim at most the number of free send slots; do not lease 50 rows into a local buffer. On deferral wait at least 10s or until the later known quota opening, clamped to `send_until`.                                                        |
+| `send_age_s`, `settle_s`                            | `3600`, `120`                                                       | Send cutoff from original creation, not renewal on retry. The marker's outcome deadline may follow the send cutoff; at 120s without evidence it becomes eligible for `unknown` in the bounded reaper, never `failed` or a new attempt.                        |
+| `erase_age_s`                                       | `604800`                                                            | Subject to DP-06. `604800 >= 3600 + 120`, so even the latest marker can settle before the ordinary retention ceiling. Holds do not extend submission authority.                                                                                               |
+| SMTP, SMS timeout                                   | `15s`, `5s`                                                         | The SMTP candidate matches the legacy default. SMS is conditional on the actual notice contract, not the OTP timeout. Use the smaller of the approved adapter timeout and the remaining committed send budget. Provider I/O never occupies a SQL transaction. |
+| Claim batch, markers, automatic post-marker retries | `50`, `1`, `0`                                                      | SQL batch ceiling only; effective dispatch claim is limited to free slots. Never refund or reissue a marker after an uncertain commit or outcome.                                                                                                             |
+| Worker SQL budgets                                  | `2s` per lock wait, `5s` total per SQL transaction including commit | Applies only to new worker claim/preflight/result/maintenance. Preserve existing deciding transaction budgets and admission controls. Lock waits can only shrink remaining time; use the shared account lock, fresh read and then the notice row.             |
+
+| Egress Scope                     | Candidate Hard Ceilings (All Replicas and Locales Combined)                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per account across channels      | One `submitting` notice at a time; 3 markers per rolling minute, 12 per rolling hour. `unknown` continues to consume rate budget for its original window, but does not lock a distinct event out forever.                                                                                                                                                                                                                                                                                    |
+| Email channel                    | 4 submitting slots; 6 markers/minute, 120/hour, 600/24 hours, all rolling.                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| SMS channel                      | 2 submitting slots; 3 markers/minute, 30/hour, 60/24 hours, all rolling. Maximum one billed segment only if verified for the selected encoding and line; no truncation to fit.                                                                                                                                                                                                                                                                                                               |
+| Worker                           | 4 email and 2 SMS send slots deployment-wide, with at most 7 worker DB connections including maintenance, from a separate capped pool and subject to verified PostgreSQL headroom. Actual claim size is at most `min(50, free slots)`; no early batch buffering.                                                                                                                                                                                                                             |
+| Provider account, sender or line | Enforce the lower of the applicable ceiling above and the provider's verified window/concurrency limits after reserving the required capacity for existing OTP, registration and deletion traffic. Require an approved hard spend/credit ceiling for chargeable submission; unknown service or cost limits mean no egress. Reserve worst-case approved cost at the marker and do not refund uncertain charges. Counter scope includes every locale/profile sharing the same upstream budget. |
+
+Enforce rate and concurrency admission with the marker, not in the originating
+security mutation. Repeat no provider call because a budget check timed out.
+Charge every committed marker, including unknown, rejection or known no-send;
+scrub or account erasure must not refund a shared limit. Keep shared accounting
+non-attributing, under the approved shortest window (at most 24 hours for this
+proposal). Take any quota guards in a fixed order after the subject/policy guard
+and before the notice row; never acquire a subject lock while holding them.
+On quota delay the committed exact work stays `queued` before its cutoff; if
+the cutoff expires, record `suppressed`/`send_window_elapsed` and surface the
+aggregate reason. Do not silently drop, reroute, exempt the mutation or present
+expiry as delivery. Failure to persist mandatory intent still rolls back.
+
+Allowing three worker SQL transactions of 5s plus network budget per attempt
+gives up to 30s SMTP / 20s SMS service budgets before poll or scheduling overhead;
+4/2 slots correspond to 8/6 attempts per minute **in that simplified model**.
+The proposed 6/3 marker caps leave headroom, not a throughput guarantee. No
+workload forecast, provider quote or notification load measurement is on record.
+Use an initial sizing target below 80% of the proposed hourly and daily caps
+(96 email/24 SMS per hour; 480 email/48 SMS per day), or lower if the selected
+provider requires it. Obtain expected eligible and suppressed arrival rates,
+burst sizes and storage limits. In owned services, test normal traffic and 2x
+the approved arrival envelope, timeouts/quota saturation and contact/hold lock
+contention; verify exact intent, bounded SQL time, fair progress and visible
+expiry without changing the existing security path.
+
+Start with one maintenance worker, up to 50 candidates every 10s (at most 5
+candidates/s before contention, not measured capacity). Bound each transaction,
+reducing the batch on contention; do not accumulate lock waits for 50 subjects.
+Keep held/unreadable candidates from monopolizing batches. Measure scrub/erase lag at the same write
+envelope, including suppressed intents that never use egress quota. Recommend a
+15m oldest-queued warning, 45m page, and scheduling ordinary erasure one hour
+before its seven-day ceiling **if approved under DP-06**. Report holds, outages,
+remaining copies and actual misses separately; neither restored clocks nor an
+unavailable store justify an extension or a claim that physical erasure occurred.
+Explicit owner approval needs provider limits and workload forecasts. Timed
+capacity/hold evidence follows authorized owned tests and precedes enablement.
+Material limits or budget changes need a new decision.
+
 ## Controlled Receipt Tests
 
-**Unrun external plan (`DP-10`).** First prove immutable submission, rollback,
+**Owner-deferred external plan (`DP-10`); no sends authorized.** First prove immutable submission, rollback,
 deadlines, scopes, false-positive and unknown outcomes with disposable provider
 sinks. Only approved operators may run external tests on named non-production
 provider profiles after `DP-03` through `DP-06` and the owned-service tests pass.
@@ -611,28 +727,23 @@ cells are fixture labels, not invented verified contacts:
 
 ## Owner Decisions Before Implementation
 
-Each ID starts **pending**. Choose `approve as written`, `amend`, or `defer`
-independently. Include approval references and parameter values where requested;
-credentials, addresses and legal agreements remain in their authorized systems.
-Approval of one row does not approve another row, C01, or production.
+Owner decisions apply to `dbadc0ec4a803428a6999d43220c78213af3b2bf`. Record
+subsequent exact approvals by decision ID and referenced evidence, not credentials,
+addresses or copies of agreements. No row grants C01 or production authority.
 
-| ID      | Recommended Decision                                                                                                                                                                          | Alternative or Required Input                                                                                                                                                                                                                                        |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DP-01` | Approve the 29-kind event allowlist and source/companion suppression above. Exclude birth, cooldown and broad authority facts.                                                                | Specify exact tuples to omit or a separate approval for a narrowly distinguished additional event; no activation of reserved producers.                                                                                                                              |
-| `DP-02` | Approve post-change primary email then mobile, unchanged other contact for contact warnings, no backup/removed contact, durable no-recipient suppression and abort on decision/storage error. | Name an event requiring refusal on known absence, or propose a different permitted order. New backup/old-contact rules require a separate provenance/legal review; caller addresses are prohibited.                                                                  |
-| `DP-03` | Approve exact revision-1 `en` and `fa-IR` texts, link-free layouts, local size ceiling and locale input rules after independent Persian review.                                               | Supply exact revised wording/channel exclusions and review references. A review or locale that remains unapproved gates that lane and C01.                                                                                                                           |
-| `DP-04` | Authorize the named existing SMTP relay/sender profile for this purpose, with the TLS, scope, limits and EAI decision recorded. No receipt-based transitions by default.                      | Identify approved relay/profile and processor review references or defer. Specify whether EAI is allowed; never downgrade an address.                                                                                                                                |
-| `DP-05` | Keep VERIFY unchanged. Admit SMS only with an approved non-OTP notice-template contract and exact payload/limits; no reconciliation by default.                                               | Identify sanctioned account/line capability and contract, or explicitly select reviewed generic text on the same provider. If neither is supported, leave mobile and C01 blocked. Optional authenticated status use requires separate guarantees and explicit scope. |
-| `DP-06` | Approve the Class A purpose, inventory, scoped key custody, processor obligations, earliest permitted scrub, hold/erasure policy and unknown handling.                                        | Supply legal/processor approval and exact retention parameters/copy handling, including `erase_age_s`, approved report data and provider copies. No provision without them; no new exemption by implication.                                                         |
-| `DP-07` | Approve the exact schema, responsibilities, fencing, one-marker policy and scoped database roles with initial reconciliation off.                                                             | Supply approved operational `lease_s`, `send_age_s`, `settle_s`, `preflight_backoff_s` and quotas within `DP-06`; require verified non-acceptance/idempotency and separately reviewed design for any future post-marker retry. Never retry unknown.                  |
-| `DP-08` | After `DP-01` through `DP-07` and exact baseline validation, authorize implementation and disposable technical verification on `t41a` only.                                                   | Defer or scope the authorization explicitly. A documentation or architectural approval does not start implementation.                                                                                                                                                |
-| `DP-09` | Separately authorize authoring the additive migration and applying it for restricted-role tests only in owned disposable services, reader-first.                                              | Specify environment and scope for any later shared deployment separately; no production DDL, provisioning or writer activation now.                                                                                                                                  |
-| `DP-10` | After technical proof, authorize controlled receipt testing with the approved cells, observer(s) and four-alert ceiling.                                                                      | Provide private allowlist, scope-specific accounts, proof budget, caps and expiry. Defer if actual access, valid route or billing evidence is absent.                                                                                                                |
-| `DP-11` | Defer any production rollout and dependent writer activation until T41A-C01 and separate operational approval.                                                                                | Supply a subsequent authorized rollout/rollback decision only after its gates. This is not CP05, does not activate T41C, and cannot waive other tasks' acceptance.                                                                                                   |
-
-For example: `T41A-DP1 / DP-02: approve as written`; `DP-05: defer`;
-`DP-06: amend, approved retention/processor reference <reference>`. Bulk
-architecture agreement alone does not select a value or provide missing evidence.
+| ID      | Owner Status                                       | Binding Decision or Remaining Evidence                                                                                                                                                                                                                                                                                      |
+| ------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DP-01` | **Approved as written**                            | 29-kind allowlist and documented exclusions, including birth, companion, broad authority, passive expiry and no-ops. Reserved downstream producers remain inactive.                                                                                                                                                         |
+| `DP-02` | **Approved as written**                            | One verified current primary (email then mobile), unchanged verified alternate for contact warnings, no unverified backup/removed contact or health-based substitution. Durably suppress known absence; rollback on determination or mandatory write failure. Preserve T14, T19A, T27 and T27A.                             |
+| `DP-03` | **Conditional**                                    | Direction, link-free content, immutable revision binding, UTF-8 and bilingual structure accepted. Exact catalog and lane approval await independent Persian security/legal review; internal editing is not qualified approval.                                                                                              |
+| `DP-04` | **Existing relay preferred; route pending**        | No new provider. Supply named approved relay and dedicated sender/profile, SMTPUTF8 decision and evidence, limits and processor approvals. No credentials accessed or provisioned.                                                                                                                                          |
+| `DP-05` | **VERIFY unchanged; notice route pending**         | Prefer separately approved SMS.ir non-OTP capability. Supply exact contract, authorized account/line, Unicode, limits, pricing and status semantics. Mobile remains disabled; no OTP placeholders.                                                                                                                          |
+| `DP-06` | **Engineering proposal only**                      | Earliest hold-aware scrubbing, ordinary maximum seven days from creation, no unknown extension, raw replies, attribution index or secondary use. Signed governance/processor terms, provider-copy handling and key custody remain open.                                                                                     |
+| `DP-07` | **Design direction approved; parameters proposed** | Scoped PostgreSQL functions, immutable work, one fenced marker, default-off reconciliation. Owner's timers and the proposed quotas, budgets and cleanup targets need exact approval; obtain provider limits and expected workload and then verify with owned services before enablement.                                    |
+| `DP-08` | **Authorization pending**                          | `DP-01`/`DP-02` and exact-main validation are recorded. Record independent catalog/lane review, selected provider/processing evidence (`DP-03` through `DP-06`), and exact operational approval (`DP-07`), then explicit authority to implement and verify on `t41a` using owned environments only. No runtime changes now. |
+| `DP-09` | **Authorization pending**                          | With applicable DP-08 prerequisites met, record separate permission to author the additive migration and apply it only in the named disposable environment. Confirm owned fresh/upgrade fixtures, restricted roles, reader-first and forward-only checks, and teardown scope. No shared/production DDL.                     |
+| `DP-10` | **Deferred**                                       | No external sends. The four-alert receipt plan still needs a separate future decision, destinations/observers and budget. Receipt is an acceptance gate, not a prerequisite to requesting permission for owned sink tests.                                                                                                  |
+| `DP-11` | **Deferral approved**                              | No production deployment, credentials, production migration or dependent-writer enablement. T41A-C01 open, T27 enforced, T41C blocked. Not CP05 or T17 authorization.                                                                                                                                                       |
 
 ## Acceptance and Handoff
 
