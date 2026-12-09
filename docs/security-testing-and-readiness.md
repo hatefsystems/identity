@@ -1125,8 +1125,19 @@ durable OAuth and HA/restore activation retain their existing owners and gates.
 See the [T41B architecture, coverage and acceptance record](t41b-audit-attribution.md).
 Canonical formats and retention policies are unchanged. The approved existing
 writer integrations and exact delivery-copy lifecycle passed source-bound
-GATE01/GATE02 on `af9bf10c679bf707d2b39fde65880a843f638486`, with independently
-matched source/generated identities and owned teardown. The actual T41B criterion
-review also passed; final evidence-head checks remain mandatory before T41B-C01
-completion or PR #21 leaving draft. Reserved readers alone still do
-not establish future writer durability. T22-C01, T13 release acceptance and T41C remain unchanged.
+GATE01/GATE02 on final delivery `5cf22f6b631dbfcaf5145cc2e6ec5f9d0c59171a`.
+**T41B-C01 completed on 2026-12-09**: F01, S01, U01, I01, X01 and D01 passed;
+B01 is N/A for the audit pipeline, with existing browser regressions also passed.
+The [closeout evidence](t41b-audit-attribution.md#t41b-c01-closeout-2026-12-09)
+binds the actual signer/NULL/coverage/rollback checks, exact generated inputs,
+required suite inventories and teardown to that delivery and its merged tree.
+PR #21 is merged; subsequent main workflows also passed. Existing valid tests
+were reviewed without rerunning them for this documentation closeout.
+
+This closes repository acceptance for the approved T41B scope. It does not close
+T22-C01, T13 pre-launch release acceptance, T41C, manual/hardware/provider or
+deployed-ingress gates. Future writers retain their named integration obligations.
+Class C metadata remains potentially linkable, its storage-limitation gap remains
+open, and existing retention/legal-hold, privacy and disclosure controls continue.
+No new legal approval, production capacity/SLO certification, runtime provisioning
+or production activation is inferred.

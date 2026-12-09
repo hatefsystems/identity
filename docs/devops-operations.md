@@ -1903,8 +1903,15 @@ T27 remains enforced and T41C remains blocked.
 ## T41B ordinary-security routing checkpoint
 
 The [approved ordinary-security intent design](t41b-audit-attribution.md#approved-ordinary-security-intent-routing)
-was approved by the owner on 2026-12-07. The task branch implements migration 17, scoped enqueue/publisher/signer/cleanup role templates and the `security-intent` command with `status`, `publish` and `cleanup` modes. Repository verification passed all applicable jobs on `29a08629bef217331045dec13714cbceeca5a884`. No production publisher, cleanup capability, runtime credentials or writer has been activated. Existing lifecycle
-and privileged administrative publishers must not be used as a substitute for
-mandatory reserved-event routing. The final source-bound verification and
-criterion review are recorded in the linked design; merge, deployment and
-activation remain separate owner decisions.
+was approved by the owner on 2026-12-07 and merged through PR #21. It implements
+migration 17, scoped enqueue/publisher/signer/cleanup role templates and the
+`security-intent` command with `status`, `publish` and `cleanup` modes.
+T41B-C01 completed on 2026-12-09 after final delivery `5cf22f6` passed all
+applicable gates; the [closeout record](t41b-audit-attribution.md#t41b-c01-closeout-2026-12-09)
+binds the source, generated inputs, actual signer/rollback/hold evidence and
+teardown to the merged tree. Subsequent main verification, including publication,
+also passed. Production publisher/cleanup provisioning, runtime credentials,
+writer activation and deployed capability checks remain separately gated and
+are not certified by repository acceptance. Existing lifecycle and privileged
+administrative publishers must not substitute for mandatory reserved-event
+routing. Privacy, retention, legal-hold and disclosure controls remain unchanged.
