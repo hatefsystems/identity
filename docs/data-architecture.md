@@ -1072,8 +1072,11 @@ and new factor consumers in one activated installation is prohibited by CP02.
 See the [T41B architecture, coverage and acceptance record](t41b-audit-attribution.md).
 Canonical formats and retention policies are unchanged. The approved existing
 writer integrations and exact delivery-copy lifecycle passed source-bound
-GATE01/GATE02 on `af9bf10c679bf707d2b39fde65880a843f638486`, with independently
-matched source/generated identities and owned teardown. The actual T41B criterion
-review also passed; final evidence-head checks remain mandatory before T41B-C01
-completion or PR #21 leaving draft. Reserved readers alone still do
-not establish future writer durability. T22-C01, T13 release acceptance and T41C remain unchanged.
+GATE01/GATE02 on final delivery `5cf22f6b631dbfcaf5145cc2e6ec5f9d0c59171a`, with
+independently matched source/generated identities and owned teardown.
+**T41B-C01 completed on 2026-12-09** after the criterion review, final delivery
+workflow and merged-source comparison; see the
+[closeout evidence](t41b-audit-attribution.md#t41b-c01-closeout-2026-12-09).
+PR #21 is merged. Reserved readers alone still do not establish future writer
+durability. T22-C01, T13 release acceptance, T41C, privacy/legal limitations and
+production activation gates remain unchanged.

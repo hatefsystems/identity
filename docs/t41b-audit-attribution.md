@@ -1,23 +1,26 @@
 # T41B audit attribution and verification
 
-Status: **Approved implementation verified on `af9bf10`; final delivery checks required.**
-The criterion review below and [automatic PR workflow 48122442552](https://github.com/hatefsystems/identity/actions/runs/48122442552)
-passed on head `af9bf10c679bf707d2b39fde65880a843f638486`, tested merge
-`28366afadd68b377868dc1b67979d1e1bb06306e`: all 33 applicable jobs succeeded,
-with only the expected publication skip. Source, generated inputs, image,
-required inventories and owned teardown were independently checked. Earlier
-failures remain recorded, including the bounded local WAL synchronization
-observation below. This is repository acceptance, without a production
-availability or release claim. PR #21 remains draft until its final evidence
-head passes [current checks](https://github.com/hatefsystems/identity/pull/21/checks).
-T41B-C01 completion requires both the actual criterion review and those final
-checks; neither attribution approval nor a green workflow alone waives a criterion.
-Future writers, T22-C01, T13 release acceptance and T41C retain their existing
-owners and requirements. Baseline: `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e`.
+Status: **T41B-C01 complete, 2026-12-09, for the owner-approved repository scope.**
+All applicable criteria in the matrix below are satisfied by the actual
+writer/privacy/transaction review and the final source-bound delivery evidence.
+[PR #21](https://github.com/hatefsystems/identity/pull/21) merged final delivery
+`5cf22f6b631dbfcaf5145cc2e6ec5f9d0c59171a`; its
+[final workflow 48130826146](https://github.com/hatefsystems/identity/actions/runs/48130826146)
+passed all 33 applicable jobs, with only the expected PR publication skip.
+The tested merge and actual merge have the same Git tree. Subsequent main
+workflows passed all 34 jobs, including publication. See the
+[closeout record](#t41b-c01-closeout-2026-12-09) for exact identities and evidence.
+
+Earlier failures and the bounded local WAL synchronization observation remain
+recorded. Completion does not certify production availability or grant new
+legal approval, retention authority, runtime provisioning or activation.
+T22-C01, T13 pre-launch release acceptance, T41C, manual/independent gates and
+future writers retain their existing requirements and owners.
 
 ## Prerequisites and baseline
 
-The branch starts at the current fetched `origin/main`. T13 provides nullable
+The implementation branch started at `0d8625e`, the then-current `origin/main`.
+T13 provides nullable
 email storage and compatible readers, with independent pre-launch release
 acceptance still open. T14 records exact contact verification evidence. T40B
 provides the reserved readers, not the future writers. T22-C01 and T41C remain
@@ -26,9 +29,11 @@ open. See the authoritative [task records](../.github/tasks/registration-single-
 The [baseline main workflow](https://github.com/hatefsystems/identity/actions/runs/47715455680)
 failed in `Publish release images`, `Bind all acceptance reports to published
 API`: `Acceptance report/artifact validation failed; private diagnostics
-suppressed.` It has not been superseded by a successful main run at inspection.
-This checkpoint changes no publication policy. Successful baseline jobs are
-historical evidence only, not evidence for this branch.
+suppressed.` At the initial inspection no successful main run superseded it.
+The post-merge main workflows recorded in the closeout section now pass,
+including publication; the earlier failure remains historical evidence.
+No publication policy or production activation authority was changed by this
+closeout.
 
 ## Architecture and responsibility
 
@@ -244,9 +249,12 @@ Status/worker observations expose fixed aggregate counters, oldest outstanding t
 
 Every criterion was rechecked against its actual writer, privacy and transaction
 boundary. The runtime, SQL roles/migrations, web and schema source is unchanged
-from the reviewed `93e9529` implementation through `af9bf10` (the scoped Git diff
-is empty). The current `af9bf10` source-bound workflow and the evidence below
-validate the final diagnostic/test changes as well.
+from the reviewed `93e9529` implementation through final delivery `5cf22f6`
+(the scoped Git diff is empty). The final source-bound workflow and downloaded
+artifacts validate the diagnostic/test changes, required inventories and teardown.
+The actual merge preserves that tested tree; the subsequent main change adds
+only `LICENSE`. The closeout is based on those bindings and the criterion review,
+not solely on attribution approval, merge status or a green workflow.
 The runtime implementation from `29a0862` is preserved; the later commits repair
 CI fixture readiness, credential parsing and verification procedures. The final
 source-bound evidence below distinguishes the implementation checkpoints from
@@ -262,7 +270,7 @@ recorded; the corrected `af9bf10` verification succeeded without relaxing tests.
 | T41B-X01  | **PASS**. Thirteen race packages plus real intent-failure rollback, unknown commit/publication acknowledgement, restart, conflicting UUID delivery, concurrent writer/signing/cleanup, hold and actual purge checks. Pending or mismatched copies are retained.                                                |
 | T41B-B01  | **N/A** for the audit pipeline. No UI contract changed; existing portal, geography, registration and both admin-locale regressions nevertheless passed.                                                                                                                                                        |
 | T41B-D01  | **PASS**. Approved scope, exact current/future writer inventory, source-bound evidence, runtime capabilities, pseudonymized metadata and operational limits are recorded.                                                                                                                                      |
-| T41B-C01  | **Implementation criteria verified on `af9bf10`; final delivery checks required.** The actual writer/privacy/transaction review and complete GATE01/GATE02 passed, with independently matched evidence. T41B-C01 completion also requires the final evidence head to pass every applicable gate before leaving draft. Merge, release, production provisioning and activation still require separate owner authority.                                                                                            |
+| T41B-C01  | **COMPLETE, 2026-12-09.** F01, S01, U01, I01, X01 and D01 pass; B01 is N/A for the audit pipeline and existing browser regressions pass. Final delivery `5cf22f6` passed GATE01/GATE02 with actual signer/NULL/coverage/rollback evidence, exact source/generated/inventory bindings and owned teardown. PR #21 is merged with an identical tested tree. Production and independent acceptance gates remain separate. |
 
 Current operator role grants/revocations use `rbac.ProvisionRole` and the existing
 privileged `admin.role.granted`/`admin.role.revoked` contract. The real SQL tests
@@ -775,6 +783,74 @@ unavailable/uncertain result, preserving atomic intent and avoiding fabricated
 success. These measurements do not certify production storage capacity or an
 availability SLO, and do not modify T13 release acceptance or T41C activation.
 No new release gate, retention approval or production authority is inferred.
-The final delivery head still needs its own complete current checks before
-PR #21 leaves draft; merging/deploying/provisioning/activation require separate
-explicit owner authorization.
+At that checkpoint the final delivery checks were still required before leaving
+draft. The following closeout records their completion and the owner-merged PR;
+deployment, provisioning and activation still require separate explicit authority.
+
+## T41B-C01 closeout, 2026-12-09
+
+**Conclusion: every applicable mandatory T41B acceptance criterion is satisfied.**
+F01, S01, U01, I01, X01 and D01 pass; B01 is N/A for the audit pipeline, with
+unchanged portal/admin/geography/registration browser regressions also passed.
+The criterion matrix and exact current/future writer inventory remain the
+acceptance contract. No missing future producer, legal decision or independent
+release gate is waived by this completion.
+
+### Final source and merge binding
+
+- Final delivery head: `5cf22f6b631dbfcaf5145cc2e6ec5f9d0c59171a`.
+- [Workflow 48130826146](https://github.com/hatefsystems/identity/actions/runs/48130826146), attempt 1: 33 required jobs succeeded; only `Publish release images` was expectedly skipped by the PR condition.
+- Actual tested revision: `fb20649365d54ccda8fcbaca74d883f35fc50ea9`, with parents `0d8625e02c0881bbf2ab2c385e1ff98ee702c65e` and the exact final delivery head.
+- Source SHA-256: `212641ae0f3596d89191278986323dc75ae5e3dbb854895d3c7587980c1c950a`.
+- The 35 SQL, 4 Go protobuf and 3 TypeScript protobuf generated files match the previously recorded generated-tree hashes exactly.
+- Actual PR merge: `59a5c351f2bba897e9c4506c7764c6208c0a06a7`. Both the tested revision and actual merge have tree `6fdf2515a18118920d7bf9de69588754f1b2a48c`, also matching the final delivery head.
+- [Main workflow 48169535126](https://github.com/hatefsystems/identity/actions/runs/48169535126) on that merge and [main workflow 48172707366](https://github.com/hatefsystems/identity/actions/runs/48172707366) on `3eb4ef62ed3fb008bd35fabd360d6e4eac0b9673` each passed all 34 jobs, including publication. The latter commit adds only `LICENSE`; no runtime, schema, verification or workflow source changed.
+
+The final integration, race, registration and SQL-session reports match the
+same tested revision, source hash, generated inputs, run ID and attempt.
+Admin reports bind the same clean tested worktree. Downloaded archive digests
+were checked before reading summaries. This closes the formerly outstanding
+final-delivery evidence requirement without rerunning valid tests.
+
+### Reviewed acceptance evidence
+
+| Evidence | Final delivery observation |
+| --- | --- |
+| GATE01 | Required fresh unit/unit-race tests, both Go lint modes, vet, SQL/protobuf checks, deterministic generation, builds, image entrypoint and frontend/CSP checks succeeded. |
+| GATE02 integration | Exact eight-suite inventory; 13,972 passing test executions across 63 package executions, zero failures/skips, owned teardown complete. |
+| GATE02 race | Exact thirteen-package inventory; 1,560 passing tests, zero failures/skips, owned teardown complete. |
+| Actual signer and transactional intent | Recorded cases include the real signer end-to-end and canonical storage tests; all nine security-intent admission/atomicity, runtime isolation, exact inclusion, post-purge conflict/replay, actual broker/signer/cleanup, authenticated boundary, hold, concurrent writer/signing/cleanup and real-purge serialization cases are present in the successful package evidence. |
+| Browser inventories | Both portal locales and SQL-session replicas passed with teardown. Admin: both locales, 29 checks/70 layouts and clean matching worktree. Registration: 36 checks, both locales/four journeys each, zero failures/skips and teardown. |
+| Immutable API image | Registration used `sha256:e81f9040c05eb8c02669125ae54b87b6c5d1a3ccecf32fcac0f00526b735e54a`, bound to the same workflow's quality artifact. |
+
+| Final compact evidence | Artifact ID | JSON SHA-256 |
+| --- | --- | --- |
+| `integration-aggregate` | `16200937113` | `22a47261a8d55c0f95ad33b60fd63eb59368edb410ef64ca1eb4aadf328cd261` |
+| `security-race-aggregate` | `16198139300` | `9a2b5f14cc24bfda56e9b3e4b4d91f786f2125a60037d671c1f144e0e171fb2a` |
+| `admin-browser-aggregate` | `16199892263` | `18019b2e2acc76a83ca416f600f400daf0ac6dd7823da34cd5f3053649dfa197` |
+| `registration-browser-evidence` | `16198944068` | `63dfdf690703663acee7aafec0443b92b7f53835dc41bb6b49eab1e1d4550dc4` |
+| SQL-session summary in `portal-browser-evidence` | `16201610260` | `fded6c386b2197cf10c926279caccac894c1445dc6d561a4d0bcf2a8903948d9` |
+
+The final portal archive SHA-256 is
+`07753c62dc5d03cd093180454820151d603941f877a82979658de4a295e8f1c3`.
+Both ordinary portal locale summaries also report success and complete teardown.
+
+### Preserved boundaries
+
+Completion applies to the approved existing writers and operational delivery-copy
+lifecycle. Existing Class B attribution survives purge under its current duties;
+reserved events remain nullable Class C and retain the T40B metadata restrictions.
+Canonical bytes, historical hashes/chains, classification, permanent identifiers,
+retention periods and legal bases are unchanged. A NULL subject reference does
+not make retained actor identifiers or other linkable metadata anonymous. The
+Class C storage-limitation gap and all preservation, privacy and disclosure
+controls remain explicit.
+
+Earlier failed runs and the local WALSync/uncertain-COMMIT measurements remain
+failures/observations, not retroactively passing evidence or a production SLO.
+T22-C01, T13 pre-launch release acceptance, T41C/T27 activation, T20 and other
+manual/hardware/provider/deployed-ingress acceptance, T42 independent review and
+future saved-code/ARC/repair/role/contact writers keep their existing obligations.
+CI publication and the owner-performed merge do not authorize deployment,
+production credentials, writer activation or a new legal policy. This closeout
+changes documentation only and reuses the valid final source-bound test evidence.
