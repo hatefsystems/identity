@@ -253,8 +253,9 @@ func (s *Service) IssueCodeContext(ctx context.Context, data AuthorizationCodeDa
 		if !data.AuthVersionSet {
 			return "", session.ErrAccountIneligible
 		}
-		err = session.WithActiveAuthority(ctx, s.cfg.AccountState, data.UserID, data.AuthVersion, parent.Kind, parent.Evidence, persist)
-	} else {
+		err = session.WithActiveAuthority(ctx, s.cfg.AccountState, data.UserID, data.AuthVersion, parent.Kind, parent.Evidence, func() error { return nil })
+	}
+	if err == nil {
 		err = persist()
 	}
 	if err != nil {
@@ -481,7 +482,7 @@ func (s *Service) exchangeRefreshToken(ctx context.Context, form url.Values) (*R
 			ClientID:      data.ClientID,
 		}, nil
 	})
-	// Do not reenter the account row lock from inside WithActive's callback.
+	// A refresh breach is handled separately from the issuance decision.
 	if breach {
 		return nil, s.breachError(ctx, data)
 	}
@@ -499,23 +500,16 @@ func (s *Service) withAccount(ctx context.Context, userID, sessionID string, ver
 	if err != nil {
 		return nil, s.sessionError(err)
 	}
-	var response *Response
-	err = session.WithActiveAuthority(ctx, s.cfg.AccountState, userID, version, parent.Kind, parent.Evidence, func() error {
-		var err error
-		response, err = issue()
-		return err
-	})
+	// Commit the primary decision before signing or writing to the grant store.
+	// Issued artifacts keep this exact version, which every user-token use checks.
+	err = session.WithActiveAuthority(ctx, s.cfg.AccountState, userID, version, parent.Kind, parent.Evidence, func() error { return nil })
 	if errors.Is(err, session.ErrAccountIneligible) {
 		return nil, newError(ErrCodeInvalidGrant, "account authentication is no longer valid", 400)
 	}
 	if err != nil {
-		var oauthErr *Error
-		if errors.As(err, &oauthErr) {
-			return nil, err
-		}
 		return nil, s.serverError("account state", err)
 	}
-	return response, nil
+	return issue()
 }
 
 // exchangeClientCredentials implements the client_credentials grant for

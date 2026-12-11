@@ -754,6 +754,11 @@ authority safely invalidated under approved incident policy. Reconciliation neve
 recreates earned authority. [Disaster recovery](disaster-recovery.md), SEC16/T42D
 own gates; these sketches authorize no database/migration/deployment execution.
 
+The disposable T17 role writer uses the existing account security revision to
+fence session, preauthentication and user-token authority. The operator, exact
+membership change, scoped context, and audit and notification intents share one
+transaction. See the [role transaction and lock order](security-testing-and-readiness.md#t17-operator-attribution-and-role-fence).
+
 ## 3. Redis Session & OTP Storage Layout
 
 The following inventory is **current authority-bearing Redis**, not the planned

@@ -1220,17 +1220,66 @@ and observed controlled mailbox and handset receipt. T27 remains enforced and
 T41C remains blocked. The [draft PR](https://github.com/hatefsystems/identity/pull/23)
 records the verification of this documentation on the branch head.
 
-### Proposed T17 dormant foundation handoff
+### Approved T17 dormant foundation handoff
 
-Owner approval would authorize a dependency exception for disposable T17
-implementation against `db2655cc994684fd266ed593f176dd305dcd522a`. The
-[authoritative T17 dependency](../.github/tasks/registration-single-contract-tasks.md#t17)
-remains in force until that approval is recorded.
+On 2026-12-11 the owner explicitly approved a dependency exception for disposable
+T17 development and verification against verified T41A runtime
+`db2655cc994684fd266ed593f176dd305dcd522a`. PR #23 merged that runtime and the
+delivery revision `7d583ecc05e722d5154a2075d236d259cb8b601b` into main at
+`526ba76a739d73712b6579aa32a505c15d49c345`. All jobs passed on that exact main
+revision. T41A-C01 remains open, T27 remains enforced, and T41C remains blocked.
+The [authoritative T17 requirements](../.github/tasks/registration-single-contract-tasks.md#t17)
+keep all security invariants and mandatory acceptance requirements. Production
+activation is outside the approved handoff scope.
 
-| Contract | Proposed boundary |
+[Merged PR #23](https://github.com/hatefsystems/identity/pull/23) ·
+[Exact main workflow](https://github.com/hatefsystems/identity/actions/runs/48774506478)
+
+| Contract | Approved boundary |
 | --- | --- |
 | Available interface | Use `securitynotice.Writer.Record` for `role/granted` and `role/revoked` only on genuine role mutations. In T17's deciding `READ COMMITTED` transaction, bind the authoritative actor, affected account and role revision. Commit the role change and authority fences with one T40B audit intent and one routed or definitively suppressed notice. Preserve T16A, T23 and T40B requirements. |
 | Failure handling | Roll back the mutation and both intents together on any required write or recipient eligibility error. Resolve an uncertain commit by read-only inspection of the original operation. Evidence of a no-op must leave role revisions, sessions, audit intent and notice intent unchanged. |
 | Required T17 evidence | Verify grant, revoke, no-op, concurrent issuance and use, rollback and uncertain commit, including fresh authoritative HTTP, gRPC and token checks with the admin feature disabled. Prove recipient binding, stale-session denial and capability loss through T17's GATE01/GATE02/GATE03. |
 | Activation authority | Use owned PostgreSQL and synthetic provider sinks only. Production writer enablement, role provisioning, external delivery and closure of T41A-C01 each require their own recorded evidence and approval. |
 | Rollback and compatibility | Stop dependent writes first. Retain v18, matching notice readers and frozen work needed for approved preservation, both deletion v1/v2 readers, original deadlines, and hold controls. Keep restored copies offline. Use compatible binaries or approved forward recovery. |
+
+### T17 operator attribution and role fence
+
+On 2026-12-11 the owner approved compatible audit readers followed by a
+disposable operator writer. The operator keeps the UUID and SPIFFE ID attested
+by the trusted launcher. The affected account is the human subject. No account
+is invented for the workload. The approved scope includes owned synthetic
+PostgreSQL only.
+
+| Boundary | Contract |
+| --- | --- |
+| Role writer | The launcher-authenticated `admin-roles` command is the only role writer. The disposable notice path checks the installed fixture governance policy and an owner-installed binding for the physical database login, effective role, actual operator UUID, SPIFFE ID and audit subject. The migration installs an empty binding table and grants no runtime privileges. |
+| Transaction | Resolve governance and applicable username policy, acquire the account advisory lock, lock the user row, then read operator authorization and membership. A genuine change applies the exact membership and advances the existing account security revision under those locks. The existing auth-epoch trigger and session evidence version checks fence older authority. The same transaction commits one canonical audit intent, the encrypted role context and one routed or suppressed notice. A no-op keeps the existing request audit with an explicit no-op flag. |
+| Reconciliation | An uncertain commit is inspected with the original event and notice IDs from the same operator login using a read-only query. A complete matching committed result establishes success. Missing or unavailable evidence leaves the outcome unknown. The command performs no automatic replay. |
+| Reader compatibility | The existing API attribution and canonical payload remain readable. The role reader additionally accepts structurally valid workload SPIFFE attribution. Only the separately scoped role writer can persist that attribution. Install reader-compatible binaries before enabling the disposable writer, and keep them through settlement of its original work. Migration v19 is forward-only. |
+| Authorization | SQL session issuance, MFA completion and normal-session lookups are ordinary-only and bind earned evidence to current policy and account version. Production browser and user-token checks reject privileged-category accounts. Existing disposable admin fixtures retain their pre-activation coverage. T17A owns hardware-backed phishing-resistant UV and independent backup. |
+| Consumers | gRPC token validation checks the current user-token parent and account authority. gRPC permission lookup returns live membership-derived permission data to an authenticated workload. T42C owns admission of privileged consumers and their evidence requirements. T42A and T42B own durable grants and interactive issuance. |
+| Browser | The existing capability-loss path disposes the admin client, aborts pending work and clears private views. The server account and revision decision determines whether a separate ordinary session remains usable. Independent GATE03 observations remain required. |
+| Saved codes | T28A must revoke both saved consumer code families within the same deciding transaction when privilege or admitted assurance changes. T17 fences stale bound authority and leaves family-generation revocation to T28A. |
+
+#### T17 verification history
+
+The focused owned-service pass exercised 27 tests and subtests across six
+packages with zero skips and confirmed teardown. It included rejected and
+committed role changes, recipient eligibility, the original-operation read-back
+after actual commit disconnects, recovery denial, the mounted gRPC token fence,
+and forward-only migration history. The focused Go race pass covered 11
+packages, and integration-tagged lint reported zero issues.
+
+[Automatic run 48789171986](https://github.com/hatefsystems/identity/actions/runs/48789171986)
+tested merge revision `d13ecf797799c17f7f87859237e3e9ef63d19bbe` on implementation
+head `7bfc68ff638de6ec5534fdc7ab36bafd15b51066`. The `test-security-db` and
+`test-admin-integration` cells failed in the shared forward-recovery restore
+drill. The drill still required the v18 table inventory. The correction requires
+the exact v19 inventory, including all four notification tables and the new
+operator binding table, and retains the row and digest comparisons. The
+integration aggregate remains failed for that original run.
+
+T17-C01 remains open for the task-specific GATE01/GATE02 evidence and
+independent GATE03 observations. See [draft PR #24](https://github.com/hatefsystems/identity/pull/24)
+for the current head and its workflow evidence.

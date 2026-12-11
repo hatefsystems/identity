@@ -31,6 +31,9 @@ func buildAdminServices(cfg config.AdminConfig, environment string, pool *pgxpoo
 	if !cfg.Enabled {
 		return deps, nil
 	}
+	if environment == "production" {
+		return deps, errors.New("admin: production admission requires T17A privileged evidence")
+	}
 	if pool == nil || redisClient == nil {
 		return deps, errors.New("admin: PostgreSQL and Redis are required")
 	}

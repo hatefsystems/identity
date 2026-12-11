@@ -71,12 +71,19 @@ func (p Policy) Read(ctx context.Context, tx pgx.Tx, user db.User, authority use
 		return State{}, err
 	}
 	s := State{Passkeys: count, TOTP: user.IsMfaEnabled && len(user.MfaTotpSecretEncrypted) > 0, Privileged: privileged}
-	if p.PasswordLoginEnabled && user.PasswordHash != nil && password.SupportedHash(*user.PasswordHash) {
-		name, err := p.Usernames.GetInTx(ctx, tx, user.ID, user.AuthVersion, authority)
-		if err != nil {
-			return State{}, err
-		}
-		s.Password = name != nil
+	s.Password, err = p.PasswordEligible(ctx, tx, user, authority)
+	if err != nil {
+		return State{}, err
 	}
 	return s, nil
+}
+
+// PasswordEligible checks the installed login and username policy under the
+// caller's account lock. A stored hash alone is insufficient.
+func (p Policy) PasswordEligible(ctx context.Context, tx pgx.Tx, user db.User, authority username.GuardAuthority) (bool, error) {
+	if !p.PasswordLoginEnabled || user.PasswordHash == nil || !password.SupportedHash(*user.PasswordHash) {
+		return false, nil
+	}
+	name, err := p.Usernames.GetInTx(ctx, tx, user.ID, user.AuthVersion, authority)
+	return name != nil, err
 }

@@ -23,6 +23,7 @@ var (
 	ErrNoOperation    = errors.New("adminaction: request transaction required")
 	ErrInvalidEvent   = errors.New("adminaction: invalid audit metadata")
 	ErrInvalidDetails = errors.New("adminaction: invalid restricted context")
+	ErrCommitUnknown  = errors.New("adminaction: unknown commit outcome")
 )
 
 const maxDetailsBytes = 64 * 1024
@@ -195,6 +196,43 @@ func (op *Operation) Commit(ctx context.Context) error {
 	if err != nil {
 		return ErrInvalidEvent
 	}
+	if err := op.storeContext(ctx, op.Event.SubjectID, op.occurredAt); err != nil {
+		return err
+	}
+	if err := op.Queries.InsertAdminActionOutbox(ctx, db.InsertAdminActionOutboxParams{
+		ID: op.ID, Subject: op.service.subject, Payload: string(encoded), CreatedAt: timestamp(op.occurredAt),
+	}); err != nil {
+		return ErrUnavailable
+	}
+	if err := op.commit(ctx); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// CommitRecordedSecurityChange retains the restricted context for an original
+// operation whose canonical audit intent is already staged in this transaction.
+func (op *Operation) CommitRecordedSecurityChange(ctx context.Context, subject uuid.UUID, at time.Time) error {
+	if op.closed || op.service == nil || op.Tx == nil || subject == uuid.Nil || at.IsZero() {
+		return ErrNoOperation
+	}
+	defer func() { _ = op.Rollback(context.WithoutCancel(ctx)) }()
+	if err := op.storeContext(ctx, &subject, at); err != nil {
+		return err
+	}
+	if err := op.commit(ctx); err != nil {
+		if errors.Is(err, pgx.ErrTxCommitRollback) {
+			return ErrUnavailable
+		}
+		return ErrCommitUnknown
+	}
+	return nil
+}
+
+func (op *Operation) storeContext(ctx context.Context, subject *uuid.UUID, at time.Time) error {
+	if op.detailsErr != nil {
+		return op.detailsErr
+	}
 	if len(op.details) != 0 {
 		// The existing envelope implementation has no caller-supplied AAD. Bind
 		// the encrypted value to its row using authenticated plaintext instead.
@@ -211,23 +249,22 @@ func (op *Operation) Commit(ctx context.Context) error {
 			return ErrUnavailable
 		}
 		account := uuid.NullUUID{}
-		if op.Event.SubjectID != nil {
-			account = uuid.NullUUID{UUID: *op.Event.SubjectID, Valid: true}
+		if subject != nil {
+			account = uuid.NullUUID{UUID: *subject, Valid: true}
 		}
 		if err := op.Queries.InsertAdminActionContext(ctx, db.InsertAdminActionContextParams{
 			ActionID: op.ID, AccountRef: account, DetailsEncrypted: ciphertext,
-			CreatedAt: timestamp(op.occurredAt), RetainUntil: timestamp(op.occurredAt.Add(op.service.retention)),
+			CreatedAt: timestamp(at), RetainUntil: timestamp(at.Add(op.service.retention)),
 		}); err != nil {
 			return ErrUnavailable
 		}
 	}
-	if err := op.Queries.InsertAdminActionOutbox(ctx, db.InsertAdminActionOutboxParams{
-		ID: op.ID, Subject: op.service.subject, Payload: string(encoded), CreatedAt: timestamp(op.occurredAt),
-	}); err != nil {
-		return ErrUnavailable
-	}
+	return nil
+}
+
+func (op *Operation) commit(ctx context.Context) error {
 	if err := op.Tx.Commit(ctx); err != nil {
-		return ErrUnavailable
+		return err
 	}
 	op.closed = true
 	clear(op.details)

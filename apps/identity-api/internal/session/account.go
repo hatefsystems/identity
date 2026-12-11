@@ -62,13 +62,20 @@ func WithActiveAuthority(ctx context.Context, accounts AccountState, userID stri
 
 // DBAccountState uses primary PostgreSQL state, not a process-local cache.
 type DBAccountState struct {
-	pool    *pgxpool.Pool
-	queries *db.Queries
+	pool            *pgxpool.Pool
+	queries         *db.Queries
+	requireOrdinary bool
 }
 
 // NewDBAccountState uses primary database state as the revocation boundary.
 func NewDBAccountState(pool *pgxpool.Pool) *DBAccountState {
 	return &DBAccountState{pool: pool, queries: db.New(pool)}
+}
+
+// NewOrdinaryAccountState checks current category at the same revocation
+// boundary as the account version. Privileged admission awaits T17A.
+func NewOrdinaryAccountState(pool *pgxpool.Pool) *DBAccountState {
+	return &DBAccountState{pool: pool, queries: db.New(pool), requireOrdinary: true}
 }
 
 type sqlAccountState struct{ *DBAccountState }
@@ -113,6 +120,9 @@ func (a *DBAccountState) WithActivePreauth(ctx context.Context, userID string, v
 
 // Validate rejects stale versions and accounts ineligible for authentication.
 func (a *DBAccountState) Validate(ctx context.Context, userID string, version int64) error {
+	if a.requireOrdinary {
+		return a.WithActive(ctx, userID, version, func() error { return nil })
+	}
 	id, err := uuid.Parse(userID)
 	if err != nil || version < 0 {
 		return ErrAccountIneligible
@@ -145,7 +155,8 @@ func (a *DBAccountState) withActive(ctx context.Context, userID string, version 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	state, err := db.New(tx).GetAccountAuthStateForUpdate(ctx, id)
+	queries := db.New(tx)
+	state, err := queries.GetAccountAuthStateForUpdate(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAccountIneligible
 	}
@@ -154,6 +165,15 @@ func (a *DBAccountState) withActive(ctx context.Context, userID string, version 
 	}
 	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version {
 		return ErrAccountIneligible
+	}
+	if a.requireOrdinary {
+		privileged, err := queries.UserHasPrivilegedRole(ctx, id)
+		if err != nil {
+			return err
+		}
+		if privileged {
+			return ErrAccountIneligible
+		}
 	}
 	preauth := evidence.Earned.Profile == ProfilePreauth
 	if preauth || kind != nil {

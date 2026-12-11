@@ -59,6 +59,56 @@ func TestPersistentAccountCutoffIntegration(t *testing.T) {
 		}
 	}
 
+	t.Run("current category and revision gate ordinary authority", func(t *testing.T) {
+		u := newUser(t)
+		state := session.NewOrdinaryAccountState(pool)
+		if err := state.Validate(ctx, u.ID.String(), u.AuthVersion); err != nil {
+			t.Fatalf("ordinary account denied: %v", err)
+		}
+		setRole := func(revoke bool) {
+			t.Helper()
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := pglock.LockAccount(ctx, tx, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			locked := db.New(tx)
+			if _, err := locked.GetUserForUpdateIncludingDeleted(ctx, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			if revoke {
+				_, err = locked.RemoveRoleFromUser(ctx, db.RemoveRoleFromUserParams{UserID: u.ID, RoleID: "dpo"})
+			} else {
+				err = locked.AssignRoleToUser(ctx, db.AssignRoleToUserParams{UserID: u.ID, RoleID: "dpo"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := locked.RevokeUserCredentials(ctx, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setRole(false)
+		for _, version := range []int64{u.AuthVersion, u.AuthVersion + 1} {
+			if err := state.Validate(ctx, u.ID.String(), version); !errors.Is(err, session.ErrAccountIneligible) {
+				t.Fatalf("promoted account obtained ordinary authority at revision %d: %v", version, err)
+			}
+		}
+		setRole(true)
+		if err := state.Validate(ctx, u.ID.String(), u.AuthVersion); !errors.Is(err, session.ErrAccountIneligible) {
+			t.Fatalf("demotion revived prior session revision: %v", err)
+		}
+		if err := state.Validate(ctx, u.ID.String(), u.AuthVersion+2); err != nil {
+			t.Fatalf("new ordinary authority after demotion denied: %v", err)
+		}
+	})
+
 	t.Run("two instances and monotonic epoch", func(t *testing.T) {
 		u := newUser(t)
 		var managers []*session.Manager

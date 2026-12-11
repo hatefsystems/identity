@@ -35,7 +35,24 @@ func EnqueueSecurityChangeTx(ctx context.Context, tx pgx.Tx, destination string,
 // without writing it. A deciding transaction with another mandatory intent can
 // persist the same canonical bytes with both obligations through its scoped helper.
 func PrepareSecurityChangeTx(ctx context.Context, tx pgx.Tx, subject, actor uuid.UUID, kind string, revision int64, metadata map[string]string) (Envelope, []byte, error) {
-	if tx == nil || subject == uuid.Nil || actor == uuid.Nil || revision < 0 {
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return Envelope{}, nil, ErrSecurityIntent
+	}
+	return prepareSecurityChangeTx(ctx, tx, id, subject, actor, APIActorSPIFFEID, kind, revision, metadata)
+}
+
+// PrepareOperatorRoleChangeTx uses the original operator operation identity.
+// The originating role-notice SQL capability authenticates the workload binding.
+func PrepareOperatorRoleChangeTx(ctx context.Context, tx pgx.Tx, id, subject, actor uuid.UUID, spiffe string, revision int64, metadata map[string]string) (Envelope, []byte, error) {
+	if spiffe == APIActorSPIFFEID {
+		return Envelope{}, nil, ErrSecurityIntent
+	}
+	return prepareSecurityChangeTx(ctx, tx, id, subject, actor, spiffe, "role", revision, metadata)
+}
+
+func prepareSecurityChangeTx(ctx context.Context, tx pgx.Tx, id, subject, actor uuid.UUID, spiffe, kind string, revision int64, metadata map[string]string) (Envelope, []byte, error) {
+	if tx == nil || id == uuid.Nil || subject == uuid.Nil || actor == uuid.Nil || revision < 0 {
 		return Envelope{}, nil, ErrSecurityIntent
 	}
 	payload := make(map[string]any, len(metadata)+1)
@@ -46,16 +63,12 @@ func PrepareSecurityChangeTx(ctx context.Context, tx pgx.Tx, subject, actor uuid
 		payload[key] = value
 	}
 	payload["revision"] = strconv.FormatInt(revision, 10)
-	id, err := uuid.NewRandom()
-	if err != nil {
-		return Envelope{}, nil, ErrSecurityIntent
-	}
 	var at time.Time
 	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
 		return Envelope{}, nil, ErrSecurityIntent
 	}
 	at = at.UTC().Truncate(time.Microsecond)
-	env, err := NewEnvelope(Event{EventType: "security.change." + kind, ActionStatus: StatusSuccess, SubjectID: &subject, ActorID: actor, ActorSPIFFEID: APIActorSPIFFEID, Payload: payload}, id, at)
+	env, err := NewEnvelope(Event{EventType: "security.change." + kind, ActionStatus: StatusSuccess, SubjectID: &subject, ActorID: actor, ActorSPIFFEID: spiffe, Payload: payload}, id, at)
 	if err != nil || env.Validate() != nil {
 		return Envelope{}, nil, ErrSecurityIntent
 	}

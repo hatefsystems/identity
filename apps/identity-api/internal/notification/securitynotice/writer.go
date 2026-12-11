@@ -40,11 +40,20 @@ type Change struct {
 	Metadata       map[string]string
 	Locale         notification.Locale
 	Before         *BeforeContactChange
+	Operator       *OperatorRole
+}
+
+// OperatorRole binds this role change to the original trusted operator request.
+type OperatorRole struct {
+	EventID  uuid.UUID
+	SPIFFEID string
+	Role     string
 }
 
 // Decision identifies this transaction's pending intent, not a commit receipt.
 type Decision struct {
 	ID, EventID uuid.UUID
+	OccurredAt  time.Time
 	State       string
 }
 
@@ -205,7 +214,7 @@ func (w Writer) Record(ctx context.Context, tx pgx.Tx, change Change) (Decision,
 	if !change.Locale.Valid() || change.Subject != change.Actor {
 		change.Locale = notification.English
 	}
-	env, raw, err := audit.PrepareSecurityChangeTx(ctx, tx, change.Subject, change.Actor, change.Category, change.Revision, change.Metadata)
+	env, raw, err := prepareNoticeAudit(ctx, tx, change)
 	if err != nil {
 		return Decision{}, ErrIntent
 	}
@@ -226,15 +235,31 @@ func (w Writer) Record(ctx context.Context, tx pgx.Tx, change Change) (Decision,
 	} else {
 		reason = suppression
 	}
-	dec := Decision{ID: b.ID, EventID: b.EventID}
-	err = tx.QueryRow(ctx, `SELECT public.record_security_notice_v1($1,$2,$3,$4,$5,$6,$7,
-		$8::text::public.security_notice_channel,$9,$10,$11,$12,$13)`,
-		b.EventID, w.AuditSubject, string(raw), b.CreatedAt, b.ID, b.PolicyRevision, b.Kind,
-		channel, route, locale, b.EvidenceSHA256, sealed, reason).Scan(&dec.State)
+	dec := Decision{ID: b.ID, EventID: b.EventID, OccurredAt: b.CreatedAt}
+	args := []any{b.EventID, w.AuditSubject, string(raw), b.CreatedAt, b.ID, b.PolicyRevision, b.Kind,
+		channel, route, locale, b.EvidenceSHA256, sealed, reason}
+	if change.Operator == nil {
+		err = tx.QueryRow(ctx, `SELECT public.record_security_notice_v1($1,$2,$3,$4,$5,$6,$7,
+			$8::text::public.security_notice_channel,$9,$10,$11,$12,$13)`, args...).Scan(&dec.State)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT public.record_operator_role_notice_v1($1,$2,$3,$4,$5,$6,$7,
+			$8::text::public.security_notice_channel,$9,$10,$11,$12,$13,$14)`, append(args, change.Operator.Role)...).Scan(&dec.State)
+	}
 	if err != nil || dec.State != "queued" && dec.State != "suppressed" {
 		return Decision{}, ErrIntent
 	}
 	return dec, nil
+}
+
+func prepareNoticeAudit(ctx context.Context, tx pgx.Tx, change Change) (audit.Envelope, []byte, error) {
+	if change.Operator == nil {
+		return audit.PrepareSecurityChangeTx(ctx, tx, change.Subject, change.Actor, change.Category, change.Revision, change.Metadata)
+	}
+	if change.Category != "role" || change.Operator.Role == "" {
+		return audit.Envelope{}, nil, ErrIntent
+	}
+	return audit.PrepareOperatorRoleChangeTx(ctx, tx, change.Operator.EventID, change.Subject, change.Actor,
+		change.Operator.SPIFFEID, change.Revision, change.Metadata)
 }
 
 func (w Writer) selectWork(ctx context.Context, tx pgx.Tx, c contacts, before *BeforeContactChange, changed Channel, b *Binding) ([]byte, string, error) {

@@ -88,6 +88,18 @@ func TestAdminOperatorRoleEligibilityNoopsAndRollbackIntegration(t *testing.T) {
 			if _, err := f.pool.Exec(ctx, "UPDATE users SET status='banned',is_mfa_enabled=false WHERE id=$1", target); err != nil {
 				t.Fatal(err)
 			}
+			// An already-present role remains a no-op even when a new grant
+			// would fail the target's current eligibility checks.
+			beforeInactiveNoop := counts(target)
+			if err := rbac.ProvisionRole(ctx, f.srv.deps.AdminActions, operator, "spiffe://identity.test/operator", target, "dpo", false, "test"); err != nil {
+				t.Fatal(err)
+			}
+			wantInactiveNoop := beforeInactiveNoop
+			wantInactiveNoop[1]++
+			wantInactiveNoop[2]++
+			if counts(target) != wantInactiveNoop {
+				t.Fatal("inactive no-op grant changed membership or security state")
+			}
 			revoking := counts(target)
 			for attempt := range 2 {
 				if err := rbac.ProvisionRole(ctx, f.srv.deps.AdminActions, operator, "spiffe://identity.test/operator", target, "dpo", true, "test"); err != nil {
@@ -125,7 +137,7 @@ func TestAdminOperatorRoleEligibilityNoopsAndRollbackIntegration(t *testing.T) {
 					noops++
 				}
 			}
-			if err := rows.Err(); err != nil || events != 4 || noops != 2 {
+			if err := rows.Err(); err != nil || events != 5 || noops != 3 {
 				t.Fatalf("operator noops were not independently audited: events=%d noops=%d err=%v", events, noops, err)
 			}
 			var invalidClocks int

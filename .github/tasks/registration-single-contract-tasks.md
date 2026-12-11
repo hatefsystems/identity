@@ -1027,7 +1027,7 @@ does not pass positive criteria. The [source-bound foundation evidence](../../do
 
 | Section                         | Requirement                                                                                                                                                                                                                                              |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T17 - Fence Role Changes and Session Use. Status: Planned.                                                                                                                                                                                               |
+| ID/title                        | T17 - Fence Role Changes and Session Use. Implementation under verification. T17-C01 open.                                                                                                                                                               |
 | Objective                       | Prevent promotion/category change from upgrading already earned low-assurance authority.                                                                                                                                                                 |
 | Scope                           | Authoritative account/MFA/category checks at issuance and relevant HTTP/gRPC/token use; real-change version fences versus no-op role updates.                                                                                                            |
 | Explicit out of scope           | Role CRUD expansion, support bypass, inherited privileged assurance or hardware verification T17A.                                                                                                                                                       |
@@ -1042,6 +1042,16 @@ does not pass positive criteria. The [source-bound foundation evidence](../../do
 | Browser/accessibility tests     | T17-B01: GATE03 capability loss clears privileged content without inventing assurance or signing out unrelated valid ordinary authority.                                                                                                                 |
 | Documentation updates           | T17-D01: map role/category use boundaries, code-family revocation and consumer obligations to T17A/T42C.                                                                                                                                                 |
 | Completion criteria             | T17-C01: GATE01/GATE02/GATE03 with no-op versus real-change and disabled-feature boundary evidence.                                                                                                                                                      |
+
+On 2026-12-11 the owner approved the [disposable T41A foundation handoff](../../docs/security-testing-and-readiness.md#approved-t17-dormant-foundation-handoff)
+for T17 development and verification against `db2655cc994684fd266ed593f176dd305dcd522a`.
+T41A-C01 remains open. T27 remains enforced and T41C remains blocked. All T17
+security invariants and mandatory acceptance requirements still apply. This
+decision authorizes disposable services and synthetic data only.
+
+The owner also approved [reader-first operator attribution](../../docs/security-testing-and-readiness.md#t17-operator-attribution-and-role-fence)
+for the disposable path. T17-C01 remains open pending the task-specific and
+independent acceptance evidence.
 
 ### T17A
 
@@ -1913,8 +1923,9 @@ record the verified-recipient policy and external requirements. The
 tracks migration and settlement regression results, the historical failed run,
 and the GATE01/GATE02 evidence for verified runtime revision
 `db2655cc994684fd266ed593f176dd305dcd522a`. The
-[proposed T17 handoff](../../docs/security-testing-and-readiness.md#proposed-t17-dormant-foundation-handoff)
-requires a separate owner decision. T27 remains enforced and T41C remains blocked.
+[approved T17 handoff](../../docs/security-testing-and-readiness.md#approved-t17-dormant-foundation-handoff)
+allows disposable T17 development and verification. T41A-C01 remains open,
+T27 remains enforced, and T41C remains blocked.
 
 ### T41B
 
