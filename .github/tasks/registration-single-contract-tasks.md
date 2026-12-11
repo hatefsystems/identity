@@ -1891,7 +1891,7 @@ future writers.
 
 | Section                         | Requirement                                                                                                                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Dormant disposable foundation under technical review in draft PR #23. T41A-C01 open.                                               |
+| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Dormant foundation technically verified. Draft PR #23 awaits owner review. T41A-C01 open.                                             |
 | Objective                       | Notify actual verified available email/mobile destinations with immutable work and truthful transport outcomes.                                                                                       |
 | Scope                           | Event-to-template/recipient rules, selected-provider email/SMS capabilities, reader-first encrypted intent/worker, locale/template/token/deadline snapshot and least-privilege delivery.              |
 | Explicit out of scope           | ARC delivery, fabricated mailbox/empty digest, queue rewrite, automatic uncertain token regeneration, provider-install authorization or exactly-once delivery.                                        |
@@ -1911,9 +1911,10 @@ The [authorized dormant scope and decision register](../../docs/t41a-notificatio
 record the verified-recipient policy and external requirements. The
 [technical review and evidence record](../../docs/security-testing-and-readiness.md#t41a-dormant-technical-foundation)
 tracks migration and settlement regression results, the historical failed run,
-and the GATE01/GATE02 disposition for the draft. A T17 dependency exception
-requires a separate owner decision based on verified source. T27 remains
-enforced and T41C remains blocked.
+and the GATE01/GATE02 evidence for verified runtime revision
+`db2655cc994684fd266ed593f176dd305dcd522a`. The
+[proposed T17 handoff](../../docs/security-testing-and-readiness.md#proposed-t17-dormant-foundation-handoff)
+requires a separate owner decision. T27 remains enforced and T41C remains blocked.
 
 ### T41B
 
