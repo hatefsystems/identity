@@ -1261,3 +1261,25 @@ PostgreSQL only.
 | Consumers | gRPC token validation checks the current user-token parent and account authority. gRPC permission lookup returns live membership-derived permission data to an authenticated workload. T42C owns admission of privileged consumers and their evidence requirements. T42A and T42B own durable grants and interactive issuance. |
 | Browser | The existing capability-loss path disposes the admin client, aborts pending work and clears private views. The server account and revision decision determines whether a separate ordinary session remains usable. Independent GATE03 observations remain required. |
 | Saved codes | T28A must revoke both saved consumer code families within the same deciding transaction when privilege or admitted assurance changes. T17 fences stale bound authority and leaves family-generation revocation to T28A. |
+
+#### T17 verification history
+
+The focused owned-service pass exercised 27 tests and subtests across six
+packages with zero skips and confirmed teardown. It included rejected and
+committed role changes, recipient eligibility, the original-operation read-back
+after actual commit disconnects, recovery denial, the mounted gRPC token fence,
+and forward-only migration history. The focused Go race pass covered 11
+packages, and integration-tagged lint reported zero issues.
+
+[Automatic run 48789171986](https://github.com/hatefsystems/identity/actions/runs/48789171986)
+tested merge revision `d13ecf797799c17f7f87859237e3e9ef63d19bbe` on implementation
+head `7bfc68ff638de6ec5534fdc7ab36bafd15b51066`. The `test-security-db` and
+`test-admin-integration` cells failed in the shared forward-recovery restore
+drill. The drill still required the v18 table inventory. The correction requires
+the exact v19 inventory, including all four notification tables and the new
+operator binding table, and retains the row and digest comparisons. The
+integration aggregate remains failed for that original run.
+
+T17-C01 remains open for the task-specific GATE01/GATE02 evidence and
+independent GATE03 observations. See [draft PR #24](https://github.com/hatefsystems/identity/pull/24)
+for the current head and its workflow evidence.
