@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
 
 const securityChangePrefix = "security.change."
@@ -20,9 +21,17 @@ var errSecurityChange = errors.New("invalid_security_change")
 // events retain their existing admission and hashing rules.
 func (e Envelope) validSecurityChange() bool {
 	if e.SubjectID == "" || e.SubjectID == uuid.Nil.String() || e.ActionStatus != StatusSuccess ||
-		e.ActorID == uuid.Nil.String() || e.ActorSPIFFEID != APIActorSPIFFEID ||
+		e.ActorID == uuid.Nil.String() ||
 		e.Security != nil || e.ClientIP != "" || e.UserAgent != "" || len(e.Payload) > 512 {
 		return false
+	}
+	if e.ActorSPIFFEID != APIActorSPIFFEID {
+		// Reader compatibility is structural. The originating SQL capability
+		// binds the workload and operator to the actual role transaction.
+		id, err := spiffeid.FromString(e.ActorSPIFFEID)
+		if e.EventType != securityChangePrefix+"role" || err != nil || id.Path() == "" {
+			return false
+		}
 	}
 	fields := uniqueAuditObject([]byte(e.Payload))
 	op := auditString(fields["operation"])

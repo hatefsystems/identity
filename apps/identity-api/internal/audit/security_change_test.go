@@ -133,3 +133,27 @@ func TestSecurityChangeRejectsDataAndSubstitutions(t *testing.T) {
 		t.Fatalf("established reader/hashing contract changed: %v", err)
 	}
 }
+
+func TestSecurityChangeRoleReadsOperatorAttribution(t *testing.T) {
+	const operator = "spiffe://identity.test/operators/role-provisioner"
+	role := securityChangeEnvelope("role", `{"operation":"granted","revision":"3"}`)
+	role.ActorSPIFFEID = operator
+	raw, err := json.Marshal(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeEnvelope(raw)
+	if err != nil || decoded.ActorSPIFFEID != operator || decoded.ActorID != role.ActorID || decoded.SubjectID != role.SubjectID || decoded.Payload != role.Payload {
+		t.Fatal("role reader lost authenticated operator or canonical event metadata")
+	}
+
+	role.ActorSPIFFEID = "spiffe://identity.test"
+	if err := role.Validate(); err != errSecurityChange {
+		t.Fatalf("role reader accepted a trust domain without a workload path: %v", err)
+	}
+	password := securityChangeEnvelope("password", `{"operation":"added","revision":"3"}`)
+	password.ActorSPIFFEID = operator
+	if err := password.Validate(); err != errSecurityChange {
+		t.Fatalf("password reader accepted operator attribution: %v", err)
+	}
+}
