@@ -750,9 +750,8 @@ credentials, addresses or copies of agreements. No row grants C01 or production 
 The dormant implementation and evidence inventory are tracked in the
 [readiness record](security-testing-and-readiness.md#t41a-dormant-technical-foundation).
 B01 remains N/A for the worker, not for independent Persian security/legal review
-and actual selected-channel receipt. **T41A-C01 stays open.** The existing T17
-dependency is unchanged. A separately approved dependency decision could allow
-implementation against a source-verified dormant foundation without accepting
-C01, enabling external routes or waiving T17 gates. No such decision is recorded
-here and no T17 changes were made. T27 stays enforced, T41C stays blocked, and
-production activation and merge remain unauthorized.
+and actual selected-channel receipt. **T41A-C01 stays open.** The owner approved
+the [disposable T17 handoff](security-testing-and-readiness.md#approved-t17-dormant-foundation-handoff)
+on 2026-12-11 against the verified dormant runtime. All T17 acceptance gates
+apply. T27 stays enforced, T41C stays blocked, and production activation
+requires separate authorization.

@@ -16,7 +16,7 @@ func TestBundledBaselineInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"00001_initial_schema.sql", "00002_registration_attempts.sql", "00003_username_reservations.sql", "00004_geography_catalog.sql", "00005_private_account_data.sql", "00006_optional_email_contact_evidence.sql", "00007_account_deletion_action_proofs.sql", "00008_password_change_action_proofs.sql", "00009_first_passkey_enrollment_action_proofs.sql", "00010_mfa_enrollment_authorization.sql", "00011_contact_management.sql", "00012_private_profile_revision.sql", "00013_reject_whitespace_only_email.sql", "00014_session_authority.sql", "00015_contact_admission.sql", "00016_totp_generation.sql", "00017_security_change_intent.sql", "00018_security_notices.sql"}
+	expected := []string{"00001_initial_schema.sql", "00002_registration_attempts.sql", "00003_username_reservations.sql", "00004_geography_catalog.sql", "00005_private_account_data.sql", "00006_optional_email_contact_evidence.sql", "00007_account_deletion_action_proofs.sql", "00008_password_change_action_proofs.sql", "00009_first_passkey_enrollment_action_proofs.sql", "00010_mfa_enrollment_authorization.sql", "00011_contact_management.sql", "00012_private_profile_revision.sql", "00013_reject_whitespace_only_email.sql", "00014_session_authority.sql", "00015_contact_admission.sql", "00016_totp_generation.sql", "00017_security_change_intent.sql", "00018_security_notices.sql", "00019_operator_role_notices.sql"}
 	if len(entries) != len(expected) {
 		t.Fatalf("binary must embed the complete launch migration inventory: %v", entries)
 	}
@@ -129,7 +129,7 @@ func TestSecurityNoticeMigrationUpgradeIsIdleAndForwardOnly(t *testing.T) {
 		}
 		assertIdle()
 	}
-	if applied, err := p.Up(ctx); err != nil || len(applied) != 0 || before != metadataSnapshot(ctx, t, database) {
+	if applied, err := p.UpTo(ctx, 18); err != nil || len(applied) != 0 || before != metadataSnapshot(ctx, t, database) {
 		t.Fatalf("forward retry after rejected rollback was not a no-op: %d, %v", len(applied), err)
 	}
 }

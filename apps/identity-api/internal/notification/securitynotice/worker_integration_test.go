@@ -346,6 +346,55 @@ func TestNoticeOriginCommitDisconnectPreservesAtomicIntentIntegration(t *testing
 	}
 }
 
+func TestOperatorRoleNoticeCommitDisconnectIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fault     commitDisconnect
+		committed bool
+	}{
+		{"before_commit", disconnectBeforeCommit, false},
+		{"before_reply", disconnectBeforeCommitReply, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNoticeFixtureWithOperator(t, 120, true)
+			account, actor := f.user(t, "", ""), uuid.New()
+			const identity = "spiffe://identity.test/operators/role-provisioner"
+			noticeExec(f.ctx, t, f.owner, `INSERT INTO public.operator_role_notice_binding(login,actor_id,actor_spiffe_id,audit_subject)
+				VALUES($1,$2,$3,$4)`, f.operator.Config().ConnConfig.User, actor, identity, fixtureAuditLane)
+			version := noticeValue[int64](f.ctx, t, f.owner, `SELECT auth_version FROM public.users WHERE id=$1`, account)
+			pool := noticeCommitFaultPool(t, f, f.operator)
+			tx, err := pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(f.ctx) }()
+			d, err := f.writer.Record(f.ctx, tx, Change{Subject: account, Actor: actor, Category: "role", Revision: version + 1,
+				Metadata: map[string]string{"operation": "granted"},
+				Operator: &OperatorRole{EventID: uuid.New(), SPIFFEID: identity, Role: "support"}})
+			if err != nil || d.State != "suppressed" {
+				t.Fatalf("known absence did not stage a suppressed role notice: %v", err)
+			}
+			noticeExec(f.ctx, t, tx, `INSERT INTO public.admin_action_contexts (action_id,account_ref,details_encrypted,created_at,retain_until)
+				VALUES($1,$2,$3,$4,$4::timestamptz+interval '1 hour')`, d.EventID, account, []byte{1}, d.OccurredAt)
+			var fired atomic.Bool
+			if err := (disconnectOnCommit{Tx: tx, fault: tc.fault, fired: &fired}).Commit(f.ctx); err == nil || !fired.Load() {
+				t.Fatal("operator transaction did not lose its actual commit result")
+			}
+			if known := noticeValue[bool](f.ctx, t, f.operator, `SELECT public.inspect_operator_role_notice_v1($1,$2)`, d.EventID, d.ID); known != tc.committed {
+				t.Fatalf("operator read-back returned %t after lost acknowledgement", known)
+			}
+			if !noticeValue[bool](f.ctx, t, f.owner, `SELECT
+				((SELECT auth_version=$5+1 FROM public.users WHERE id=$1) IS TRUE) = $4
+				AND EXISTS (SELECT FROM public.user_roles WHERE user_id=$1 AND role_id='support') = $4
+				AND EXISTS (SELECT FROM public.security_notices WHERE id=$2 AND source_event_id=$3 AND reason='no_verified_contact') = $4
+				AND EXISTS (SELECT FROM public.event_outbox WHERE id=$3 AND security_change) = $4`,
+				account, d.ID, d.EventID, tc.committed, version) {
+				t.Fatal("independent SQL witness observed a partial role commit")
+			}
+		})
+	}
+}
+
 func TestNoticeOriginIgnoresConfiguredBackupAndUsesUnchangedContactIntegration(t *testing.T) {
 	f := newNoticeFixture(t)
 	backupOnly := f.user(t, "", "")

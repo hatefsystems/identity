@@ -281,6 +281,11 @@ reserved API role writer or turn launcher-supplied UUIDs into independently
 verified human identity. That reserved API integration remains T17's obligation;
 no ordinary API workload label was fabricated for the operator command.
 
+The owner later approved a [reader-first operator role notice contract](security-testing-and-readiness.md#t17-operator-attribution-and-role-fence)
+for disposable T17 verification. Existing canonical API events remain readable.
+The scoped operator intent retains the operator's real SPIFFE attribution and
+the affected account as separate identities.
+
 Originating mutation transactions atomically retain their SQL proof/attempt or
 completion consumption, security-version changes and metadata intent. Existing
 independently committed T19A admission debits/code claims and legacy Redis grant

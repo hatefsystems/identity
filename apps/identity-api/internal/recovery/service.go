@@ -44,6 +44,7 @@ type Store interface {
 // closed if its transaction-bound query set ever stops providing the mutex.
 type userLockingStore interface {
 	GetUserByIDForUpdate(ctx context.Context, id uuid.UUID) (db.User, error)
+	UserHasPrivilegedRole(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // Transacter opens database transactions for the atomic verify and regenerate
@@ -443,7 +444,18 @@ func (s *Service) lockUserForRegeneration(ctx context.Context, store Store, user
 		return loadUserFromStore(ctx, store.GetUserByID, userID)
 	}
 	if lockingStore, ok := store.(userLockingStore); ok {
-		return loadUserFromStore(ctx, lockingStore.GetUserByIDForUpdate, userID)
+		user, err := loadUserFromStore(ctx, lockingStore.GetUserByIDForUpdate, userID)
+		if err != nil {
+			return db.User{}, err
+		}
+		privileged, err := lockingStore.UserHasPrivilegedRole(ctx, userID)
+		if err != nil {
+			return db.User{}, fmt.Errorf("recovery: account category unavailable: %w", err)
+		}
+		if privileged {
+			return db.User{}, ErrAccountNotActive
+		}
+		return user, nil
 	}
 	return db.User{}, errors.New("recovery: transaction store does not support user row locking")
 }

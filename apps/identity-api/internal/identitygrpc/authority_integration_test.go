@@ -193,6 +193,7 @@ func newAuthorityFixture(t *testing.T, version int64) *authorityFixture {
 			t.Fatal(err)
 		}
 		accounts := session.NewDBAccountState(f.pools[i])
+		tokenAccounts := session.NewOrdinaryAccountState(f.pools[i])
 		store, err := session.NewRedisStore(f.redis[i])
 		if err != nil {
 			t.Fatal(err)
@@ -217,7 +218,7 @@ func newAuthorityFixture(t *testing.T, version int64) *authorityFixture {
 		cfg := testConfig(t)
 		queries := db.New(f.pools[i])
 		f.tokens[i], err = token.NewService(token.Config{
-			Issuer: testAudience, AccountState: accounts, Sessions: manager,
+			Issuer: testAudience, AccountState: tokenAccounts, Sessions: manager,
 			RevokeUser: func(ctx context.Context, userID string) error {
 				id, err := uuid.Parse(userID)
 				if err != nil {
@@ -234,7 +235,7 @@ func newAuthorityFixture(t *testing.T, version int64) *authorityFixture {
 			t.Fatal(err)
 		}
 		validator, err := token.NewAccessValidator(token.AccessValidatorConfig{
-			Issuer: testAudience, Keys: signing, Clients: registry, Grants: f.refresh[i], Sessions: manager, Accounts: accounts,
+			Issuer: testAudience, Keys: signing, Clients: registry, Grants: f.refresh[i], Sessions: manager, Accounts: tokenAccounts,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -459,6 +460,43 @@ func TestTokenAuthorityBrowserRevocationIntegration(t *testing.T) {
 	if f.revocations.Load() != 0 {
 		t.Fatal("single-browser revocation incorrectly invalidated the whole account")
 	}
+}
+
+func TestTokenAuthorityRoleCategoryWithAdminHTTPAbsentIntegration(t *testing.T) {
+	f := newAuthorityFixture(t, 0)
+	browser := f.browser(t, 0, 0)
+	issued := f.exchange(f.ctx, t, 1, f.code(t, 0, browser))
+	pending := f.code(t, 1, browser)
+	f.active(t, 1, issued, identityv1.PrincipalType_PRINCIPAL_TYPE_USER, f.userID.String())
+	if _, err := f.pools[0].Exec(f.ctx, `WITH granted AS (
+		INSERT INTO public.user_roles(user_id,role_id) VALUES($1,'dpo') RETURNING user_id
+	) UPDATE public.users u SET auth_version = auth_version + 1 FROM granted WHERE u.id = granted.user_id`, f.userID); err != nil {
+		t.Fatal(err)
+	}
+	for replica := range f.clients {
+		f.inactive(t, replica, issued.AccessToken)
+		refreshed, err := f.tokens[replica].Exchange(f.ctx, refreshForm(issued))
+		assertInvalidGrant(t, refreshed, err)
+	}
+	exchanged, err := f.tokens[1].Exchange(f.ctx, pending)
+	assertInvalidGrant(t, exchanged, err)
+
+	// This fixture keeps the old browser backend available. Even a browser
+	// record using the current revision must pass the token boundary's own
+	// primary policy decision before it can mint a user token.
+	current := f.browser(t, 0, 1)
+	if code, err := f.tokens[1].IssueCodeContext(f.ctx, f.codeData(current)); code != "" || !errors.Is(err, session.ErrAccountIneligible) {
+		t.Fatalf("promoted account obtained authorization code: %v", err)
+	}
+	if _, err := f.pools[1].Exec(f.ctx, `WITH revoked AS (
+		DELETE FROM public.user_roles WHERE user_id=$1 AND role_id='dpo' RETURNING user_id
+	) UPDATE public.users u SET auth_version = auth_version + 1 FROM revoked WHERE u.id = revoked.user_id`, f.userID); err != nil {
+		t.Fatal(err)
+	}
+	f.inactive(t, 0, issued.AccessToken)
+	fresh := f.browser(t, 1, 2)
+	reauthenticated := f.exchange(f.ctx, t, 0, f.code(t, 1, fresh))
+	f.active(t, 0, reauthenticated, identityv1.PrincipalType_PRINCIPAL_TYPE_USER, f.userID.String())
 }
 
 func TestTokenAuthorityRefreshReuseInvalidatesAccountIntegration(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
@@ -74,6 +75,7 @@ func restrictNoticePool(cfg *pgxpool.Config) {
 type noticeFixture struct {
 	ctx                                      context.Context
 	owner, producer, email, sms, maintenance *pgxpool.Pool
+	operator                                 *pgxpool.Pool
 	writer                                   Writer
 	mailRoute, smsRoute                      uuid.UUID
 	contactKey, mailKey, smsKey              contactproof.Cipher
@@ -85,6 +87,11 @@ func newNoticeFixture(t *testing.T) *noticeFixture {
 }
 
 func newNoticeFixtureWithSettle(t *testing.T, settleSeconds int) *noticeFixture {
+	t.Helper()
+	return newNoticeFixtureWithOperator(t, settleSeconds, false)
+}
+
+func newNoticeFixtureWithOperator(t *testing.T, settleSeconds int, roleNotices bool) *noticeFixture {
 	t.Helper()
 	cfg, err := noticeHarnessConfig(os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -184,13 +191,25 @@ func newNoticeFixtureWithSettle(t *testing.T, settleSeconds int) *noticeFixture 
 		"GRANT SELECT (user_id, channel, evidence_encrypted) ON public.contact_verification_evidence",
 		`GRANT EXECUTE ON FUNCTION public.security_notice_policy_v1(integer), public.security_notice_routes_v1(integer),
 		public.record_security_notice_v1(uuid,text,text,timestamptz,uuid,integer,text,public.security_notice_channel,uuid,text,bytea,bytea,text)`)
+	var operator *pgxpool.Pool
+	if roleNotices {
+		operator = login("operator",
+			"GRANT USAGE ON TYPE public.security_notice_channel",
+			"GRANT SELECT (id, status, deleted_at, email, phone_encrypted) ON public.users",
+			"GRANT SELECT (user_id, channel, evidence_encrypted) ON public.contact_verification_evidence",
+			"GRANT INSERT ON public.admin_action_contexts",
+			`GRANT EXECUTE ON FUNCTION public.security_notice_policy_v1(integer), public.security_notice_routes_v1(integer),
+			public.inspect_operator_role_notice_v1(uuid,uuid),
+			public.lock_operator_role_target_v1(text,uuid,text,uuid,text,boolean),
+			public.record_operator_role_notice_v1(uuid,text,text,timestamptz,uuid,integer,text,public.security_notice_channel,uuid,text,bytea,bytea,text,text)`)
+	}
 	workerGrants := []string{
 		"GRANT USAGE ON TYPE public.security_notice_channel, public.security_notice_state",
 		`GRANT EXECUTE ON FUNCTION public.security_notice_worker_route(uuid), public.claim_security_notices(uuid,integer),
 		public.begin_security_notice(uuid,uuid), public.defer_security_notice(uuid,uuid), public.suppress_invalid_security_notice(uuid,uuid),
 		public.finish_security_notice(uuid,uuid,text,bytea), public.read_security_notice_attempt(uuid,uuid)`,
 	}
-	f := &noticeFixture{ctx: ctx, owner: owner, producer: producer,
+	f := &noticeFixture{ctx: ctx, owner: owner, producer: producer, operator: operator,
 		email: login("email", workerGrants...), sms: login("sms", workerGrants...),
 		maintenance: login("maintenance", "GRANT EXECUTE ON FUNCTION public.maintain_security_notices(integer)"),
 		mailRoute:   uuid.New(), smsRoute: uuid.New(), contactKey: newNoticeTestCipher(t),
@@ -301,6 +320,94 @@ func requireNoticeSQLState(t *testing.T, err error, want string) {
 func noticeSQLChange(account uuid.UUID) Change {
 	return Change{Subject: account, Actor: account, Category: "password", Revision: 1,
 		Metadata: map[string]string{"operation": "changed"}, Locale: notification.English}
+}
+
+func TestOperatorRoleNoticeTransactions(t *testing.T) {
+	f := newNoticeFixtureWithOperator(t, 120, true)
+	ctx := f.ctx
+	account := f.user(t, "role-notices@example.test", "")
+	actor := uuid.New()
+	const workload = "spiffe://identity.test/operators/role-provisioner"
+	noticeExec(ctx, t, f.owner, `INSERT INTO public.operator_role_notice_binding(login, actor_id, actor_spiffe_id, audit_subject)
+		VALUES($1,$2,$3,$4)`, f.operator.Config().ConnConfig.User, actor, workload, fixtureAuditLane)
+	initialVersion := noticeValue[int64](ctx, t, f.owner, `SELECT auth_version FROM public.users WHERE id=$1`, account)
+	if got := noticeValue[int64](ctx, t, f.operator, `SELECT version FROM public.lock_operator_role_target_v1($1,$2,$3,$4,'dpo',false)`,
+		fixtureAuditLane, actor, workload, account); got != initialVersion {
+		t.Fatalf("scoped target reader returned revision %d, want %d", got, initialVersion)
+	}
+	state := func(held bool, version, intents int64) {
+		t.Helper()
+		var actualHeld bool
+		var actualVersion, notices, events int64
+		if err := f.owner.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.user_roles WHERE user_id=$1 AND role_id='dpo'),
+			(SELECT auth_version FROM public.users WHERE id=$1),
+			(SELECT count(*) FROM public.security_notices WHERE account_id=$1),
+			(SELECT count(*) FROM public.event_outbox WHERE security_change AND payload::json->>'subject_id'=$2)`,
+			account, account.String()).Scan(&actualHeld, &actualVersion, &notices, &events); err != nil {
+			t.Fatal(err)
+		}
+		if actualHeld != held || actualVersion != version || notices != intents || events != intents {
+			t.Fatalf("operator committed state: held=%t revision=%d notices=%d audit=%d", actualHeld, actualVersion, notices, events)
+		}
+	}
+	record := func(pool *pgxpool.Pool, op string, revision int64, keepContext bool, writer Writer) (Decision, error) {
+		t.Helper()
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		change := Change{Subject: account, Actor: actor, Category: "role", Revision: revision,
+			Metadata: map[string]string{"operation": op}, Operator: &OperatorRole{EventID: uuid.New(), SPIFFEID: workload, Role: "dpo"}}
+		decision, err := writer.Record(ctx, tx, change)
+		if err != nil {
+			return Decision{}, err
+		}
+		if keepContext {
+			noticeExec(ctx, t, tx, `INSERT INTO public.admin_action_contexts (action_id,account_ref,details_encrypted,created_at,retain_until)
+				VALUES($1,$2,$3,$4,$4::timestamptz+interval '1 hour')`, decision.EventID, account, []byte{1}, decision.OccurredAt)
+		}
+		return decision, tx.Commit(ctx)
+	}
+
+	if _, err := record(f.producer, "granted", initialVersion+1, false, f.writer); !errors.Is(err, ErrIntent) {
+		t.Fatalf("API workload could use the operator writer: %v", err)
+	}
+	if _, err := record(f.operator, "granted", initialVersion+1, false, f.writer); err == nil {
+		t.Fatal("role notice committed without the original context")
+	}
+	badKey := f.writer
+	badKey.ContactKey = newNoticeTestCipher(t)
+	if _, err := record(f.operator, "granted", initialVersion+1, true, badKey); !errors.Is(err, ErrIntent) {
+		t.Fatalf("role notice did not fail closed when recipient evidence was unavailable: %v", err)
+	}
+	state(false, initialVersion, 0)
+
+	grant, err := record(f.operator, "granted", initialVersion+1, true, f.writer)
+	if err != nil || grant.State != "queued" {
+		t.Fatalf("genuine grant did not queue an intent: %v", err)
+	}
+	state(true, initialVersion+1, 1)
+	raw := noticeValue[string](ctx, t, f.owner, `SELECT payload FROM public.event_outbox WHERE id=$1`, grant.EventID)
+	fact, err := audit.DecodeEnvelope([]byte(raw))
+	if err != nil || fact.ActorID != actor.String() || fact.ActorSPIFFEID != workload || fact.SubjectID != account.String() || fact.EventID != grant.EventID {
+		t.Fatal("committed audit intent did not preserve original operator and subject binding")
+	}
+	if !noticeValue[bool](ctx, t, f.operator, `SELECT public.inspect_operator_role_notice_v1($1,$2)`, grant.EventID, grant.ID) {
+		t.Fatal("original operator could not read the committed outcome")
+	}
+	if _, err := record(f.operator, "granted", initialVersion+2, true, f.writer); !errors.Is(err, ErrIntent) {
+		t.Fatalf("no-op membership operation produced a change intent: %v", err)
+	}
+	state(true, initialVersion+1, 1)
+
+	noticeExec(ctx, t, f.owner, `UPDATE public.users SET status='suspended' WHERE id=$1`, account)
+	beforeRevoke := noticeValue[int64](ctx, t, f.owner, `SELECT auth_version FROM public.users WHERE id=$1`, account)
+	revoked, err := record(f.operator, "revoked", beforeRevoke+1, true, f.writer)
+	if err != nil || revoked.State != "suppressed" {
+		t.Fatalf("genuine inactive-target revoke did not suppress its notice: %v", err)
+	}
+	state(false, beforeRevoke+1, 2)
 }
 
 func (f *noticeFixture) recordSQL(t *testing.T, writer Writer, account uuid.UUID, state string) Decision {

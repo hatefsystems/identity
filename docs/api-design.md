@@ -685,6 +685,18 @@ events carry metadata only, never repaired secrets, contacts or private attribut
 
 ### 1.7 Admin & Moderation API
 
+Production admin HTTP admission is closed pending T17A. Current role and
+account policy also constrain ordinary session and user-token decisions.
+Private gRPC permission lookup reports a workload-authorized permission query.
+User-token validation checks its bound session and current primary account
+authority. Privileged consumer authorization remains owned by T42C.
+
+Role operations use the existing operator command. Genuine disposable T17
+changes advance the account security revision and commit one canonical audit
+intent and one routed or suppressed notice. The command retains separately
+required request audit for no-ops. See the
+[T17 role mutation and unknown-outcome contract](security-testing-and-readiness.md#t17-operator-attribution-and-role-fence).
+
 Admin routes require an active, non-deleted account, a normal DPoP-bound browser session under the first-party boundary above, and live database permissions. Recovery-enrollment sessions cannot access them. The existing admin Origin allow-list and audit/permission checks remain additional requirements. Mutations and legal attribution consume a single-use, session-bound step-up grant **after** permission checks. All responses use `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`. Session activity renews only when the final authorized response is released after the durable admin transaction commits, not when a handler writes a tentative buffered response.
 
 | Route under `/api/v1/admin`                    | Seeded role                                  | Contract                                                                                                                                                                                                                                                                                                                                      |

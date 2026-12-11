@@ -190,6 +190,31 @@ func TestIntegrationVerifyPhysicallyDeletesOneRow(t *testing.T) {
 	}
 }
 
+func TestIntegrationPrivilegedAccountCannotUseConsumerRecoveryCodes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	defer cancel()
+	pool := openTestPool(ctx, t)
+	svc := newIntegrationService(t, pool)
+	account := createTestUser(ctx, t, pool, "privileged-recovery@test.local")
+	batch, err := svc.Generate(ctx, account, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := db.New(pool)
+	if err := q.AssignRoleToUser(ctx, db.AssignRoleToUserParams{UserID: account, RoleID: "dpo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Verify(ctx, account, batch.Codes[0], ""); !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("consumer verification for privileged account: %v", err)
+	}
+	if _, err := svc.Generate(ctx, account, 0, ""); !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("consumer code generation for privileged account: %v", err)
+	}
+	if rows := countRows(ctx, t, pool, account); rows != batch.Count {
+		t.Fatalf("denied recovery changed the saved-code inventory: %d", rows)
+	}
+}
+
 // TestIntegrationConcurrentVerifyAllowsOneWinner is the test the whole atomicity
 // design exists for: several clients submit the identical code at the same
 // instant. The FOR UPDATE lock plus the delete-in-the-same-transaction mean the

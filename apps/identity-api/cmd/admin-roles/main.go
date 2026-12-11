@@ -20,6 +20,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
@@ -32,6 +33,10 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := run(ctx, *user, *role, *revoke); err != nil {
+		if errors.Is(err, adminaction.ErrCommitUnknown) {
+			slog.Error(err.Error())
+			os.Exit(1)
+		}
 		slog.Error("role operation failed; verify operator credentials, account/MFA eligibility, configuration and audit storage")
 		os.Exit(1)
 	}
@@ -42,6 +47,10 @@ func run(ctx context.Context, user, role string, revoke bool) error {
 	environment, err := config.LoadEnvironment()
 	if err != nil {
 		return err
+	}
+	noticeMode := os.Getenv("T17_DISPOSABLE_ROLE_NOTICES")
+	if noticeMode != "" && (noticeMode != "true" || environment != "test") {
+		return errors.New("operator role notices are limited to disposable test installations")
 	}
 	target, err := uuid.Parse(user)
 	if err != nil {
@@ -110,6 +119,13 @@ func run(ctx context.Context, user, role string, revoke bool) error {
 	actions, err := adminaction.New(pool, enc, subject, baseline.ContextRetention())
 	if err != nil {
 		return err
+	}
+	if noticeMode == "true" {
+		notices := rbac.OperatorNotices{Primary: pool, Writer: securitynotice.Writer{
+			PolicyRevision: 1, AuditSubject: subject, ContactKey: enc, EmailKey: enc, SMSKey: enc,
+			MailSenders: map[string]string{os.Getenv("T17_NOTICE_SMTP_PROFILE"): os.Getenv("T17_NOTICE_SMTP_FROM")},
+		}}
+		return notices.ProvisionRole(ctx, actions, operator, identity, target, role, revoke, environment, policy)
 	}
 	return rbac.ProvisionRole(ctx, actions, operator, identity, target, role, revoke, environment, policy)
 }

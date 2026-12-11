@@ -513,7 +513,7 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
 		return state
 	}
 	var history string
-	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]"
+	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]"
 	if err := f.admin.QueryRow(f.ctx, `SELECT jsonb_agg(version_id ORDER BY version_id)::text
 FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != nil || history != expectedHistory {
 		t.Fatalf("expected complete migration lineage %s, got %s: %v", expectedHistory, history, err)
@@ -522,7 +522,7 @@ FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != ni
 
 	if err := migrate.Down(f.ctx, sqldb); err == nil {
 		t.Fatal("the destructive down migration was not refused")
-	} else if !strings.Contains(err.Error(), "security notice migration is forward-only") {
+	} else if !strings.Contains(err.Error(), "operator role notice migration is forward-only") {
 		t.Fatalf("down migration failed for the wrong reason: %v", err)
 	}
 	if after := snapshot(); after != before {

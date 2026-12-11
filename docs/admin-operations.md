@@ -157,7 +157,9 @@ Use `npm exec -- nx run identity-api:admin-roles -- --user-id=<uuid> --role=<rol
 
 Run from an authenticated, MFA-protected operator environment with separately scoped `DATABASE_URL`. Its trusted launcher supplies `ADMIN_OPERATOR_ID` and `ADMIN_OPERATOR_SPIFFE_ID` from the authenticated identity. These environment values are **attribution, not authentication**; arbitrary callers must not control the launcher or database credentials. Provisioning approval remains an organizational control. No HTTP route assigns roles, no unaudited one-row bootstrap is documented, and no two-person HTTP workflow is claimed.
 
-The current enrolled-passkey-or-MFA eligibility test above is not SEC04 assurance.
+Production role grants and administrative HTTP startup require T17A admission.
+The existing enrolled-passkey-or-MFA eligibility test applies to pre-activation
+fixtures.
 Planned role provisioning and privileged API/gRPC/consumer use require verified
 hardware-backed phishing-resistant UV and a separately enrolled independent backup.
 UV, AAGUID, transport and backup flags alone cannot establish hardware backing.
@@ -171,6 +173,17 @@ under the trusted launcher are separate actions, never migration seeds or a defa
 admin account. `admin-roles` is a separately built/checksum-attested operator
 artifact, not assumed present in the application image. DB-only operator/cleanup
 paths must not require unrelated OIDC/SMS/NATS secrets; help remains independent.
+
+For authorized disposable T17 verification, use `APP_ENV=test` and
+`T17_DISPOSABLE_ROLE_NOTICES=true` against an owned installation with the v19
+operator binding and fixture governance policy. Provision the dedicated login
+with access to its role-notice, policy, recipient and read-back operations.
+Bind `T17_NOTICE_SMTP_PROFILE` and `T17_NOTICE_SMTP_FROM` to the configured
+synthetic SMTP profile when testing an email route. The command seals intents
+locally. The production command and provider configuration stay outside this
+approval. Read-back after an uncertain commit uses the original operation
+identities and can remain unknown. See the
+[T17 role fence and attribution contract](security-testing-and-readiness.md#t17-operator-attribution-and-role-fence).
 
 ## Admin Control Panel (Task 7.5)
 

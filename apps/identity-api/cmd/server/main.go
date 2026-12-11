@@ -138,9 +138,14 @@ func run(logger *slog.Logger) (runErr error) {
 		return err
 	}
 	var accounts session.AccountState
+	var tokenAccounts session.AccountState
 	var profileService *profile.Service
 	if pool != nil {
 		accounts = session.NewDBAccountState(pool)
+		tokenAccounts = session.NewOrdinaryAccountState(pool)
+		if cfg.Environment == "production" {
+			accounts = tokenAccounts
+		}
 		profileService, err = buildProfileService(pool)
 		if err != nil {
 			return err
@@ -167,7 +172,7 @@ func run(logger *slog.Logger) (runErr error) {
 		}
 		return sessionManager.RevokeAllForUser(ctx, userID)
 	}
-	tokenService, refreshTokenStore, err := buildTokenService(cfg.Environment, oidcCfg, keyManager, clientRegistry, logger, accounts, sessionManager, redisClient, revokeUser)
+	tokenService, refreshTokenStore, err := buildTokenService(cfg.Environment, oidcCfg, keyManager, clientRegistry, logger, tokenAccounts, sessionManager, redisClient, revokeUser)
 	if err != nil {
 		return err
 	}
@@ -358,7 +363,7 @@ func run(logger *slog.Logger) (runErr error) {
 	var grpcReady func(context.Context) error
 	if cfg.GRPC.Enabled {
 		validator, err := token.NewAccessValidator(token.AccessValidatorConfig{Issuer: oidcCfg.Issuer, Keys: keyManager,
-			Clients: clientRegistry, Grants: refreshTokenStore, Sessions: sessionManager, Accounts: accounts})
+			Clients: clientRegistry, Grants: refreshTokenStore, Sessions: sessionManager, Accounts: tokenAccounts})
 		if err != nil {
 			return err
 		}
