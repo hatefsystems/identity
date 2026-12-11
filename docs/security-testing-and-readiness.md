@@ -1160,9 +1160,27 @@ grants. The old deletion v1/v2 readers and SMS.ir VERIFY remain unchanged.
 | T41A-B01 | N/A for worker; qualified independent Persian security/legal review and actual controlled receipt are not replaced by text/race/sink results. |
 | T41A-D01 | [Decision register](t41a-notification-foundation.md) documents boundaries, immutable reader compatibility and rollback, outcome semantics, and unresolved mail/mobile obligations. |
 
-Use [draft PR #23](https://github.com/hatefsystems/identity/pull/23) for the combined
-source identity and GATE01/GATE02 results. Prior base evidence does not prove new
-runtime behavior; unobserved final-source checks are not passed. T41A-C01 stays
-open for final external selected-provider eligibility and legal processing,
-qualified Persian security/legal review, and actual selected-channel receipt.
-Keep T17's dependency, T27 and the T41C activation gate separate.
+### T41A independent technical review
+
+The [historical workflow](https://github.com/hatefsystems/identity/actions/runs/48307375949)
+tested head `f7f691710f9a5fff96960490d98a19708b72d1f7` on merge revision
+`c632f1c766e60f99504b664c6e0b4baceae99325`. Its generated-input source digest
+was `da0b25c5fbf43cdd1afe9b6973ce4fd246bc13dbad09218e7c6730a1711725d0`.
+31 jobs passed, retention and the dependent integration aggregate failed, and
+publication skipped. The retention job had 354 passes, one failure, zero skips
+and confirmed teardown. The original result remains a failure.
+
+| Severity | Confirmed finding and remediation |
+| --- | --- |
+| Medium | The ordinary finish path accepted a result after its SQL settlement deadline until maintenance ran. The exact-attempt guard now checks the clock under the final locks. The [maintenance regression](../apps/identity-api/internal/notification/securitynotice/sql_integration_test.go) rejects a late result before reaping and proves the original attempt settles to `unknown` without resubmission. |
+| Medium | A configuration update could admit an eligible route between recipient planning and a committed suppression. Route planning now obtains the shared configuration lock in a separate statement before reading eligible routes and keeps it through the deciding commit. The [route regression](../apps/identity-api/internal/notification/securitynotice/sql_integration_test.go) checks both sides of that commit using independent sessions. |
+| Low | The retention fixture expected the full migration history to end at v17. Owned PostgreSQL, Redis and JetStream reproduced the same single failure. A focused query showed successful SQL reading the full v0–v18 history. The harness's categories accumulate across test output. The [retention regression](../apps/identity-api/internal/retentiondbintegration/retention_test.go) now asserts exact v0–v18 history, the v18-specific refusal and unchanged snapshots across forward retries. |
+| Informational | Review covered the owner-pinned SQL capabilities, immutable T14 association and snapshot bindings, deadline and quota checks, hold-aware retention, and no runtime wiring for new routes. Deployment-wide connection limits, provider limits and maintenance throughput still require approved composition and measured operational evidence. |
+
+The exact-source hosted and owned-service results are recorded on
+[draft PR #23](https://github.com/hatefsystems/identity/pull/23). T41A-C01
+remains open for approved relay and sender, verified SMS.ir non-OTP contract,
+qualified independent Persian security and legal review, legal basis and
+processor approval, external key custody and provider copies, and observed
+controlled mailbox and handset receipt. T17 retains its authoritative
+dependency. T27 remains enforced and T41C remains blocked.

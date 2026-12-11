@@ -6,12 +6,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
@@ -168,24 +172,99 @@ type commitFaultStarter struct {
 	txStarter
 	n      atomic.Int32
 	failAt int32
+	fault  commitDisconnect
+	fired  atomic.Bool
 }
 
 func (p *commitFaultStarter) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	n := p.n.Add(1)
 	tx, err := p.txStarter.BeginTx(ctx, opts)
 	if err == nil && n == p.failAt {
-		return unacknowledgedCommit{tx}, nil
+		return disconnectOnCommit{Tx: tx, fault: p.fault, fired: &p.fired}, nil
 	}
 	return tx, err
 }
 
-type unacknowledgedCommit struct{ pgx.Tx }
+type commitDisconnect int32
 
-func (tx unacknowledgedCommit) Commit(ctx context.Context) error {
-	if err := tx.Tx.Commit(ctx); err != nil {
-		return err
+const (
+	disconnectBeforeCommit commitDisconnect = iota + 1
+	disconnectBeforeCommitReply
+)
+
+type disconnectOnCommit struct {
+	pgx.Tx
+	fault commitDisconnect
+	fired *atomic.Bool
+}
+
+func (tx disconnectOnCommit) Commit(ctx context.Context) error {
+	conn, ok := tx.Conn().PgConn().Conn().(*noticeCommitConn)
+	if !ok {
+		return errors.New("disposable commit fault socket unavailable")
 	}
-	return errors.New("disposable commit acknowledgment fault")
+	conn.armed.Store(int32(tx.fault))
+	err := tx.Tx.Commit(ctx)
+	if conn.armed.Load() != 0 || err == nil {
+		return errors.New("disposable commit disconnect was not observed")
+	}
+	tx.fired.Store(true)
+	return err
+}
+
+type noticeCommitConn struct {
+	net.Conn
+	commit   []byte
+	armed    atomic.Int32
+	dropRead atomic.Bool
+}
+
+func (c *noticeCommitConn) Write(message []byte) (int, error) {
+	if bytes.Equal(message, c.commit) {
+		switch commitDisconnect(c.armed.Swap(0)) {
+		case disconnectBeforeCommit:
+			_ = c.Close()
+			return 0, net.ErrClosed
+		case disconnectBeforeCommitReply:
+			c.dropRead.Store(true)
+		}
+	}
+	return c.Conn.Write(message)
+}
+
+func (c *noticeCommitConn) Read(message []byte) (int, error) {
+	n, err := c.Conn.Read(message)
+	if n > 0 && c.dropRead.Load() {
+		_ = c.Close()
+		return 0, io.EOF
+	}
+	return n, err
+}
+
+func noticeCommitFaultPool(t *testing.T, f *noticeFixture, origin *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
+	config := origin.Config()
+	if config.ConnConfig.Host != "127.0.0.1" || config.ConnConfig.TLSConfig != nil || len(config.ConnConfig.Fallbacks) != 0 {
+		t.Fatal("commit fault requires the owned loopback PostgreSQL pool")
+	}
+	commit, err := (&pgproto3.Query{String: "commit"}).Encode(nil)
+	if err != nil {
+		t.Fatal("cannot encode disposable commit message")
+	}
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &noticeCommitConn{Conn: conn, commit: commit}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(f.ctx, config)
+	if err != nil {
+		t.Fatal("cannot initialize scoped commit fault pool")
+	}
+	t.Cleanup(pool.Close)
+	return pool
 }
 
 func TestNoticeWorkerCommittedMarkerAndResultAckLossIntegration(t *testing.T) {
@@ -193,16 +272,19 @@ func TestNoticeWorkerCommittedMarkerAndResultAckLossIntegration(t *testing.T) {
 		name, state string
 		failAt      int32
 		calls       int32
+		fault       commitDisconnect
 	}{
-		{"marker_ack_loss", "submitting", 2, 0},
-		{"result_ack_loss", "accepted", 3, 1},
+		{"marker_rolled_back", "queued", 2, 0, disconnectBeforeCommit},
+		{"marker_ack_loss", "submitting", 2, 0, disconnectBeforeCommitReply},
+		{"result_rolled_back", "submitting", 3, 1, disconnectBeforeCommit},
+		{"result_ack_loss", "accepted", 3, 1, disconnectBeforeCommitReply},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newNoticeFixture(t)
 			d := recordWorkerChange(t, f, f.user(t, "commit@example.test", ""))
 			route := testWorkerRoute(t, f, Email)
 			var calls atomic.Int32
-			faults := &commitFaultStarter{txStarter: f.email, failAt: tc.failAt}
+			faults := &commitFaultStarter{txStarter: noticeCommitFaultPool(t, f, f.email), failAt: tc.failAt, fault: tc.fault}
 			w, err := NewWorker(faults, route, f.mailKey, workerTestProvider(func(context.Context, Delivery) Outcome {
 				calls.Add(1)
 				return Accepted
@@ -211,12 +293,55 @@ func TestNoticeWorkerCommittedMarkerAndResultAckLossIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			stats, err := w.Poll(f.ctx)
-			if tc.failAt == 2 && (!errors.Is(err, ErrDeliveryStore) || stats.Accepted != 0) ||
-				tc.failAt == 3 && (err != nil || stats.Accepted != 1) || calls.Load() != tc.calls {
+			if !faults.fired.Load() || tc.state == "accepted" && (err != nil || stats.Accepted != 1) ||
+				tc.state != "accepted" && (!errors.Is(err, ErrDeliveryStore) || stats.Accepted != 0) || calls.Load() != tc.calls {
 				t.Fatalf("fault bookkeeping: %+v %v, calls=%d", stats, err, calls.Load())
 			}
 			assertNoticeState(t, f, d.ID, tc.state)
+			if tc.state == "queued" && !noticeValue[bool](f.ctx, t, f.owner, `SELECT attempt_id IS NULL AND lease_id IS NOT NULL
+				AND NOT EXISTS (SELECT FROM public.security_notice_charges) FROM public.security_notices WHERE id=$1`, d.ID) {
+				t.Fatal("a failed marker commit left a partial charge or authorization")
+			}
 			assertNoRestartSubmission(t, f, route)
+		})
+	}
+}
+
+func TestNoticeOriginCommitDisconnectPreservesAtomicIntentIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fault     commitDisconnect
+		committed bool
+	}{
+		{"before_commit", disconnectBeforeCommit, false},
+		{"before_reply", disconnectBeforeCommitReply, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNoticeFixture(t)
+			account := f.user(t, "origin-fault@example.test", "")
+			writer := pgx.Identifier{f.producer.Config().ConnConfig.User}.Sanitize()
+			noticeExec(f.ctx, t, f.owner, "GRANT UPDATE(display_name) ON public.users TO "+writer)
+			pool := noticeCommitFaultPool(t, f, f.producer)
+			tx, err := pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal("origin commit fault transaction unavailable")
+			}
+			defer func() { _ = tx.Rollback(f.ctx) }()
+			noticeExec(f.ctx, t, tx, `UPDATE public.users SET display_name='fixture change' WHERE id=$1`, account)
+			d, err := f.writer.Record(f.ctx, tx, noticeSQLChange(account))
+			if err != nil || d.State != "queued" {
+				t.Fatal("could not stage origin mutation and both intents")
+			}
+			var fired atomic.Bool
+			if err := (disconnectOnCommit{Tx: tx, fault: tc.fault, fired: &fired}).Commit(f.ctx); err == nil || !fired.Load() {
+				t.Fatal("origin transaction did not lose its actual commit result")
+			}
+			if !noticeValue[bool](f.ctx, t, f.owner, `SELECT
+				((SELECT display_name='fixture change' FROM public.users WHERE id=$1) IS TRUE) = $4
+				AND EXISTS (SELECT FROM public.security_notices WHERE id=$2 AND source_event_id=$3 AND account_id=$1) = $4
+				AND EXISTS (SELECT FROM public.event_outbox WHERE id=$3 AND security_change) = $4`, account, d.ID, d.EventID, tc.committed) {
+				t.Fatal("independent SQL witness observed a partial commit")
+			}
 		})
 	}
 }

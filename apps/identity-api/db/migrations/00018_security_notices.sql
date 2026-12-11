@@ -262,7 +262,8 @@ $$;
 -- +goose StatementEnd
 REVOKE ALL ON FUNCTION public.security_notice_account_key(uuid) FROM PUBLIC;
 
--- Planning reads take no configuration lock; record revalidates after locking.
+-- Reading policy clocks alone takes no lock. Route planning keeps the shared
+-- configuration lock through the deciding transaction's commit.
 -- +goose StatementBegin
 CREATE FUNCTION public.security_notice_policy_v1(policy integer) RETURNS TABLE(send_age_s integer)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -274,11 +275,16 @@ REVOKE ALL ON FUNCTION public.security_notice_policy_v1(integer) FROM PUBLIC;
 -- +goose StatementBegin
 CREATE FUNCTION public.security_notice_routes_v1(policy integer)
 RETURNS TABLE(id uuid, channel public.security_notice_channel, locale text, profile text, eai_allowed boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT r.id, r.channel, r.locale, r.profile, r.eai_allowed
-    FROM public.security_notice_routes r JOIN public.security_notice_policies p ON p.revision = r.policy_revision
-    WHERE r.policy_revision = policy AND p.admit_new AND r.admit_new AND r.revoked_at IS NULL
-    ORDER BY r.channel, r.locale
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    -- The origin holds the account lock before planning. Read in a fresh
+    -- statement after any configuration lock wait, including for no-route decisions.
+    PERFORM pg_advisory_xact_lock_shared(551018, 0);
+    RETURN QUERY SELECT r.id, r.channel, r.locale, r.profile, r.eai_allowed
+        FROM public.security_notice_routes r JOIN public.security_notice_policies p ON p.revision = r.policy_revision
+        WHERE r.policy_revision = policy AND p.admit_new AND r.admit_new AND r.revoked_at IS NULL
+        ORDER BY r.channel, r.locale;
+END
 $$;
 -- +goose StatementEnd
 REVOKE ALL ON FUNCTION public.security_notice_routes_v1(integer) FROM PUBLIC;
@@ -661,6 +667,8 @@ DECLARE
     account uuid;
     lane public.security_notice_channel;
     marker_time timestamptz;
+    settlement_deadline timestamptz;
+    previous_state_at timestamptz;
     t timestamptz;
     result public.security_notice_state;
 BEGIN
@@ -677,11 +685,15 @@ BEGIN
     PERFORM pg_advisory_xact_lock(public.security_notice_account_key(account));
     PERFORM pg_advisory_xact_lock_shared(551018, 0);
     PERFORM pg_advisory_xact_lock(551018, CASE lane WHEN 'email' THEN 1 ELSE 2 END);
-    SELECT n.attempt_marked_at, GREATEST(clock_timestamp(), n.state_at) INTO marker_time, t
+    SELECT n.attempt_marked_at, n.outcome_due_at, n.state_at INTO marker_time, settlement_deadline, previous_state_at
         FROM public.security_notices n JOIN public.security_notice_routes r ON r.id = n.route_id
         WHERE n.id = notice AND n.attempt_id = attempt AND n.state = 'submitting'
           AND r.worker_role = public.security_notice_effective_role() FOR UPDATE OF n;
     IF NOT FOUND THEN RETURN false; END IF;
+
+    t := GREATEST(clock_timestamp(), previous_state_at);
+    -- After the deadline only the maintenance transition to unknown is allowed.
+    IF t >= settlement_deadline THEN RETURN false; END IF;
 
     result := CASE outcome WHEN 'accepted' THEN 'accepted' WHEN 'submission_unconfirmed' THEN 'unknown' ELSE 'failed' END;
     UPDATE public.security_notices n SET state = result, state_at = t,

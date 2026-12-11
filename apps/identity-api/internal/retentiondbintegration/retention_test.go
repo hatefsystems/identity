@@ -502,6 +502,10 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
         'contact_change_attempts', (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.digest) FROM public.contact_change_attempts a),
         'contact_admission', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.charge_id) FROM session_auth.admission_charge c),
         'contact_codes', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.domain,c.digest) FROM session_auth.contact_code c),
+ 'notice_policies', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.revision) FROM public.security_notice_policies p),
+ 'notice_routes', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.security_notice_routes r),
+ 'notices', (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM public.security_notices n),
+ 'notice_charges', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.channel,c.marked_at) FROM public.security_notice_charges c),
  'legacy_history', to_regclass('public.goose_db_version')::text
 )::text`).Scan(&state); err != nil {
 			t.Fatal(err)
@@ -509,7 +513,7 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
 		return state
 	}
 	var history string
-	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]"
+	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]"
 	if err := f.admin.QueryRow(f.ctx, `SELECT jsonb_agg(version_id ORDER BY version_id)::text
 FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != nil || history != expectedHistory {
 		t.Fatalf("expected complete migration lineage %s, got %s: %v", expectedHistory, history, err)
@@ -518,7 +522,7 @@ FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != ni
 
 	if err := migrate.Down(f.ctx, sqldb); err == nil {
 		t.Fatal("the destructive down migration was not refused")
-	} else if !strings.Contains(strings.ToLower(err.Error()), "forward-only") {
+	} else if !strings.Contains(err.Error(), "security notice migration is forward-only") {
 		t.Fatalf("down migration failed for the wrong reason: %v", err)
 	}
 	if after := snapshot(); after != before {

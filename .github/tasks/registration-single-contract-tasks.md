@@ -1891,7 +1891,7 @@ future writers.
 
 | Section                         | Requirement                                                                                                                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Dormant disposable foundation on task branch; T41A-C01 open.                                                                       |
+| ID/title                        | T41A - Build Verified-Destination Notification Foundation. Status: Dormant disposable foundation under technical review in draft PR #23. T41A-C01 open.                                               |
 | Objective                       | Notify actual verified available email/mobile destinations with immutable work and truthful transport outcomes.                                                                                       |
 | Scope                           | Event-to-template/recipient rules, selected-provider email/SMS capabilities, reader-first encrypted intent/worker, locale/template/token/deadline snapshot and least-privilege delivery.              |
 | Explicit out of scope           | ARC delivery, fabricated mailbox/empty digest, queue rewrite, automatic uncertain token regeneration, provider-install authorization or exactly-once delivery.                                        |
@@ -1908,10 +1908,12 @@ future writers.
 | Completion criteria             | T41A-C01: GATE01/GATE02, approved verified-recipient/templates and actual selected-channel receipt; existing nullable mailbox support alone is insufficient.                                          |
 
 The [authorized dormant scope and decision register](../../docs/t41a-notification-foundation.md)
-record the verified-recipient policy and separate external requirements. Technical
-work does not close T41A-C01 or authorize T17. A dormant dependency handoff would
-require a separate owner decision based on verified source. T27 and T41C retain
-their separate activation gates.
+record the verified-recipient policy and external requirements. The
+[technical review and evidence record](../../docs/security-testing-and-readiness.md#t41a-dormant-technical-foundation)
+tracks migration and settlement regression results, the historical failed run,
+and the GATE01/GATE02 disposition for the draft. A T17 dependency exception
+requires a separate owner decision based on verified source. T27 remains
+enforced and T41C remains blocked.
 
 ### T41B
 

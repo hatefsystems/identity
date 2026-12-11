@@ -473,6 +473,43 @@ func TestSecurityNoticeSQLCapabilitiesIntegration(t *testing.T) {
 	requireNoticeSQLState(t, err, "42501")
 }
 
+func TestSecurityNoticeSQLRoutePlanningIsStableUntilCommitIntegration(t *testing.T) {
+	f := newNoticeFixture(t)
+	account := f.user(t, "route-planning@example.test", "")
+	noticeExec(f.ctx, t, f.owner, `UPDATE public.security_notice_routes SET admit_new=false WHERE id=$1`, f.mailRoute)
+	tx, err := f.producer.Begin(f.ctx)
+	if err != nil {
+		t.Fatal("route planning transaction unavailable")
+	}
+	defer func() { _ = tx.Rollback(f.ctx) }()
+	if err := pglock.LockAccount(f.ctx, tx, account); err != nil {
+		t.Fatal("route planning account lock unavailable")
+	}
+	if noticeValue[int](f.ctx, t, tx, `SELECT count(*) FROM public.security_notice_routes_v1(1) WHERE channel='email'`) != 0 {
+		t.Fatal("closed route was admitted for planning")
+	}
+	config, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal("configuration transaction unavailable")
+	}
+	defer func() { _ = config.Rollback(f.ctx) }()
+	noticeExec(f.ctx, t, config, `SET LOCAL lock_timeout='100ms'`)
+	if _, err := config.Exec(f.ctx, `UPDATE public.security_notice_routes SET admit_new=true WHERE id=$1`, f.mailRoute); err == nil {
+		t.Fatal("configuration could change during recipient planning")
+	} else {
+		requireNoticeSQLState(t, err, "55P03")
+	}
+	if err := config.Rollback(f.ctx); err != nil {
+		t.Fatal("configuration rollback failed")
+	}
+	d, err := f.writer.Record(f.ctx, tx, noticeSQLChange(account))
+	if err != nil || d.State != "suppressed" || tx.Commit(f.ctx) != nil {
+		t.Fatal("coherent no-route decision did not commit")
+	}
+	noticeExec(f.ctx, t, f.owner, `UPDATE public.security_notice_routes SET admit_new=true WHERE id=$1`, f.mailRoute)
+	f.recordSQL(t, f.writer, account, "queued")
+}
+
 func TestSecurityNoticeSQLRecordsBothIntentsOrNeitherIntegration(t *testing.T) {
 	f := newNoticeFixture(t)
 	account := f.user(t, "atomic@example.test", "")
@@ -688,6 +725,66 @@ func TestSecurityNoticeSQLConcurrentMarkerHasOneWinnerIntegration(t *testing.T) 
 	}
 }
 
+func TestSecurityNoticeSQLConcurrentChannelSlotsIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		channel Channel
+		slots   int
+	}{{Email, 4}, {SMS, 2}} {
+		t.Run(string(tc.channel), func(t *testing.T) {
+			f := newNoticeFixture(t)
+			if !noticeValue[bool](f.ctx, t, f.owner, `SELECT ROW(lease_s,preflight_backoff_s,send_age_s,settle_s,erase_age_s,
+				account_inflight,account_per_minute,account_per_hour,email_inflight,email_per_minute,email_per_hour,email_per_day,
+				sms_inflight,sms_per_minute,sms_per_hour,sms_per_day) = ROW(60,10,3600,120,604800,1,3,12,4,6,120,600,2,3,30,60)
+				FROM public.security_notice_policies WHERE revision=1`) {
+				t.Fatal("disposable policy differs from the approved DP-07 defaults")
+			}
+			pool, route := f.email, f.mailRoute
+			if tc.channel == SMS {
+				pool, route = f.sms, f.smsRoute
+			}
+			leases := make([]noticeSQLLease, 0, tc.slots+1)
+			for i := range tc.slots + 1 {
+				mailbox, phone := fmt.Sprintf("concurrent-%d@example.test", i), ""
+				if tc.channel == SMS {
+					mailbox, phone = "", fmt.Sprintf("+120255502%02d", i)
+				}
+				d := f.recordSQL(t, f.writer, f.user(t, mailbox, phone), "queued")
+				leases = append(leases, f.claimOneSQL(t, pool, route, d.ID))
+			}
+			start := make(chan struct{})
+			results := make(chan error, len(leases))
+			for _, lease := range leases {
+				go func() {
+					<-start
+					var attempt uuid.UUID
+					var budget int64
+					results <- pool.QueryRow(f.ctx, beginNoticeSQL, lease.id, lease.lease).Scan(&attempt, &budget)
+				}()
+			}
+			close(start)
+			admitted, deferred := 0, 0
+			for range leases {
+				switch err := <-results; {
+				case err == nil:
+					admitted++
+				case errors.Is(err, pgx.ErrNoRows):
+					deferred++
+				default:
+					t.Error("concurrent quota decision failed")
+				}
+			}
+			if admitted != tc.slots || deferred != 1 || !noticeValue[bool](f.ctx, t, f.owner, `SELECT
+				count(*)=$1+1 AND count(*) FILTER (WHERE n.state='submitting' AND n.attempt_id IS NOT NULL)=$1
+				AND count(*) FILTER (WHERE n.state='queued' AND n.attempt_id IS NULL AND n.lease_id IS NULL
+					AND n.next_at>n.created_at AND n.next_at<=n.send_until AND n.payload_encrypted IS NOT NULL)=1
+				AND (SELECT count(*) FROM public.security_notice_charges)=$1
+				FROM public.security_notices n JOIN public.event_outbox e ON e.id=n.source_event_id AND e.security_change`, tc.slots) {
+				t.Fatal("channel slot contention exceeded the cap or lost committed work")
+			}
+		})
+	}
+}
+
 func (f *noticeFixture) requireSQLDeferred(t *testing.T, d Decision, opens time.Time) {
 	t.Helper()
 	if !noticeValue[bool](f.ctx, t, f.owner, `SELECT state='queued' AND reason IS NULL AND attempt_id IS NULL
@@ -853,6 +950,9 @@ func TestSecurityNoticeSQLMaintenancePreservesHoldsAndChargesIntegration(t *test
 	// Wait for the database's own marker deadline, not the test process clock.
 	noticeExec(f.ctx, t, f.owner, `SELECT pg_sleep(GREATEST(0,extract(epoch FROM outcome_due_at-clock_timestamp()))::double precision)
 		FROM public.security_notices WHERE id=$1`, marked.ID)
+	if noticeValue[bool](f.ctx, t, f.email, finishNoticeSQL, marked.ID, attempt, "accepted", nil) {
+		t.Fatal("the ordinary settlement deadline was bypassed")
+	}
 	if noticeValue[int](f.ctx, t, f.email, `SELECT count(*) FROM public.claim_security_notices($1,50)`, f.mailRoute) != 0 {
 		t.Fatal("expired queue or unresolved marker could be claimed")
 	}
