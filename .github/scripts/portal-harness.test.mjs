@@ -2552,6 +2552,7 @@ test('integration invocation rejects all arbitrary selectors and identifies part
 
 test('every nonparallel target preserves exact package inventories and serial uncached flags', () => {
   const { targets } = JSON.parse(readFileSync(new URL('../../apps/identity-api/project.json', import.meta.url)));
+  assert.equal(integrationPackages['test-security-db'].filter((name) => name === 'internal/notification/securitynotice').length, 1);
   for (const name of integrationTargets) {
     const target = targets[name];
     assert.equal(target.parallelism, false);

@@ -1141,3 +1141,96 @@ Class C metadata remains potentially linkable, its storage-limitation gap remain
 open, and existing retention/legal-hold, privacy and disclosure controls continue.
 No new legal approval, production capacity/SLO certification, runtime provisioning
 or production activation is inferred.
+
+## T41A dormant technical foundation
+
+DP-08/09 authorize the [decision register's disposable scope](t41a-notification-foundation.md#owner-decisions-before-implementation).
+The [Go foundation](../apps/identity-api/internal/notification/securitynotice/worker.go)
+and [migration 18](../apps/identity-api/db/migrations/00018_security_notices.sql)
+are not wired to production entrypoints and ship no admitted routes or role
+grants. The old deletion v1/v2 readers and SMS.ir VERIFY remain unchanged.
+
+| Criterion | Observed result for the dormant foundation |
+| --- | --- |
+| T41A-F01 | Passed in owned services. Exact authenticated T14 evidence selected one recipient, froze the event, route, sender, locale, template and cutoff, and produced truthful committed submission states. SMTP `250` and synthetic SMS prove protocol acceptance. Controlled receipt remains open. |
+| T41A-S01 | Passed. Restricted producer, email, SMS and maintenance logins denied direct table, foreign-route and unrelated capability access. Canonical envelopes rejected malformed and substituted work, and the worker kept its diagnostics bounded. |
+| T41A-U01 | Passed. All 29 provisional bilingual templates matched the approved catalog. Snapshot binding, size, HTML, wire and deletion v1/v2 reader regressions passed. |
+| T41A-I01 | Passed. Fresh PostgreSQL, exact v17-to-v18 upgrade and forward-only refusal, native PostgreSQL 16 restore, effective-role probes, SMTP loopback and synthetic SMS ran in the mandatory inventory. |
+| T41A-X01 | Passed in owned services. Actual commit disconnects, concurrent quotas and markers, expired leases and settlement, contact changes, scrubbing, erasure and holds preserved durable intent and original submission authority. |
+| T41A-B01 | N/A for the worker. Automated regression browsers passed. Qualified independent Persian security and legal review and actual controlled receipt remain open. |
+| T41A-D01 | Passed. The [decision register](t41a-notification-foundation.md) and this evidence record cover recipient policy, immutable reader compatibility, forward recovery and external obligations. |
+| T41A-C01 | Open. External provider, receipt, independent review and data-processing acceptance still require authorized evidence. |
+
+### T41A independent technical review
+
+The [historical workflow](https://github.com/hatefsystems/identity/actions/runs/48307375949)
+tested head `f7f691710f9a5fff96960490d98a19708b72d1f7` on merge revision
+`c632f1c766e60f99504b664c6e0b4baceae99325`. Its generated-input source digest
+was `da0b25c5fbf43cdd1afe9b6973ce4fd246bc13dbad09218e7c6730a1711725d0`.
+31 jobs passed, retention and the dependent integration aggregate failed, and
+publication skipped. The retention job had 354 passes, one failure, zero skips
+and confirmed teardown. The original result remains a failure.
+
+| Severity | Confirmed finding and remediation |
+| --- | --- |
+| Medium | The ordinary finish path accepted a result after its SQL settlement deadline until maintenance ran. The exact-attempt guard now checks the clock under the final locks. The [maintenance regression](../apps/identity-api/internal/notification/securitynotice/sql_integration_test.go) rejects a late result before reaping and proves the original attempt settles to `unknown` without resubmission. |
+| Medium | A configuration update could admit an eligible route between recipient planning and a committed suppression. Route planning now obtains the shared configuration lock in a separate statement before reading eligible routes and keeps it through the deciding commit. The [route regression](../apps/identity-api/internal/notification/securitynotice/sql_integration_test.go) checks both sides of that commit using independent sessions. |
+| Low | The retention fixture expected the full migration history to end at v17. Owned PostgreSQL, Redis and JetStream reproduced the same single failure. A focused query showed successful SQL reading the full v0–v18 history. The harness's categories accumulate across test output. The [retention regression](../apps/identity-api/internal/retentiondbintegration/retention_test.go) now asserts exact v0–v18 history, the v18-specific refusal and unchanged snapshots across forward retries. |
+| Informational | Review covered the owner-pinned SQL capabilities, immutable T14 association and snapshot bindings, deadline and quota checks, hold-aware retention, and no runtime wiring for new routes. Deployment-wide connection limits, provider limits and maintenance throughput still require approved composition and measured operational evidence. |
+
+An intermediate local run overlapped other owned services and stopped at the
+proof-pagination fixture setup. The focused proof and migration cases passed
+in isolation, and the final local and hosted retention suites each passed
+355 tests with zero failures or skips and confirmed teardown.
+
+### Verified runtime and GATE01/GATE02
+
+The verified runtime is `db2655cc994684fd266ed593f176dd305dcd522a`.
+[Automatic run 48728241174, attempt 1](https://github.com/hatefsystems/identity/actions/runs/48728241174)
+tested merge revision `4a32fce043d76b8f55a9a2f39dfff7ed45d433b2`, whose
+parents are `deff0fea1290960fb502e215d4952f6de6a609c1` and the runtime head.
+The hosted and local source fingerprints match
+`f34061057314ee65c0266b3cff73f3e9c16797f99b8dd423376df331c384d9ee`.
+All 33 applicable jobs passed. The publication job recorded the expected skip.
+
+| Gate | Source-bound results |
+| --- | --- |
+| Integration | All eight suites passed with 64 package executions and 14,220 tests. Security DB ran 3,920 tests across 23 packages, including exact upgrade and native restore of pending work, an unknown marker, charges and holds. All suites recorded zero failures and skips and completed teardown. [Integration aggregate](https://github.com/hatefsystems/identity/actions/runs/48728241174/artifacts/16493348353) |
+| Race | All 13 hosted packages passed 1,560 tests under Go 1.26.11 and GCC 13.3.0 on Linux amd64 with CGO. The focused owned T41A and SMTP run passed 319 cases on Go 1.26.5 and GCC 15.2.0. Both reported zero failures and skips and completed teardown. [Hosted race aggregate](https://github.com/hatefsystems/identity/actions/runs/48728241174/artifacts/16494001495) |
+| Generated inputs and static checks | Two clean generation passes agreed. SQL and protobuf checks, Go unit tests and race, both Go vet and lint modes, build, frontend and Compose passed. Local reference checks passed across 33 documents, and the owned restore used matching PostgreSQL 16.16 tools. [Generated inputs](https://github.com/hatefsystems/identity/actions/runs/48728241174/artifacts/16493456731) |
+| Browser | Production registration ran 36 checks, geography ran 22, the portal ran 18 per locale plus the two-replica SQL-session handoff, and the admin locale inventory ran 29 checks across 70 layouts. Owned service teardown was confirmed. [Workflow job inventory](https://github.com/hatefsystems/identity/actions/runs/48728241174) |
+
+The restricted-role and concurrency evidence exercised owner-only configuration,
+shared account and configuration locks, the 60s lease, 10s deferral, one-hour
+send window and 120s settlement. The tests verified one marker per notice, one
+in-flight submission per account, configured account rates of 3/minute and
+12/hour, and channel limits for email (4 in flight, 6/minute, 120/hour,
+600/day) and SMS (2 in flight, 3/minute, 30/hour, 60/day). Concurrent send slot
+contention preserved unsent mandatory work and non-attributing charges. The
+seven-day ordinary retention deadline stays anchored to source creation. Actual
+throughput, contention backlogs and the shared seven-connection deployment budget
+remain operational verification items for separately approved provisioning.
+
+GATE01 and GATE02 passed for the dormant scope. The exact runtime is technically
+ready for an owner-authorized dormant merge. The draft awaits the owner's
+decision. T41A-C01 remains open for approved SMTP relay and sender, verified
+SMS.ir non-OTP contract, qualified independent Persian security and legal review,
+legal basis and processor approval, external key custody and provider copies,
+and observed controlled mailbox and handset receipt. T27 remains enforced and
+T41C remains blocked. The [draft PR](https://github.com/hatefsystems/identity/pull/23)
+records the verification of this documentation on the branch head.
+
+### Proposed T17 dormant foundation handoff
+
+Owner approval would authorize a dependency exception for disposable T17
+implementation against `db2655cc994684fd266ed593f176dd305dcd522a`. The
+[authoritative T17 dependency](../.github/tasks/registration-single-contract-tasks.md#t17)
+remains in force until that approval is recorded.
+
+| Contract | Proposed boundary |
+| --- | --- |
+| Available interface | Use `securitynotice.Writer.Record` for `role/granted` and `role/revoked` only on genuine role mutations. In T17's deciding `READ COMMITTED` transaction, bind the authoritative actor, affected account and role revision. Commit the role change and authority fences with one T40B audit intent and one routed or definitively suppressed notice. Preserve T16A, T23 and T40B requirements. |
+| Failure handling | Roll back the mutation and both intents together on any required write or recipient eligibility error. Resolve an uncertain commit by read-only inspection of the original operation. Evidence of a no-op must leave role revisions, sessions, audit intent and notice intent unchanged. |
+| Required T17 evidence | Verify grant, revoke, no-op, concurrent issuance and use, rollback and uncertain commit, including fresh authoritative HTTP, gRPC and token checks with the admin feature disabled. Prove recipient binding, stale-session denial and capability loss through T17's GATE01/GATE02/GATE03. |
+| Activation authority | Use owned PostgreSQL and synthetic provider sinks only. Production writer enablement, role provisioning, external delivery and closure of T41A-C01 each require their own recorded evidence and approval. |
+| Rollback and compatibility | Stop dependent writes first. Retain v18, matching notice readers and frozen work needed for approved preservation, both deletion v1/v2 readers, original deadlines, and hold controls. Keep restored copies offline. Use compatible binaries or approved forward recovery. |

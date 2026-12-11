@@ -15,7 +15,7 @@ export function assertGoModule(source) {
 }
 
 export const integrationPackages = Object.freeze({
-  'test-security-db': ['internal/dbintegration', 'internal/migrate', 'cmd/migrate', 'cmd/admin-roles', 'cmd/admin-legal', 'internal/recovery', 'internal/webauthn', 'internal/privacy', 'internal/server', 'internal/audit/signer', 'internal/natsjs', 'internal/pglock', 'internal/rbac', 'internal/legalhold', 'internal/adminaction', 'internal/session', 'internal/legalpolicy', 'internal/legalworkflow', 'internal/legalreport', 'internal/smsotp/smsir', 'internal/smtptransport', 'cmd/registration-cleanup'],
+  'test-security-db': ['internal/dbintegration', 'internal/migrate', 'cmd/migrate', 'cmd/admin-roles', 'cmd/admin-legal', 'internal/recovery', 'internal/webauthn', 'internal/privacy', 'internal/server', 'internal/audit/signer', 'internal/natsjs', 'internal/pglock', 'internal/rbac', 'internal/legalhold', 'internal/adminaction', 'internal/session', 'internal/legalpolicy', 'internal/legalworkflow', 'internal/legalreport', 'internal/smsotp/smsir', 'internal/smtptransport', 'cmd/registration-cleanup', 'internal/notification/securitynotice'],
   'test-admin-integration': ['internal/adminaction', 'internal/legalhold', 'internal/rbac', 'internal/session', 'internal/server', 'internal/audit/signer', 'internal/pglock'],
   'test-retention-integration': ['internal/audit/retention', 'internal/audit/ledgerproof', 'internal/retentiondbintegration'],
   'test-legal-workflow-integration': ['internal/legalpolicy', 'internal/legalworkflow', 'internal/legalreport', 'internal/server'],

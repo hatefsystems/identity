@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func TestBundledBaselineInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"00001_initial_schema.sql", "00002_registration_attempts.sql", "00003_username_reservations.sql", "00004_geography_catalog.sql", "00005_private_account_data.sql", "00006_optional_email_contact_evidence.sql", "00007_account_deletion_action_proofs.sql", "00008_password_change_action_proofs.sql", "00009_first_passkey_enrollment_action_proofs.sql", "00010_mfa_enrollment_authorization.sql", "00011_contact_management.sql", "00012_private_profile_revision.sql", "00013_reject_whitespace_only_email.sql", "00014_session_authority.sql", "00015_contact_admission.sql", "00016_totp_generation.sql", "00017_security_change_intent.sql"}
+	expected := []string{"00001_initial_schema.sql", "00002_registration_attempts.sql", "00003_username_reservations.sql", "00004_geography_catalog.sql", "00005_private_account_data.sql", "00006_optional_email_contact_evidence.sql", "00007_account_deletion_action_proofs.sql", "00008_password_change_action_proofs.sql", "00009_first_passkey_enrollment_action_proofs.sql", "00010_mfa_enrollment_authorization.sql", "00011_contact_management.sql", "00012_private_profile_revision.sql", "00013_reject_whitespace_only_email.sql", "00014_session_authority.sql", "00015_contact_admission.sql", "00016_totp_generation.sql", "00017_security_change_intent.sql", "00018_security_notices.sql"}
 	if len(entries) != len(expected) {
 		t.Fatalf("binary must embed the complete launch migration inventory: %v", entries)
 	}
@@ -46,6 +47,90 @@ func TestBundledBaselineInventory(t *testing.T) {
 		if sources[i].Version != int64(i+1) || sources[i].Path != name {
 			t.Fatalf("unexpected bundled runner source: %+v", sources[i])
 		}
+	}
+}
+
+func TestSecurityNoticeMigrationUpgradeIsIdleAndForwardOnly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	defer cancel()
+	database := openTestDB(ctx, t)
+	p, err := NewProvider(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 17); err != nil {
+		t.Fatal(err)
+	}
+	if version, err := p.GetDBVersion(ctx); err != nil || version != 17 {
+		t.Fatalf("expected exact v17 database before upgrade: %d, %v", version, err)
+	}
+	tables := []string{"security_notice_policies", "security_notice_routes", "security_notices", "security_notice_charges"}
+	for _, table := range tables {
+		var exists bool
+		if err := database.QueryRowContext(ctx, `SELECT pg_catalog.to_regclass($1) IS NOT NULL`, "public."+table).Scan(&exists); err != nil || exists {
+			t.Fatalf("unexpected v17 relation %s: %t, %v", table, exists, err)
+		}
+	}
+	execFixture(ctx, t, database, `WITH account AS (
+		INSERT INTO public.users(email) VALUES ('notice-upgrade@fixture.invalid') RETURNING id
+	), request AS (
+		INSERT INTO public.deletion_requests(user_id,token_hash,expires_at)
+		SELECT id,repeat('a',64),clock_timestamp()+interval '1 hour' FROM account
+		RETURNING id,user_id,expires_at
+	)
+	INSERT INTO public.deletion_notifications(id,user_id,request_id,recipient_role,payload_encrypted,expires_at)
+	SELECT gen_random_uuid(),user_id,id,'primary',decode('0123abcd00ff','hex'),expires_at FROM request`)
+	deletionSnapshot := func() string {
+		t.Helper()
+		var snapshot string
+		if err := database.QueryRowContext(ctx, `SELECT jsonb_agg(jsonb_build_array(u,r,n) ORDER BY n.id)::text
+			FROM public.deletion_notifications n JOIN public.deletion_requests r ON r.id=n.request_id
+			JOIN public.users u ON u.id=n.user_id`).Scan(&snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	beforeDeletion := deletionSnapshot()
+	if applied, err := p.ApplyVersion(ctx, 18, true); err != nil || applied == nil || applied.Source == nil || applied.Source.Version != 18 || applied.Empty {
+		t.Fatalf("apply exact v18 migration: %+v, %v", applied, err)
+	}
+	if version, err := p.GetDBVersion(ctx); err != nil || version != 18 {
+		t.Fatalf("expected exact v18 database after upgrade: %d, %v", version, err)
+	}
+	assertIdle := func() {
+		t.Helper()
+		for _, table := range tables {
+			var count int
+			if err := database.QueryRowContext(ctx, `SELECT count(*) FROM public.`+table).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("upgraded %s must be present but empty: %d, %v", table, count, err)
+			}
+		}
+		var admittedPolicy, admittedRoute bool
+		if err := database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM public.security_notice_policy_v1(1)),
+			EXISTS(SELECT 1 FROM public.security_notice_routes_v1(1))`).Scan(&admittedPolicy, &admittedRoute); err != nil || admittedPolicy || admittedRoute {
+			t.Fatalf("migration must not admit a notice policy or route: %t, %t, %v", admittedPolicy, admittedRoute, err)
+		}
+		if beforeDeletion != deletionSnapshot() {
+			t.Fatal("migration changed the existing deletion request or queued notice")
+		}
+	}
+	assertIdle()
+	before := metadataSnapshot(ctx, t, database)
+	for name, revert := range map[string]func() error{
+		"Down":         func() error { _, err := p.Down(ctx); return err },
+		"DownTo17":     func() error { _, err := p.DownTo(ctx, 17); return err },
+		"ApplyVersion": func() error { _, err := p.ApplyVersion(ctx, 18, false); return err },
+	} {
+		if err := revert(); err == nil || !strings.Contains(err.Error(), "security notice migration is forward-only") {
+			t.Fatalf("%s crossed forward-only v18 boundary: %v", name, err)
+		}
+		if after := metadataSnapshot(ctx, t, database); before != after {
+			t.Fatalf("%s changed schema or migration history after refusal", name)
+		}
+		assertIdle()
+	}
+	if applied, err := p.Up(ctx); err != nil || len(applied) != 0 || before != metadataSnapshot(ctx, t, database) {
+		t.Fatalf("forward retry after rejected rollback was not a no-op: %d, %v", len(applied), err)
 	}
 }
 

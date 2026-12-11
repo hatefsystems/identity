@@ -1178,6 +1178,10 @@ accepted notices must remain available when new deletion requests are switched o
    redact tokens, full links, message bodies, addresses and SMTP replies in every
    proxy, log shipper, APM and mail-system diagnostic.
 
+The current notifier is mailbox-only. The [T41A rollout proposal](t41a-notification-foundation.md#readers-rollout-and-rollback)
+is not a deployment instruction or an approval to expand grants, migrate queued
+work, configure a mobile provider or retry an unknown T41A submission.
+
 ### Restricted Delivery Role
 
 Use a separate runtime login inheriting a role like the following, provisioned by

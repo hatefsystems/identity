@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 )
@@ -180,36 +181,89 @@ func SubmissionRejected(err error) bool {
 	return errors.As(err, &failure) && failure.rejected
 }
 
+// Submission is the relay outcome of a single attempt, not proof of delivery.
+type Submission uint8
+
+const (
+	// SubmissionUnconfirmed means the DATA terminator could have reached the relay without an authoritative reply.
+	SubmissionUnconfirmed Submission = iota
+	// ProvedNotSubmitted means the client never attempted to write the DATA terminator.
+	ProvedNotSubmitted
+	// ProviderRejected means a complete negative reply rejected a message command.
+	ProviderRejected
+	// Accepted means a complete final 250 followed a successful DATA flush.
+	Accepted
+)
+
+// MatchesSender compares an exact envelope sender without disclosing configuration.
+func (t *Transport) MatchesSender(sender string) bool {
+	return t != nil && t.cfg.From != "" && t.cfg.From == sender
+}
+
 // Send submits one exact, already-bound recipient and caller-rendered message.
 // It never canonicalizes/reroutes the recipient, retries, or modifies message
 // bytes. Success requires complete DATA flush and a positive ACK, not delivery
 // to an inbox. A lost ACK remains ambiguous; callers own duplicate-safe retries.
 // Caller context must carry any absolute proof expiry; Timeout bounds each call.
 func (t *Transport) Send(ctx context.Context, recipient string, message []byte) error {
+	_, err := t.send(ctx, recipient, message, false)
+	return err
+}
+
+// Submit attempts one submission of a frozen, CRLF-terminated message. Its
+// result carries no relay diagnostics. It never retries, including after an
+// unconfirmed submission.
+func (t *Transport) Submit(ctx context.Context, recipient string, message []byte) Submission {
+	result, _ := t.send(ctx, recipient, message, true)
+	return result
+}
+
+func (t *Transport) send(ctx context.Context, recipient string, message []byte, strict bool) (Submission, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return ProvedNotSubmitted, err
 	}
 	if !emailaddress.ValidMailbox(recipient) {
-		return &Error{stage: "recipient_validation", permanent: true}
+		return ProvedNotSubmitted, &Error{stage: "recipient_validation", permanent: true}
 	}
-	if len(message) == 0 || len(message) > MaxMessageBytes {
-		return &Error{stage: "message_validation", permanent: true}
+	if len(message) == 0 || len(message) > MaxMessageBytes || strict && !exactDATA(message) {
+		return ProvedNotSubmitted, &Error{stage: "message_validation", permanent: true}
 	}
 	ctx, cancel := context.WithTimeout(ctx, t.cfg.Timeout)
 	defer cancel()
 	local, _, _ := strings.Cut(recipient, "@")
 	client, closeConnection, err := t.open(ctx, !ascii(local, 1, 64, false))
 	if err != nil {
-		return err
+		return ProvedNotSubmitted, err
 	}
 	defer closeConnection()
-	if err := client.Mail(t.cfg.From); err != nil {
-		return safeError(ctx, "sender", err)
+	// Match net/smtp's envelope commands and negotiated parameters. Reading
+	// their replies here lets Submit validate them before relying on a rejection.
+	mail := "MAIL FROM:<" + t.cfg.From + ">"
+	if ok, _ := client.Extension("8BITMIME"); ok {
+		mail += " BODY=8BITMIME"
 	}
-	if err := client.Rcpt(recipient); err != nil {
-		return safeError(ctx, "recipient", err)
+	if ok, _ := client.Extension("SMTPUTF8"); ok {
+		mail += " SMTPUTF8"
 	}
-	return sendData(ctx, client.Text, message)
+	if err := messageCommand(client.Text, mail, 250, strict); err != nil {
+		return messageFailure(ctx, "sender", err, ProvedNotSubmitted)
+	}
+	if err := messageCommand(client.Text, "RCPT TO:<"+recipient+">", 25, strict); err != nil {
+		return messageFailure(ctx, "recipient", err, ProvedNotSubmitted)
+	}
+	return sendData(ctx, client.Text, message, strict)
+}
+
+func exactDATA(message []byte) bool {
+	if !bytes.HasSuffix(message, []byte("\r\n")) {
+		return false
+	}
+	for i, b := range message {
+		if b == 0 || b == '\r' && (i+1 == len(message) || message[i+1] != '\n') || b == '\n' && (i == 0 || message[i-1] != '\r') {
+			return false
+		}
+	}
+	return true
 }
 
 // Check verifies the configured relay's TLS, post-TLS EHLO capabilities and
@@ -301,28 +355,106 @@ func (t *Transport) open(ctx context.Context, requireSMTPUTF8 bool) (*smtp.Clien
 	return client, func() { _ = client.Close(); closeConnection() }, nil
 }
 
-func sendData(ctx context.Context, wire *textproto.Conn, message []byte) error {
-	if err := wire.PrintfLine("DATA"); err != nil {
-		return safeError(ctx, "data", err)
+func messageCommand(wire *textproto.Conn, command string, expected int, strict bool) error {
+	if strict && wire.R.Buffered() != 0 {
+		return errInvalidReply // no PIPELINING; buffered early bytes cannot be a reply to this command
 	}
-	if _, _, err := wire.ReadResponse(354); err != nil {
-		return safeError(ctx, "data", err)
+	if err := wire.PrintfLine("%s", command); err != nil {
+		return err
+	}
+	return readReply(wire, expected, strict)
+}
+
+func sendData(ctx context.Context, wire *textproto.Conn, message []byte, strict bool) (Submission, error) {
+	if err := messageCommand(wire, "DATA", 354, strict); err != nil {
+		return messageFailure(ctx, "data", err, ProvedNotSubmitted)
 	}
 	// net/smtp's DATA closer discards DotWriter.Close's flush error. Require
 	// both complete write/flush and positive ACK, even if a reply was buffered.
 	data := wire.DotWriter()
 	if _, err := data.Write(message); err != nil {
 		// Closing a partial DATA writer could submit a truncated message.
-		return safeError(ctx, "write", err)
+		return ProvedNotSubmitted, safeError(ctx, "write", err)
 	}
+	if strict {
+		if err := ctx.Err(); err != nil {
+			return ProvedNotSubmitted, err
+		}
+		if wire.R.Buffered() != 0 {
+			return ProvedNotSubmitted, safeError(ctx, "data", errInvalidReply)
+		}
+	}
+	// Close writes the terminating dot. A failed flush can still have reached
+	// the relay, and an early or buffered positive reply cannot prove otherwise.
 	if err := data.Close(); err != nil {
-		return safeError(ctx, "write", err)
+		return SubmissionUnconfirmed, safeError(ctx, "write", err)
 	}
-	if _, _, err := wire.ReadResponse(250); err != nil {
-		return safeError(ctx, "acknowledgement", err)
+	if err := readReply(wire, 250, strict); err != nil {
+		return messageFailure(ctx, "acknowledgement", err, SubmissionUnconfirmed)
 	}
 	// A QUIT/close failure cannot turn a positive DATA ACK into a retry.
-	return nil
+	return Accepted, nil
+}
+
+var errInvalidReply = errors.New("invalid SMTP reply")
+
+func readReply(wire *textproto.Conn, expected int, strict bool) error {
+	if !strict {
+		_, _, err := wire.ReadResponse(expected)
+		return err
+	}
+	// textproto accepts truncated, bare-LF and mixed-code multiline replies.
+	// Require complete SMTP reply lines before relying on any numeric code.
+	var code int
+	for {
+		line, err := wire.R.ReadSlice('\n')
+		if err != nil {
+			return err
+		}
+		if len(line) < 5 || len(line) > 512 || line[len(line)-2] != '\r' ||
+			line[0] < '2' || line[0] > '5' || line[1] < '0' || line[1] > '5' || line[2] < '0' || line[2] > '9' {
+			return errInvalidReply
+		}
+		line = line[:len(line)-2]
+		current := int(line[0]-'0')*100 + int(line[1]-'0')*10 + int(line[2]-'0')
+		if code != 0 && current != code {
+			return errInvalidReply
+		}
+		code = current
+		if len(line) == 3 {
+			break
+		}
+		if line[3] != ' ' && line[3] != '-' || !utf8.Valid(line[4:]) {
+			return errInvalidReply
+		}
+		for _, b := range line[4:] {
+			if b < ' ' && b != '\t' || b == 0x7f {
+				return errInvalidReply
+			}
+		}
+		if line[3] == ' ' {
+			break
+		}
+	}
+	if code == expected || expected == 25 && code/10 == expected {
+		return nil
+	}
+	return &textproto.Error{Code: code}
+}
+
+func messageFailure(ctx context.Context, stage string, err error, otherwise Submission) (Submission, error) {
+	if rejectionCode(err) != 0 {
+		otherwise = ProviderRejected
+	}
+	return otherwise, safeError(ctx, stage, err)
+}
+
+func rejectionCode(err error) int {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600 {
+		return reply.Code
+	}
+	return 0
 }
 
 func safeError(ctx context.Context, stage string, err error) error {
@@ -333,10 +465,9 @@ func safeError(ctx context.Context, stage string, err error) error {
 	if errors.As(err, &network) && network.Timeout() {
 		return context.DeadlineExceeded
 	}
-	var reply *textproto.Error
-	rejected := (stage == "sender" || stage == "recipient" || stage == "data" || stage == "acknowledgement") &&
-		errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600
-	return &Error{stage: stage, rejected: rejected, permanent: rejected && reply.Code >= 500}
+	code := rejectionCode(err)
+	rejected := (stage == "sender" || stage == "recipient" || stage == "data" || stage == "acknowledgement") && code != 0
+	return &Error{stage: stage, rejected: rejected, permanent: rejected && code >= 500}
 }
 
 type limitedConn struct {

@@ -24,36 +24,46 @@ var ErrSecurityIntent = errors.New("audit: mandatory security intent unavailable
 // Subject and actor must come from checked account/authority state, not input.
 // No email lookup, nested transaction or external operation is performed.
 func EnqueueSecurityChangeTx(ctx context.Context, tx pgx.Tx, destination string, subject, actor uuid.UUID, kind string, revision int64, metadata map[string]string) error {
+	env, raw, err := PrepareSecurityChangeTx(ctx, tx, subject, actor, kind, revision, metadata)
+	if err != nil {
+		return err
+	}
+	return EnqueueSecurityEnvelopeTx(ctx, tx, destination, env, raw)
+}
+
+// PrepareSecurityChangeTx allocates the original database-timed audit identity
+// without writing it. A deciding transaction with another mandatory intent can
+// persist the same canonical bytes with both obligations through its scoped helper.
+func PrepareSecurityChangeTx(ctx context.Context, tx pgx.Tx, subject, actor uuid.UUID, kind string, revision int64, metadata map[string]string) (Envelope, []byte, error) {
 	if tx == nil || subject == uuid.Nil || actor == uuid.Nil || revision < 0 {
-		return ErrSecurityIntent
+		return Envelope{}, nil, ErrSecurityIntent
 	}
 	payload := make(map[string]any, len(metadata)+1)
 	for key, value := range metadata {
 		if key == "revision" {
-			return ErrSecurityIntent
+			return Envelope{}, nil, ErrSecurityIntent
 		}
 		payload[key] = value
 	}
 	payload["revision"] = strconv.FormatInt(revision, 10)
 	id, err := uuid.NewRandom()
 	if err != nil {
-		return ErrSecurityIntent
+		return Envelope{}, nil, ErrSecurityIntent
 	}
 	var at time.Time
 	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&at); err != nil {
-		return ErrSecurityIntent
+		return Envelope{}, nil, ErrSecurityIntent
 	}
 	at = at.UTC().Truncate(time.Microsecond)
 	env, err := NewEnvelope(Event{EventType: "security.change." + kind, ActionStatus: StatusSuccess, SubjectID: &subject, ActorID: actor, ActorSPIFFEID: APIActorSPIFFEID, Payload: payload}, id, at)
 	if err != nil || env.Validate() != nil {
-		return ErrSecurityIntent
+		return Envelope{}, nil, ErrSecurityIntent
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return ErrSecurityIntent
+		return Envelope{}, nil, ErrSecurityIntent
 	}
-	// destination is checked installation configuration, never request input.
-	return EnqueueSecurityEnvelopeTx(ctx, tx, destination, env, raw)
+	return env, raw, nil
 }
 
 // EnqueueSecurityEnvelopeTx persists an already allocated original intent. It is
