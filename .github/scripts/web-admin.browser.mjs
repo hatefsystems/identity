@@ -1394,6 +1394,18 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
       json: () => body && response.status() === 200 ? body : response.json(),
     };
   }
+  async function signInActor(fixtureRole) {
+    const fixture = harness.fixture('admin-seed', { role: fixtureRole });
+    const { context, observed } = await newContext(browser, harness);
+    contexts.push(context);
+    observeAdminMarkers(context, harness, markers, observed.failures);
+    observeLegalPrivacy(context, harness, legalMarkers, observed.failures);
+    const page = await context.newPage();
+    const authenticator = await addAuthenticator(page, fixture.credentials[0]);
+    await authenticator.cdp.send('Network.enable', { maxPostDataSize: 64 * 1024 });
+    await signIn(page, harness.origin, '/login/webauthn', { harness, fixture, mfa: fixtureRole !== 'ordinary' });
+    return { fixture, page, context, observed, authenticator };
+  }
   try {
     checkpoint = 'integrated-login';
     evidence.login = await validateIntegratedLogin(browser, harness, { artifactDirectory });
@@ -1403,16 +1415,7 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
     await delay(60_000);
     checkpoint = 'admin-bootstrap';
     for (const role of ['ordinary', 'support', 'moderator', 'dpo', 'super_admin', 'combined', 'legal_operator']) {
-      const fixture = harness.fixture('admin-seed', { role: role === 'legal_operator' ? 'dpo' : role });
-      const { context, observed } = await newContext(browser, harness);
-      contexts.push(context);
-      observeAdminMarkers(context, harness, markers, observed.failures);
-      observeLegalPrivacy(context, harness, legalMarkers, observed.failures);
-      const page = await context.newPage();
-      const authenticator = await addAuthenticator(page, fixture.credentials[0]);
-      await authenticator.cdp.send('Network.enable', { maxPostDataSize: 64 * 1024 });
-      await signIn(page, harness.origin, '/login/webauthn', { harness, fixture, mfa: role !== 'ordinary' });
-      actors[role] = { fixture, page, context, observed, authenticator };
+      actors[role] = await signInActor(role === 'legal_operator' ? 'dpo' : role);
     }
     const target = actors.ordinary.fixture;
     const pending = harness.fixture('admin-seed', { role: 'ordinary', status: 'pending_verification' });
@@ -1670,6 +1673,9 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
     assert.equal(harness.originEvidence.admin, idleRequests, 'Idle admin views polled the API');
     evidence.checks.push('a full real rate-limit window passes with no background admin requests');
 
+    checkpoint = 'admin-unrelated-session';
+    actors.unrelated = await signInActor('ordinary');
+
     checkpoint = 'admin-background';
     const unsentPatches = observeStatusPatches(actors.combined.authenticator.cdp, harness.origin);
     try {
@@ -1713,6 +1719,10 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
     } finally { unsentPatches.close(); }
 
     checkpoint = 'admin-revocation';
+    const unrelated = actors.unrelated.page;
+    const unrelatedBefore = await api(unrelated, '/api/v1/users/me');
+    assert.equal(unrelatedBefore.status, 200);
+    assert(typeof unrelatedBefore.body.session.id === 'string');
     dialog = await confirmForm(combined);
     harness.fixture('admin-revoke', { user_id: actors.combined.fixture.user_id, role: 'moderator' });
     const revoked = combined.waitForResponse((response) => response.request().method() === 'PATCH' &&
@@ -1723,10 +1733,13 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
     await combined.getByTestId('admin-ready').waitFor({ state: 'hidden' });
     assert.equal(await combined.getByLabel(localizedText('Moderation reason'), { exact: true }).count(), 0);
     assert.equal((await api(combined, '/api/v1/users/me')).status, 401);
+    const unrelatedAfter = await api(unrelated, '/api/v1/users/me');
+    assert.equal(unrelatedAfter.status, 200);
+    assert.equal(unrelatedAfter.body.session.id, unrelatedBefore.body.session.id);
     await actors.combined.context.clearCookies({ name: '__Host-session' });
     assertOnlyPreferenceCookies(await actors.combined.context.cookies(harness.origin));
     await signIn(combined, harness.origin, '/login/webauthn', { harness, fixture: actors.combined.fixture, mfa: true });
-    evidence.checks.push('real permission revocation after step-up invalidates the old normal session and clears private state; an explicit fresh passkey/TOTP login captures current remaining authority');
+    evidence.checks.push('real permission revocation clears private state, invalidates the affected session, and preserves an unrelated ordinary session; explicit fresh passkey/TOTP login captures current remaining authority');
 
     checkpoint = 'admin-audit';
     await open(dpo, harness, '/admin/audit-logs');

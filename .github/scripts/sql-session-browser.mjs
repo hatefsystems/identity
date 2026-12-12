@@ -415,6 +415,13 @@ async function journey(browser, harness, locale, { first, second }) {
     await withheld(warm, observed);
     assert.equal(warmHeads, 0, 'Warm mismatch issued discovery');
     await warm.close();
+    assert.match(first.user_id, /^[0-9a-f-]{36}$/);
+    const promoted = harness.sqlControl.query(`WITH granted AS (
+      INSERT INTO public.user_roles(user_id,role_id) VALUES('${first.user_id}','dpo')
+      RETURNING user_id
+    ) UPDATE public.users u SET auth_version=u.auth_version+1
+      FROM granted WHERE u.id=granted.user_id RETURNING u.id`);
+    assert.equal(promoted, first.user_id, 'Role fence fixture did not commit for the first account');
     for (const state of ['forged', 'flush', 'down', 'up']) {
       harness.sqlControl.setCache(state, cookieB.value, first.user_id, sid);
       await page.reload();
@@ -441,6 +448,20 @@ async function journey(browser, harness, locale, { first, second }) {
     await ready(page);
     assert.equal(activity(sidB), 't', 'SQL restart changed the session');
     await clean(page, observed);
+    const retired = await context.newPage();
+    try {
+      await watchPrivateMount(retired);
+      await context.addCookies([cookieA]);
+      const denied = retired.waitForResponse((response) =>
+        response.request().method() === 'HEAD' && new URL(response.url()).pathname === sessionRoute &&
+        response.status() === 401 && !response.headers()['dpop-nonce']
+      );
+      await Promise.all([denied, retired.goto(harness.origin + '/dashboard')]);
+      await withheld(retired, observed);
+    } finally {
+      await retired.close();
+      await context.addCookies([cookieB]);
+    }
     const newKeys = await browser.newContext();
     try {
       await newKeys.addCookies([cookieB]);
@@ -482,6 +503,7 @@ async function journey(browser, harness, locale, { first, second }) {
       redisStates: 4,
       apiRestart: true,
       sqlRestart: true,
+      roleFenceSurvivedRestart: true,
       themes: 2,
       viewports: browserViewports.length,
     };
