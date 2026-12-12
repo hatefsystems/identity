@@ -1057,7 +1057,7 @@ independent acceptance evidence.
 
 | Section                         | Requirement                                                                                                                                              |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T17A - Verify Privileged Hardware and Independent Backup. Status: Planned; activation awaits approved admission policy.                                  |
+| ID/title                        | T17A - Verify Privileged Hardware and Independent Backup. Limited handoff approved. CP03 and runtime approval pending.                                   |
 | Objective                       | Replace passkey-or-TOTP eligibility with verified hardware-backed phishing-resistant UV plus separately enrolled independent backup.                     |
 | Scope                           | Approved attestation/provenance admission, evidence schema, independent backup enrollment and issuance/use fences for privileged accounts.               |
 | Explicit out of scope           | AAGUID/UV/transport/backup-flags as hardware proof, consumer ARC recovery, backup downgrade, support/admin override or new total-loss procedure.         |
@@ -1073,7 +1073,19 @@ independent acceptance evidence.
 | Documentation updates           | T17A-D01: record hardware policy/provenance and backup independence, explicit total-loss blocker and no AAL3/FAL claim.                                  |
 | Completion criteria             | T17A-C01: GATE01/GATE02/GATE03, CP03 approval and actual admitted hardware/backup evidence; no unreviewed privileged recovery lane.                      |
 
-Implementation consumes the verified T16A foundation. Privileged release and activation require current hardware provenance, independent backup and the existing CP03 and device evidence. Incomplete policy denies privileged issuance and use.
+On 2026-12-12 the owner approved the [limited T17 dependency exception](../../docs/security-testing-and-readiness.md#approved-t17a-development-handoff)
+for T17A on `t17a` against main revision `22d17ead9608afd94c22fe76de0cb728addf60e3`
+and [successful post-merge workflow 48936143203](https://github.com/hatefsystems/identity/actions/runs/48936143203).
+T17A may use the verified T17 and T16A foundations while T17-C01 remains open.
+The handoff is limited to owned disposable services and synthetic data. Runtime
+implementation requires recorded CP03 and applicable implementation approvals.
+All mandatory security and acceptance criteria apply. T41A-C01 and T16A-C01
+remain open, T27 remains enforced, and T41C remains blocked.
+
+The [CP03 owner-approval package](../../docs/t17a-cp03-hardware-admission-review.md)
+defines the proposed hardware and backup policy and device evidence. Privileged
+issuance and use deny when that policy or evidence is incomplete. Production
+activation, real privileged provisioning and merge require separate authority.
 
 ### T18
 

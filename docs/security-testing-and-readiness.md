@@ -1305,9 +1305,27 @@ and run identities.
 | T17-X01 | Pause the real role commit and require PostgreSQL to witness the other replica waiting before release. Check that issuance cannot continue from its old revision. The SQL browser exercises denial for a promoted account's old session after run-owned Redis loss and PostgreSQL outage and restart, while a separate account remains usable. Reuse commit-disconnect and token dependency-failure evidence. |
 | T17-B01 | Check that role revocation clears the affected private UI and leaves a separate ordinary account's exact session usable. Reuse the executable late disclosure, visibility, stale account and localized privacy checks. Independent accessibility, native zoom and remaining physical observations stay open. |
 
-T17-C01 stays open for independent acceptance. A possible owner-approved T17A
-development handoff would be limited to owned disposable services and the
-verified T17 authority interfaces. The owner must record the development input,
-scope and any dependency exception. CP03, the approved hardware and backup
-policy, actual device evidence and privileged activation remain separate gates.
-T41A-C01 and T16A-C01 stay open. T27 remains enforced and T41C remains blocked.
+[PR #25](https://github.com/hatefsystems/identity/pull/25) merged at
+`22d17ead9608afd94c22fe76de0cb728addf60e3`. [Post-merge workflow 48936143203](https://github.com/hatefsystems/identity/actions/runs/48936143203)
+completed successfully on that main SHA with 34 successful job conclusions.
+T17-C01 stays open for independent acceptance, including the observations in
+T17-B01 above.
+
+### Approved T17A development handoff
+
+On 2026-12-12 the owner approved a limited dependency exception for
+[T17A](../.github/tasks/registration-single-contract-tasks.md#t17a) on `t17a`.
+The exact input is main revision `22d17ead9608afd94c22fe76de0cb728addf60e3`
+from merged PRs #24 and #25 and post-merge workflow 48936143203. T17A may use
+the verified T17 authority interfaces before independent T17-C01 acceptance.
+Reuse the verified T16A foundation under its existing handoff. Development and
+verification are limited to owned disposable services and synthetic data.
+
+The [CP03 owner-approval package](t17a-cp03-hardware-admission-review.md)
+records the implementation-level assessment and proposed admission policy.
+CP03 and applicable implementation approvals precede runtime changes.
+T17A-C01 and GATE01, GATE02 and GATE03 remain open. Actual hardware and
+independent backup evidence are pending. All mandatory security and production
+acceptance criteria apply. T41A-C01 and T16A-C01 stay open, T27 remains
+enforced, and T41C remains blocked. Production activation, real privileged
+provisioning and merge require separate owner authorization.
