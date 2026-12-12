@@ -121,6 +121,28 @@ func OpenSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*p
 	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", SQLRoleContract())
 }
 
+// PrivilegedSessionRoleContract extends the same CP02 login on a disposable
+// installation. The login receives no direct grants on hardware or custody.
+func PrivilegedSessionRoleContract() dbprivilege.Contract {
+	contract := SQLRoleContract()
+	contract.Functions = append(contract.Functions,
+		"privileged_auth.begin_login_v1(uuid,uuid,uuid,bytea,bytea,bytea)",
+		"privileged_auth.reserve_login_v1(uuid,uuid,bytea,bytea,uuid)",
+		"privileged_auth.record_login_assertion_v1(uuid,uuid,uuid,bytea,bytea,timestamptz,bytea,bytea,bigint)",
+		"privileged_auth.check_login_evidence_v1(uuid,uuid,timestamptz,bytea)",
+		"privileged_auth.begin_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,bytea)",
+		"privileged_auth.reserve_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid)",
+		"privileged_auth.complete_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint)",
+		"privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea)",
+	)
+	return contract
+}
+
+// OpenPrivilegedSessionPrimary checks the scoped disposable session login.
+func OpenPrivilegedSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", PrivilegedSessionRoleContract())
+}
+
 // OpenCleanupPrimary admits only the cleanup routine to its distinct role.
 func OpenCleanupPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
 	return openCheckedPrimary(ctx, dsn, id, false, "session_auth", dbprivilege.Contract{

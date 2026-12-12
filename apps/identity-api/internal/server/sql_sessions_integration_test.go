@@ -368,8 +368,13 @@ CREATE TRIGGER session_intent_fixture_failure BEFORE INSERT ON event_outbox FOR 
 	if r := sqlRequest(t, s1, f.browser, "DELETE", "/api/v1/users/me/sessions/"+second.Header().Get(portalSessionHeader), nil, cookie, sid, false); r.Code != 503 || len(r.Result().Cookies()) != 0 {
 		t.Fatal("failed revocation intent released success or session invalidation")
 	}
+	var revoked bool
+	if err := f.pool.QueryRow(f.ctx, "SELECT revoked IS NOT NULL FROM session_auth.browser_session WHERE sid=$1",
+		second.Header().Get(portalSessionHeader)).Scan(&revoked); err != nil || revoked {
+		t.Fatalf("failed intent did not preserve committed session state: revoked=%t, %v", revoked, err)
+	}
 	if r := sqlRequest(t, s2, f.browser, "HEAD", "/api/v1/users/me", nil, second.Result().Cookies()[0], "", false); r.Code != 200 {
-		t.Fatal("failed intent committed revocation")
+		t.Fatalf("session preserved by rollback failed cross-replica HEAD: %d", r.Code)
 	}
 	if r := signIn(s2, user); r.Code != 503 || r.Header().Get("Set-Cookie") != "" || r.Header().Get(portalSessionHeader) != "" {
 		t.Fatal("failed issuance intent released authority")

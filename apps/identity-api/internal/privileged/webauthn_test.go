@@ -257,7 +257,8 @@ func TestWebAuthnAdmissionAndSignedUV(t *testing.T) {
 	flags := protocol.FlagUserPresent | protocol.FlagUserVerified
 	lists := []*x509.RevocationList{attestationSigner.issue(t, 1, false)}
 	registered, err := VerifyRegistration(f.makeResponse(t, &attestationSigner, "packed", f.ceremony.Origin, flags), f.ceremony, snapshot, profile, lists, now)
-	if err != nil || registered.keyDigest != sha256.Sum256(f.coseKey) || registered.metadataNumber != snapshot.number {
+	publicKey, keyErr := x509.MarshalPKIXPublicKey(&f.credentialKey.PublicKey)
+	if err != nil || keyErr != nil || registered.keyDigest != sha256.Sum256(publicKey) || registered.metadataNumber != snapshot.number {
 		t.Fatalf("approved credential binding: %v", err)
 	}
 	for _, test := range []struct {
@@ -319,5 +320,24 @@ func TestWebAuthnAdmissionAndSignedUV(t *testing.T) {
 	}
 	if _, err := VerifyAssertion(signed, f.ceremony, f.credential, f.coseKey, []byte("account2"), now); err == nil {
 		t.Fatal("wrong account handle admitted")
+	}
+}
+
+func TestCredentialKeyDigestUsesPublicKeyIdentity(t *testing.T) {
+	fixture := newWebAuthnFixture(t, time.Now())
+	// COSE_Key permits optional fields that do not change the actual key.
+	withKeyID, err := webauthncbor.Marshal(map[int]any{
+		1: 2, 2: []byte("fixture-key-id"), 3: -7, -1: 1,
+		-2: fixture.credentialKey.X.FillBytes(make([]byte, 32)),
+		-3: fixture.credentialKey.Y.FillBytes(make([]byte, 32)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, firstOK := credentialKeyDigest(fixture.coseKey)
+	same, sameOK := credentialKeyDigest(withKeyID)
+	other, otherOK := credentialKeyDigest(newWebAuthnFixture(t, time.Now()).coseKey)
+	if !firstOK || !sameOK || !otherOK || first != same || first == other {
+		t.Fatal("key identity must be invariant across COSE metadata and distinct for different public keys")
 	}
 }

@@ -3,6 +3,7 @@ package privileged
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -82,9 +83,10 @@ func VerifyRegistration(body []byte, ceremony Ceremony, snapshot Snapshot, profi
 	object := response.Response.AttestationObject
 	auth := object.AuthData
 	aaguid, err := uuid.FromBytes(auth.AttData.AAGUID)
+	keyDigest, validKey := credentialKeyDigest(auth.AttData.CredentialPublicKey)
 	if err != nil || aaguid == uuid.Nil || aaguid != profile.AAGUID || object.Format != profile.Format ||
 		!deviceFlags(auth.Flags) || !matchesID(response.ID, response.RawID, auth.AttData.CredentialID) ||
-		!approvedKey(auth.AttData.CredentialPublicKey) || !matchesStatement(object, profile) {
+		!validKey || !matchesStatement(object, profile) {
 		return Registration{}, ErrDenied
 	}
 	certs, err := statementCertificates(object.AttStatement["x5c"])
@@ -110,7 +112,7 @@ func VerifyRegistration(body []byte, ceremony Ceremony, snapshot Snapshot, profi
 	return Registration{
 		credential: auth.AttData.CredentialID, key: auth.AttData.CredentialPublicKey,
 		challengeDigest: sha256.Sum256([]byte(ceremony.Challenge)), verified: now,
-		keyDigest: sha256.Sum256(auth.AttData.CredentialPublicKey), batch: batch, root: profile.Root,
+		keyDigest: keyDigest, batch: batch, root: profile.Root,
 		aaguid: aaguid, metadataDigest: snapshot.digest, metadataNumber: snapshot.number,
 		chainUntil: until, counter: auth.Counter,
 	}, nil
@@ -234,7 +236,11 @@ type Assertion struct {
 // VerifyAssertion accepts only a current, signed assertion for the expected
 // credential. The deciding SQL transaction must still consume the attempt.
 func VerifyAssertion(body []byte, ceremony Ceremony, credential, key, handle []byte, now time.Time) (Assertion, error) {
-	if !ceremony.live(now) || len(body) > maxResponseBytes || !uniqueJSON(body) || len(handle) == 0 || !approvedKey(key) {
+	if !ceremony.live(now) || len(body) > maxResponseBytes || !uniqueJSON(body) || len(handle) == 0 {
+		return Assertion{}, ErrDenied
+	}
+	keyDigest, validKey := credentialKeyDigest(key)
+	if !validKey {
 		return Assertion{}, ErrDenied
 	}
 	response, err := protocol.ParseCredentialRequestResponseBytes(body)
@@ -248,7 +254,7 @@ func VerifyAssertion(body []byte, ceremony Ceremony, credential, key, handle []b
 		protocol.TopOriginExplicitVerificationMode, false, true, true, key); err != nil {
 		return Assertion{}, ErrDenied
 	}
-	return Assertion{credentialDigest: sha256.Sum256(credential), keyDigest: sha256.Sum256(key),
+	return Assertion{credentialDigest: sha256.Sum256(credential), keyDigest: keyDigest,
 		challengeDigest: sha256.Sum256([]byte(ceremony.Challenge)), counter: response.Response.AuthenticatorData.Counter, verified: now}, nil
 }
 
@@ -260,27 +266,46 @@ func matchesID(id string, raw, credential []byte) bool {
 	return len(raw) > 0 && len(raw) <= 1024 && bytes.Equal(raw, credential) && base64.RawURLEncoding.EncodeToString(raw) == id
 }
 
-func approvedKey(wire []byte) bool {
+// Hash the public key's canonical representation so the independence check
+// identifies the same key across equivalent COSE encodings.
+func credentialKeyDigest(wire []byte) ([32]byte, bool) {
+	if len(wire) > 2048 {
+		return [32]byte{}, false
+	}
 	key, err := webauthncose.ParsePublicKey(wire)
 	if err != nil {
-		return false
+		return [32]byte{}, false
 	}
+	var public any
 	switch key := key.(type) {
 	case webauthncose.EC2PublicKeyData:
 		if key.Algorithm != int64(webauthncose.AlgES256) || key.Curve != 1 ||
 			len(key.XCoord) != 32 || len(key.YCoord) != 32 {
-			return false
+			return [32]byte{}, false
 		}
 		var point [65]byte
 		point[0] = 4
 		copy(point[1:33], key.XCoord)
 		copy(point[33:], key.YCoord)
-		_, err := ecdh.P256().NewPublicKey(point[:])
-		return err == nil
+		public, err = ecdh.P256().NewPublicKey(point[:])
+		if err != nil {
+			return [32]byte{}, false
+		}
 	case webauthncose.RSAPublicKeyData:
-		return key.Algorithm == int64(webauthncose.AlgRS256) && bytes.Equal(key.Exponent, []byte{1, 0, 1}) &&
-			new(big.Int).SetBytes(key.Modulus).BitLen() >= 2048 && len(key.Modulus) <= 512
+		if key.Algorithm != int64(webauthncose.AlgRS256) || !bytes.Equal(key.Exponent, []byte{1, 0, 1}) || len(key.Modulus) > 512 {
+			return [32]byte{}, false
+		}
+		modulus := new(big.Int).SetBytes(key.Modulus)
+		if modulus.BitLen() < 2048 {
+			return [32]byte{}, false
+		}
+		public = &rsa.PublicKey{N: modulus, E: 65537}
 	default:
-		return false
+		return [32]byte{}, false
 	}
+	canonical, err := x509.MarshalPKIXPublicKey(public)
+	if err != nil {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256(canonical), true
 }

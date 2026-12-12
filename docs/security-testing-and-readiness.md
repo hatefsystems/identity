@@ -1390,3 +1390,37 @@ their own.
 T42A and T42B own future interactive grants and issuance. T42C owns privileged
 consumer admission. The existing privileged user-token paths stay closed while
 the required live parent and pair contract is unavailable.
+
+### T17A disposable runtime work in progress
+
+Migration 22 adds witnessed initial enrollment, controlled pair replacement
+and typed privileged CP02 hardware evidence. It installs no actor bindings,
+subject designations, profiles, trust roots or runtime grants. The role scripts
+keep the ceremony service, witness, role operator and session writer separate.
+The positive test uses generated certificate chains and two independently
+generated credential keys on owned PostgreSQL. Its inventory is mandatory in
+`test-security-db`.
+
+The enrollment transaction advances the account fence at entry and again
+at role admission. It pairs the exact two witnessed records only after
+fresh signed assertions and uses the T17 audit and notification transaction.
+Replacement requires a signed actual-UV assertion from a still-admitted
+member and a witnessed, independently admitted new device. The swap retires
+the original generation and updates the account fence. The receipt is scoped
+to the original browser key, account and operation.
+
+The CP02 session record preserves the actual asserted credential, original
+authentication time and original expiry. The disposable HTTP bootstrap and
+reauthentication paths require the exact browser key and cookie. Reauthentication
+adds fresh hardware evidence to that parent without issuing new authority.
+The `T17A_DISPOSABLE_PRIVILEGED_LOGIN=true` server option requires the test
+environment, distinct checked SQL grants and the mounted primary fence.
+Ordinary sessions continue to use the ordinary SQL role contract.
+
+This work does not close T17A. The existing SQL server mode still rejects
+admin and gRPC listener configuration. Exact-purpose sensitive-operation
+proofs, the full recovery and failure inventories, bilingual browser flows,
+the combined independent review, and source-bound final CI remain open. T42A,
+T42B and T42C retain their grant, interactive issuance and privileged consumer
+boundaries. The real-hardware allowlist remains empty. Operational acceptance
+still requires independent physical-device, accessibility and Persian review.

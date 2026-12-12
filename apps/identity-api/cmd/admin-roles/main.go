@@ -29,10 +29,11 @@ func main() {
 	user := flag.String("user-id", "", "target account UUID")
 	role := flag.String("role", "", "super_admin, moderator, support, or dpo")
 	revoke := flag.Bool("revoke", false, "revoke the role instead of granting it")
+	enrollment := flag.String("enrollment-id", "", "exact approved disposable enrollment operation UUID")
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := run(ctx, *user, *role, *revoke); err != nil {
+	if err := runRole(ctx, *user, *role, *revoke, *enrollment); err != nil {
 		if errors.Is(err, adminaction.ErrCommitUnknown) {
 			slog.Error(err.Error())
 			os.Exit(1)
@@ -44,6 +45,10 @@ func main() {
 }
 
 func run(ctx context.Context, user, role string, revoke bool) error {
+	return runRole(ctx, user, role, revoke, "")
+}
+
+func runRole(ctx context.Context, user, role string, revoke bool, enrollment string) error {
 	environment, err := config.LoadEnvironment()
 	if err != nil {
 		return err
@@ -51,6 +56,13 @@ func run(ctx context.Context, user, role string, revoke bool) error {
 	noticeMode := os.Getenv("T17_DISPOSABLE_ROLE_NOTICES")
 	if noticeMode != "" && (noticeMode != "true" || environment != "test") {
 		return errors.New("operator role notices are limited to disposable test installations")
+	}
+	var enrollmentID uuid.UUID
+	if enrollment != "" {
+		enrollmentID, err = uuid.Parse(enrollment)
+		if err != nil || enrollmentID == uuid.Nil || revoke || noticeMode != "true" {
+			return errors.New("approved enrollment requires a disposable operator notice grant")
+		}
 	}
 	target, err := uuid.Parse(user)
 	if err != nil {
@@ -125,6 +137,9 @@ func run(ctx context.Context, user, role string, revoke bool) error {
 			PolicyRevision: 1, AuditSubject: subject, ContactKey: enc, EmailKey: enc, SMSKey: enc,
 			MailSenders: map[string]string{os.Getenv("T17_NOTICE_SMTP_PROFILE"): os.Getenv("T17_NOTICE_SMTP_FROM")},
 		}}
+		if enrollmentID != uuid.Nil {
+			return notices.AdmitEnrollment(ctx, actions, operator, identity, target, role, environment, enrollmentID, policy)
+		}
 		return notices.ProvisionRole(ctx, actions, operator, identity, target, role, revoke, environment, policy)
 	}
 	return rbac.ProvisionRole(ctx, actions, operator, identity, target, role, revoke, environment, policy)

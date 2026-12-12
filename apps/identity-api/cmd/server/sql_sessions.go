@@ -23,6 +23,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
@@ -32,6 +33,10 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	// Do not start alternate HTTP/gRPC authorities alongside a staged SQL reader.
 	if cfg.GRPC.Enabled || cfg.Admin.Enabled {
 		return errors.New("main: SQL session mode requires closed private gRPC and admin listeners")
+	}
+	privilegedMode := os.Getenv("T17A_DISPOSABLE_PRIVILEGED_LOGIN")
+	if privilegedMode != "" && (privilegedMode != "true" || cfg.Environment != "test") {
+		return errors.New("main: privileged hardware login requires a disposable test installation")
 	}
 	if len(wc.RPOrigins) != 1 || wc.RPOrigins[0] != cfg.PortalOrigin || wc.ChallengeTTL != 5*time.Minute {
 		return errors.New("main: unsupported SQL session RP policy")
@@ -58,6 +63,9 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	// are supplied. Provision only on disposable systems until acceptance closes.
 	codeKeys := []session.CodeKey{}
 	fingerprintKeys := append([][]byte{}, keys...)
+	if privilegedMode == "true" {
+		fingerprintKeys = append(fingerprintKeys, []byte("CP03 disposable privileged login"))
+	}
 	for _, prefix := range []string{"SESSION_AUTHORITY_CODE", "SESSION_AUTHORITY_PREVIOUS_CODE"} {
 		raw, version := os.Getenv(prefix+"_KEY"), os.Getenv(prefix+"_VERSION")
 		if raw == "" && version == "" {
@@ -83,7 +91,11 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	startup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	id := sessionPrimaryIdentity(fingerprint)
-	pool, err := session.OpenSessionPrimary(startup, os.Getenv("DATABASE_URL"), id)
+	openSessionPrimary := session.OpenSessionPrimary
+	if privilegedMode == "true" {
+		openSessionPrimary = session.OpenPrivilegedSessionPrimary
+	}
+	pool, err := openSessionPrimary(startup, os.Getenv("DATABASE_URL"), id)
 	if err != nil {
 		return err
 	}
@@ -160,6 +172,11 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 		}
 		return nil
 	}}
+	if privilegedMode == "true" {
+		b.PrivilegedLogin = &privileged.HardwareLogin{
+			Primary: primary, Authority: auth, RPID: wc.RPID, Origin: cfg.PortalOrigin,
+		}
+	}
 	srv := server.New(cfg, logger, server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

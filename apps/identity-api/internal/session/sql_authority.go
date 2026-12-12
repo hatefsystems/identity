@@ -208,6 +208,27 @@ func (a *SQLAuthority) eligible(ctx context.Context, q *db.Queries, u db.User, v
 	return a.VerifyContact(ctx, q, u.ID)
 }
 
+func (a *SQLAuthority) eligibleEvidence(ctx context.Context, tx pgx.Tx, u db.User, p db.SessionAuthPrimaryEvidence) error {
+	q := db.New(tx)
+	if p.Category == "ordinary" {
+		return a.eligible(ctx, q, u, p.Version)
+	}
+	if p.Category != "privileged" || a == nil || a.VerifyContact == nil || !u.PrivilegedGoverned ||
+		u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != p.Version ||
+		u.IsMfaEnabled != p.RequiresMfa || p.Account != u.ID || p.PolicyRevision != SQLPolicyRevision {
+		return ErrAccountIneligible
+	}
+	var live bool
+	if err := tx.QueryRow(ctx, `SELECT privileged_auth.check_login_evidence_v1($1,$2,$3,$4)`,
+		p.AttemptID, p.Account, p.Verified, p.CredentialRef).Scan(&live); err != nil {
+		return err
+	}
+	if !live {
+		return ErrAccountIneligible
+	}
+	return a.VerifyContact(ctx, q, u.ID)
+}
+
 func verifyCredentialTx(ctx context.Context, q *db.Queries, u db.User, p PrimaryDecision) ([]byte, error) {
 	switch p.Method {
 	case MethodPassword:
@@ -300,6 +321,56 @@ func (a *SQLAuthority) DecidePrimaryTx(ctx context.Context, tx pgx.Tx, p Primary
 	if err = q.InsertPrimaryEvidence(ctx, fact); err != nil {
 		return SQLDelivery{}, err
 	}
+	return a.decidePrimaryDisposition(ctx, tx, u, src, p, verified, now)
+}
+
+// DecidePrivilegedPrimaryTx completes the distinct privileged primary after
+// the hardware verifier has recorded its signed assertion in this transaction.
+func (a *SQLAuthority) DecidePrivilegedPrimaryTx(ctx context.Context, tx pgx.Tx, p PrimaryDecision) (SQLDelivery, error) {
+	u, err := LockSQLAccountTx(ctx, tx, p.Subject, p.RequiresMFA)
+	if err != nil {
+		return SQLDelivery{}, err
+	}
+	if a == nil || a.VerifyContact == nil || !u.PrivilegedGoverned || u.IsMfaEnabled != p.RequiresMFA ||
+		u.AuthVersion != p.Version || u.Status != "active" || u.DeletedAt.Valid ||
+		p.Reservation == uuid.Nil || !p.UV || p.Method != MethodPasskey || len(p.CredentialID) == 0 || len(p.Key) != 32 {
+		return SQLDelivery{}, ErrAccountIneligible
+	}
+	q := db.New(tx)
+	src, err := q.LockSessionAttempt(ctx, p.Source)
+	if err != nil {
+		return SQLDelivery{}, err
+	}
+	if src.State != "verifying" || src.Flow != "privileged" || src.Reserved != optionalID(p.Reservation) ||
+		src.Account != optionalID(u.ID) || src.Version == nil || *src.Version != p.Version ||
+		src.PolicyRevision != SQLPolicyRevision || !bytes.Equal(src.Key, p.Key) || !bytes.Equal(src.Binding, p.SourceBinding) {
+		return SQLDelivery{}, ErrAccountIneligible
+	}
+	if err := a.VerifyContact(ctx, q, u.ID); err != nil {
+		return SQLDelivery{}, err
+	}
+	now, err := q.SessionDecisionTime(ctx)
+	if err != nil {
+		return SQLDelivery{}, err
+	}
+	verified := sqlTime(p.Verified)
+	if !verified.Valid || verified.Time.Before(src.Opened.Time) || verified.Time.After(now.Time) || !now.Time.Before(src.Deadline.Time) {
+		return SQLDelivery{}, ErrAccountIneligible
+	}
+	ref := sha256.Sum256(p.CredentialID)
+	_, err = tx.Exec(ctx, `INSERT INTO session_auth.primary_evidence(attempt_id,account,version,policy_revision,category,key,method,
+        credential_ref,credential_generation,uv,verified,requires_mfa)
+        VALUES($1,$2,$3,$4,'privileged',$5,'passkey',$6,$3,true,$7,$8)`,
+		p.Source, u.ID, u.AuthVersion, src.PolicyRevision, src.Key, ref[:], verified, u.IsMfaEnabled)
+	if err != nil {
+		return SQLDelivery{}, err
+	}
+	return a.decidePrimaryDisposition(ctx, tx, u, src, p, verified, now)
+}
+
+func (a *SQLAuthority) decidePrimaryDisposition(ctx context.Context, tx pgx.Tx, u db.User, src db.SessionAuthAttempt, p PrimaryDecision, verified, now pgtype.Timestamptz) (SQLDelivery, error) {
+	q := db.New(tx)
+	var err error
 	result := SQLDelivery{DecisionUntil: src.Deadline.Time}
 	disposition := "direct"
 	if u.IsMfaEnabled {
@@ -316,6 +387,9 @@ func (a *SQLAuthority) DecidePrimaryTx(ctx context.Context, tx pgx.Tx, p Primary
 			return SQLDelivery{}, err
 		}
 		expires := earlier(now.Time.Add(5*time.Minute), verified.Time.Add(24*time.Hour))
+		if src.Flow == "privileged" {
+			expires = earlier(expires, src.Deadline.Time)
+		}
 		if err = q.InsertSessionPreauth(ctx, db.InsertSessionPreauthParams{AttemptID: p.Source, Account: u.ID, HandleHash: digest, Issued: now, Expires: sqlTime(expires)}); err != nil {
 			return SQLDelivery{}, err
 		}
@@ -415,7 +489,7 @@ func (a *SQLAuthority) CompleteNormalTx(ctx context.Context, tx pgx.Tx, subject,
 	if !p.RequiresMfa || !u.IsMfaEnabled || p.Account != subject || !bytes.Equal(p.Key, key) || p.PolicyRevision != SQLPolicyRevision {
 		return SQLDelivery{}, ErrAccountIneligible
 	}
-	if err = a.eligible(ctx, q, u, p.Version); err != nil {
+	if err = a.eligibleEvidence(ctx, tx, u, p); err != nil {
 		return SQLDelivery{}, err
 	}
 	h, err := q.LockSessionPreauth(ctx, source)
