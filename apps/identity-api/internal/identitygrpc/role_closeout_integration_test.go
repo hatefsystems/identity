@@ -29,7 +29,7 @@ import (
 	identityv1 "github.com/hatefsystems/identity/libs/schemas/gen/go/hatef/identity/v1"
 )
 
-func openCloseoutOperator(t *testing.T, ctx context.Context, owner *pgxpool.Pool) (*pgxpool.Pool, string) {
+func openCloseoutOperator(ctx context.Context, t *testing.T, owner *pgxpool.Pool) (*pgxpool.Pool, string) {
 	t.Helper()
 	login, password := "t17_"+uuid.NewString(), rand.Text()
 	role := pgx.Identifier{login}.Sanitize()
@@ -140,7 +140,7 @@ func TestOperatorRoleAuthorityAcrossHTTPAndGRPCIntegration(t *testing.T) {
 	if err := op.Commit(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	operatorPool, login := openCloseoutOperator(t, f.ctx, pool)
+	operatorPool, login := openCloseoutOperator(f.ctx, t, pool)
 	actions, err = adminaction.New(operatorPool, cipher, lane, time.Hour)
 	if err != nil {
 		t.Fatal(err)

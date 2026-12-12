@@ -1394,6 +1394,18 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
       json: () => body && response.status() === 200 ? body : response.json(),
     };
   }
+  async function signInActor(fixtureRole) {
+    const fixture = harness.fixture('admin-seed', { role: fixtureRole });
+    const { context, observed } = await newContext(browser, harness);
+    contexts.push(context);
+    observeAdminMarkers(context, harness, markers, observed.failures);
+    observeLegalPrivacy(context, harness, legalMarkers, observed.failures);
+    const page = await context.newPage();
+    const authenticator = await addAuthenticator(page, fixture.credentials[0]);
+    await authenticator.cdp.send('Network.enable', { maxPostDataSize: 64 * 1024 });
+    await signIn(page, harness.origin, '/login/webauthn', { harness, fixture, mfa: fixtureRole !== 'ordinary' });
+    return { fixture, page, context, observed, authenticator };
+  }
   try {
     checkpoint = 'integrated-login';
     evidence.login = await validateIntegratedLogin(browser, harness, { artifactDirectory });
@@ -1402,18 +1414,8 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
     // budget, including nonce denials. Let it age naturally; never reset counters.
     await delay(60_000);
     checkpoint = 'admin-bootstrap';
-    for (const role of ['ordinary', 'support', 'moderator', 'dpo', 'super_admin', 'combined', 'legal_operator', 'unrelated']) {
-      const fixtureRole = role === 'legal_operator' ? 'dpo' : role === 'unrelated' ? 'ordinary' : role;
-      const fixture = harness.fixture('admin-seed', { role: fixtureRole });
-      const { context, observed } = await newContext(browser, harness);
-      contexts.push(context);
-      observeAdminMarkers(context, harness, markers, observed.failures);
-      observeLegalPrivacy(context, harness, legalMarkers, observed.failures);
-      const page = await context.newPage();
-      const authenticator = await addAuthenticator(page, fixture.credentials[0]);
-      await authenticator.cdp.send('Network.enable', { maxPostDataSize: 64 * 1024 });
-      await signIn(page, harness.origin, '/login/webauthn', { harness, fixture, mfa: fixtureRole !== 'ordinary' });
-      actors[role] = { fixture, page, context, observed, authenticator };
+    for (const role of ['ordinary', 'support', 'moderator', 'dpo', 'super_admin', 'combined', 'legal_operator']) {
+      actors[role] = await signInActor(role === 'legal_operator' ? 'dpo' : role);
     }
     const target = actors.ordinary.fixture;
     const pending = harness.fixture('admin-seed', { role: 'ordinary', status: 'pending_verification' });
@@ -1670,6 +1672,9 @@ export async function validateAdmin(harness, { artifactDirectory } = {}) {
     await new Promise((resolve) => setTimeout(resolve, 61_000));
     assert.equal(harness.originEvidence.admin, idleRequests, 'Idle admin views polled the API');
     evidence.checks.push('a full real rate-limit window passes with no background admin requests');
+
+    checkpoint = 'admin-unrelated-session';
+    actors.unrelated = await signInActor('ordinary');
 
     checkpoint = 'admin-background';
     const unsentPatches = observeStatusPatches(actors.combined.authenticator.cdp, harness.origin);
