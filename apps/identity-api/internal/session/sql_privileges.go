@@ -136,6 +136,16 @@ func OpenPrivilegedMetadataPrimary(ctx context.Context, dsn string, id PrimaryId
 	})
 }
 
+// OpenPrivilegedContainmentPrimary admits only denial and receipt lookup.
+func OpenPrivilegedContainmentPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, false, "privileged_auth", dbprivilege.Contract{
+		Functions: []string{
+			"privileged_auth.contain_hardware_v1(uuid,uuid,uuid)",
+			"privileged_auth.confirm_containment_v1(uuid,uuid,uuid)",
+		},
+	})
+}
+
 func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api bool, schema string, contract dbprivilege.Contract) (*pgxpool.Pool, error) {
 	if dsn == "" {
 		return nil, ErrStoreUnavailable
@@ -176,6 +186,8 @@ func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api
 
 // Check the guard properties that the shared per-login ACL probe does not cover.
 func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
+	// Match catalog OIDs so restricted operators can verify the guards without
+	// needing USAGE on session_auth to resolve names through regprocedure.
 	var safe bool
 	err := c.QueryRow(ctx, `WITH owners AS (
       SELECT oid,rolname FROM pg_catalog.pg_roles r
@@ -196,9 +208,13 @@ func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
               AND t.tgisinternal AND t.tgenabled IN ('O','A'))<>4)
       AND (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
             WHERE c.relnamespace=(SELECT oid FROM ns) AND t.tgname='session_graph' AND t.tgdeferrable AND t.tginitdeferred
-              AND t.tgenabled IN ('O','A') AND t.tgtype=29 AND t.tgfoid='session_auth.check_graph()'::regprocedure)=5
+              AND t.tgenabled IN ('O','A') AND t.tgtype=29 AND t.tgfoid=(
+                SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=c.relnamespace
+                  AND p.proname='check_graph' AND p.pronargs=0))=5
       AND EXISTS (SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid='public.users'::regclass
-        AND t.tgname='session_authority_account_purge' AND t.tgfoid='session_auth.before_account_erasure()'::regprocedure
+        AND t.tgname='session_authority_account_purge' AND t.tgfoid=(
+          SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=(SELECT oid FROM ns)
+            AND p.proname='before_account_erasure' AND p.pronargs=0)
         AND t.tgtype=11 AND t.tgenabled IN ('O','A'))
       AND NOT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace=(SELECT oid FROM ns)
         AND (c.relowner<>(SELECT nspowner FROM ns) OR c.relrowsecurity))

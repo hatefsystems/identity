@@ -30,6 +30,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/keys"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/token"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	identityv1 "github.com/hatefsystems/identity/libs/schemas/gen/go/hatef/identity/v1"
 )
@@ -497,6 +498,54 @@ func TestTokenAuthorityRoleCategoryWithAdminHTTPAbsentIntegration(t *testing.T) 
 	fresh := f.browser(t, 1, 2)
 	reauthenticated := f.exchange(f.ctx, t, 0, f.code(t, 1, fresh))
 	f.active(t, 0, reauthenticated, identityv1.PrincipalType_PRINCIPAL_TYPE_USER, f.userID.String())
+	pending = f.code(t, 1, fresh)
+
+	// Simulate the persisted state of a governed subject with no role or
+	// hardware left. The exact current revision must still deny ordinary use.
+	tx, err := f.pools[0].Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(f.ctx) }()
+	if err := pglock.LockSessionPolicy(f.ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pglock.LockAccount(f.ctx, tx, f.userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(f.ctx, `GRANT SELECT (id), UPDATE (privileged_governed) ON public.users TO identity_session_owner;
+		SET LOCAL ROLE identity_session_owner`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(f.ctx, `UPDATE public.users SET privileged_governed=true WHERE id=$1`, f.userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(f.ctx, `RESET ROLE;
+		REVOKE SELECT (id), UPDATE (privileged_governed) ON public.users FROM identity_session_owner`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	current = fresh
+	current.AuthVersion = 3
+	for replica := range f.clients {
+		recorder := httptest.NewRecorder()
+		_, err := f.sessions[replica].IssueContext(f.ctx, recorder, session.IssueParams{
+			UserID: current.UserID, AuthVersion: current.AuthVersion, AuthVersionSet: true, Kind: session.KindAuthenticated,
+		})
+		if !errors.Is(err, session.ErrAccountIneligible) || len(recorder.Result().Cookies()) != 0 {
+			t.Fatalf("contained governed subject obtained an ordinary session: %v", err)
+		}
+		if code, err := f.tokens[replica].IssueCodeContext(f.ctx, f.codeData(current)); code != "" || !errors.Is(err, session.ErrAccountIneligible) {
+			t.Fatalf("contained governed subject obtained an ordinary authorization code: %v", err)
+		}
+		f.inactive(t, replica, reauthenticated.AccessToken)
+		refreshed, err := f.tokens[replica].Exchange(f.ctx, refreshForm(reauthenticated))
+		assertInvalidGrant(t, refreshed, err)
+	}
+	exchanged, err = f.tokens[1].Exchange(f.ctx, pending)
+	assertInvalidGrant(t, exchanged, err)
 }
 
 func TestTokenAuthorityRefreshReuseInvalidatesAccountIntegration(t *testing.T) {

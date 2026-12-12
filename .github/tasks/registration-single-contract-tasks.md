@@ -1090,6 +1090,11 @@ explicit approval. T17A-C01 remains open until all required independent
 acceptance is observed. Production activation, real privileged provisioning
 and merge require separate authority.
 
+The [T17A implementation record](../../docs/security-testing-and-readiness.md#t17a-trust-and-governance-foundation)
+describes the dormant trust foundation and denial-only hardware containment.
+Witnessed enrollment, replacement, privileged session and consumer authority,
+and T17A-specific browser acceptance remain open.
+
 ### T18
 
 | Section                         | Requirement                                                                                                                                                                                             |

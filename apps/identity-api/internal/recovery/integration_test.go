@@ -210,6 +210,50 @@ func TestIntegrationPrivilegedAccountCannotUseConsumerRecoveryCodes(t *testing.T
 	if _, err := svc.Generate(ctx, account, 0, ""); !errors.Is(err, ErrAccountNotActive) {
 		t.Fatalf("consumer code generation for privileged account: %v", err)
 	}
+	// The fixture enters governance inside the restricted owner role. Removing
+	// all membership must leave the saved-code boundary in force at the current
+	// account revision. Production does not grant this fixture access.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := pglock.LockSessionPolicy(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pglock.LockAccount(ctx, tx, account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `GRANT SELECT (id), UPDATE (privileged_governed) ON public.users TO identity_session_owner;
+		SET LOCAL ROLE identity_session_owner`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE public.users SET privileged_governed=true WHERE id=$1`, account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `RESET ROLE;
+		REVOKE SELECT (id), UPDATE (privileged_governed) ON public.users FROM identity_session_owner`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.New(tx).RemoveRoleFromUser(ctx, db.RemoveRoleFromUserParams{UserID: account, RoleID: "dpo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := q.GetAccountAuthState(ctx, account)
+	if err != nil || !state.PrivilegedGoverned {
+		t.Fatalf("fixture governance was not retained: %v", err)
+	}
+	if err := svc.Verify(ctx, account, batch.Codes[0], ""); !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("consumer verification after governed role removal: %v", err)
+	}
+	if _, err := svc.Generate(ctx, account, state.AuthVersion, ""); !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("consumer code generation after governed role removal: %v", err)
+	}
+	if _, err := svc.Status(ctx, account); !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("consumer code status after governed role removal: %v", err)
+	}
 	if rows := countRows(ctx, t, pool, account); rows != batch.Count {
 		t.Fatalf("denied recovery changed the saved-code inventory: %d", rows)
 	}

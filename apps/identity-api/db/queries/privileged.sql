@@ -22,8 +22,11 @@ SELECT EXISTS (
     AND u.auth_version=sqlc.arg(auth_version)::bigint
     AND EXISTS (SELECT FROM public.user_roles r WHERE r.user_id=u.id)
     AND a.revoked_at IS NULL AND b.revoked_at IS NULL AND pa.revoked_at IS NULL AND pb.revoked_at IS NULL
+    AND (pa.format<>'packed' OR a.attestation_leaf=pa.attestation_batch)
+    AND pb.format='packed' AND b.attestation_leaf=pb.attestation_batch
     AND a.metadata_number=m.blob_number AND b.metadata_number=m.blob_number
     AND a.metadata_digest=m.blob_digest AND b.metadata_digest=m.blob_digest
+    AND isfinite(sqlc.arg(deadline)::timestamptz) AND clock.at_time >= m.checked_at
     AND clock.at_time < least(m.valid_until,a.chain_until,b.chain_until,sqlc.arg(deadline)::timestamptz)
     AND sqlc.arg(verified_at)::timestamptz >= pair.activated_at
     AND sqlc.arg(verified_at)::timestamptz <= clock.at_time
@@ -31,3 +34,13 @@ SELECT EXISTS (
     AND ((a.credential_digest=sqlc.arg(credential_digest)::bytea AND a.key_digest=sqlc.arg(key_digest)::bytea)
       OR (b.credential_digest=sqlc.arg(credential_digest)::bytea AND b.key_digest=sqlc.arg(key_digest)::bytea))
 )::boolean AS live_pair;
+
+-- name: ContainPrivilegedHardware :one
+SELECT privileged_auth.contain_hardware_v1(
+    sqlc.arg(operation_id)::uuid, sqlc.arg(account)::uuid, sqlc.arg(device)::uuid
+)::boolean AS contained;
+
+-- name: ConfirmPrivilegedContainment :one
+SELECT privileged_auth.confirm_containment_v1(
+    sqlc.arg(operation_id)::uuid, sqlc.arg(account)::uuid, sqlc.arg(device)::uuid
+)::boolean AS confirmed;

@@ -1357,3 +1357,36 @@ HTTP, gRPC, token and bilingual browser integration still require delivery and
 their own acceptance evidence. Physical security keys and Windows Hello
 require independent observations under D6. T17A-C01 and all outstanding
 independent and production gates remain open.
+
+Migration 21 adds a denial-only containment command for disposable services.
+The database requires the physical and effective operator login to match an
+installed binding. Its grants permit only revocation and read-only receipt
+confirmation. Revocation waits on the shared policy and account guards, then
+commits the hardware disposition, account authority fences and existing Class C
+audit outbox record together. The receipt is scoped to the original operator,
+operation, account and device. It reconciles a lost acknowledgement without
+repeating the mutation. Containment remains available without live hardware
+metadata and leaves any surviving authenticator available for the separately
+governed replacement process.
+
+Authenticator profile changes take the exclusive CP02 policy guard before row
+writes. An admitted profile can only be withdrawn. A change to its model,
+firmware, root, batch or approval requires a different profile ID. The live
+hardware check binds packed attestation to the approved batch and requires a
+finite original deadline. These checks provide no user-facing privilege on
+their own.
+
+| T17A criterion | Runtime delivery and evidence |
+| --- | --- |
+| F01 | The verifier and SQL pair predicate check scoped hardware evidence. Initial witnessed enrollment, positive role admission and controlled replacement are open. |
+| S01 | Covered denial cases include untrusted attestation, missing or withdrawn trust, and governed saved-code denial after removal of the last role. The full recovery and total-loss route matrix remains open. |
+| U01 | Synthetic signed-chain and actual-UV tests exercise the verifier. PostgreSQL rejects shared dependencies, stale account evidence, an absent or nonfinite deadline and withdrawn hardware. The complete CP03 matrix remains open. |
+| I01 | The restricted containment role and original-operation receipts are exercised over PostgreSQL. Existing authorization code, exchange, refresh and gRPC validation deny governed accounts with admin HTTP absent. Positive CP02 privileged session and consumer authority are open. |
+| X01 | PostgreSQL witnesses the account-lock wait, and transport faults cover both outcomes of an unacknowledged containment commit. Enrollment, replacement and privileged-use overlap, cross-replica and dependency-loss cases remain open. |
+| B01 | T17A enrollment, replacement, capability-loss and total-loss browser flows remain open in both locales. Independent physical hardware and accessibility observations are outstanding. |
+| D01 | Approved D1–D6 and the implemented containment scope are recorded. Reconcile the final runtime and evidence after the remaining executable criteria. |
+| C01 | Open. The real-hardware allowlist remains empty and all three T17A shared gates remain open. |
+
+T42A and T42B own future interactive grants and issuance. T42C owns privileged
+consumer admission. The existing privileged user-token paths stay closed while
+the required live parent and pair contract is unavailable.

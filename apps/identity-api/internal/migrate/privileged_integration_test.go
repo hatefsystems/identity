@@ -1,19 +1,32 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
 const publishFixture = `SELECT privileged_auth.publish_metadata_v1(
@@ -162,13 +175,35 @@ func TestGovernedAccountPairFencing(t *testing.T) {
 		CredentialDigest: credentialDigest[:], KeyDigest: keyDigest[:],
 	}
 	checkFixturePair(ctx, t, database, decision, true)
+	if _, err := database.ExecContext(ctx, `UPDATE privileged_auth.profile SET firmware=2 WHERE id=$1`, profile); err == nil {
+		t.Fatal("an approved profile changed under existing hardware")
+	}
+	profileRevoke := beginFixtureTx(ctx, t, database)
+	defer func() { _ = profileRevoke.Rollback() }()
+	if _, err := profileRevoke.ExecContext(ctx, `UPDATE privileged_auth.profile SET revoked_at=clock_timestamp() WHERE id=$1`, profile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profileRevoke.ExecContext(ctx, `UPDATE privileged_auth.profile SET revoked_at=NULL WHERE id=$1`, profile); err == nil {
+		t.Fatal("profile withdrawal was reversible")
+	}
+	if err := profileRevoke.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	stale := decision
 	stale.AuthVersion = previousVersion
 	checkFixturePair(ctx, t, database, stale, false)
 	stale = decision
 	stale.Deadline.Time = now.Add(-time.Second)
 	checkFixturePair(ctx, t, database, stale, false)
-	execFixture(ctx, t, database, `UPDATE privileged_auth.hardware SET revoked_at=clock_timestamp() WHERE id=$1`, backup)
+	stale.Deadline = pgtype.Timestamptz{}
+	checkFixturePair(ctx, t, database, stale, false)
+	stale.Deadline = pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+	checkFixturePair(ctx, t, database, stale, false)
+	containFixtureHardware(ctx, t, database, account, primary, backup, version)
+	if err := database.QueryRowContext(ctx, publishFixture, 1, "fixture").Scan(&published); err != nil || !published {
+		t.Fatalf("restore fixture metadata: %v", err)
+	}
+	decision.AuthVersion += 2
 	checkFixturePair(ctx, t, database, decision, false)
 	// The independent record stays contained even after the last membership
 	// is removed. Changing back to an ordinary account is forbidden.
@@ -179,6 +214,215 @@ func TestGovernedAccountPairFencing(t *testing.T) {
 	if _, err := database.ExecContext(ctx, `UPDATE public.users SET privileged_governed=false WHERE id=$1`, account); err == nil {
 		t.Fatal("demotion cleared the consumer recovery fence")
 	}
+}
+
+func containFixtureHardware(ctx context.Context, t *testing.T, database *sql.DB, account, primary, backup uuid.UUID, version int64) {
+	t.Helper()
+	var name, cluster string
+	if err := database.QueryRowContext(ctx, "SELECT current_database(), current_setting('cluster_name')").Scan(&name, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgx.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database, cfg.User, cfg.Password = name, "fixture_containment_"+uuid.NewString()[:8], uuid.NewString()
+	role := pgx.Identifier{cfg.User}.Sanitize()
+	execFixture(ctx, t, database, "CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+cfg.Password+"'")
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		execFixture(cleanup, t, database, "DROP OWNED BY "+role+"; DROP ROLE "+role)
+	})
+	actor := uuid.New()
+	const workload = "spiffe://fixture.invalid/operator"
+	const subject = "identity.audit.fixture"
+	execFixture(ctx, t, database, `INSERT INTO public.operator_role_notice_binding(login,actor_id,actor_spiffe_id,audit_subject)
+		VALUES ($1,$2,$3,$4)`, cfg.User, actor, workload, subject)
+	grants, err := os.ReadFile("../../db/roles/privileged_containment.sql")
+	if err != nil {
+		t.Fatal("read containment role grants")
+	}
+	execFixture(ctx, t, database, strings.ReplaceAll(string(grants), `:"containment_role"`, role))
+	installation := sha256.Sum256([]byte(name))
+	execFixture(ctx, t, database, "ALTER DATABASE "+pgx.Identifier{name}.Sanitize()+
+		" SET identity.session_configuration_v1='"+hex.EncodeToString(installation[:])+"'")
+	dsn, err := url.Parse(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal("parse owned database fixture URL")
+	}
+	dsn.Path, dsn.User = "/"+name, url.UserPassword(cfg.User, cfg.Password)
+	pool, err := session.OpenPrivilegedContainmentPrimary(ctx, dsn.String(), session.PrimaryIdentity{
+		Cluster: cluster, Database: name, Role: cfg.User, Installation: installation, Fence: func(context.Context) error { return nil },
+	})
+	if err != nil {
+		t.Fatal("restricted containment role did not pass the effective privilege probe")
+	}
+	defer pool.Close()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal("connect restricted containment login")
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	queries := db.New(conn)
+	if _, err := conn.Exec(ctx, `UPDATE privileged_auth.hardware SET revoked_at=clock_timestamp()`); err == nil {
+		t.Fatal("containment login gained direct hardware writes")
+	}
+	execFixture(ctx, t, database, "DELETE FROM privileged_auth.metadata")
+	operation := uuid.New()
+	op := db.ContainPrivilegedHardwareParams{OperationID: operation, Account: account, Device: backup}
+	held := beginFixtureTx(ctx, t, database)
+	defer func() { _ = held.Rollback() }()
+	if _, err := held.ExecContext(ctx, `SELECT pg_advisory_xact_lock(public.security_notice_account_key($1))`, account); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		ok, err := queries.ContainPrivilegedHardware(ctx, op)
+		if err == nil && !ok {
+			err = errors.New("authorized hardware containment denied")
+		}
+		done <- err
+	}()
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		if err := held.QueryRowContext(wait, `SELECT cardinality(pg_blocking_pids($1))>0`, conn.PgConn().PID()).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("containment bypassed the account lock: %v", err)
+		case <-wait.Done():
+			t.Fatal("PostgreSQL did not observe containment waiting")
+		case <-ticker.C:
+		}
+	}
+	if err := held.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-wait.Done():
+		t.Fatal(wait.Err())
+	}
+	receipt := db.ConfirmPrivilegedContainmentParams{OperationID: operation, Account: account, Device: backup}
+	if ok, err := privileged.ConfirmContainment(ctx, session.PrimaryDB{Pool: pool}, operation, account, backup); err != nil || !ok {
+		t.Fatalf("original operator receipt unavailable: %v", err)
+	}
+	receipt.Device = primary
+	if ok, err := queries.ConfirmPrivilegedContainment(ctx, receipt); err != nil || ok {
+		t.Fatalf("receipt accepted a substituted device: %v", err)
+	}
+	if ok, err := queries.ContainPrivilegedHardware(ctx, op); err != nil || ok {
+		t.Fatalf("replayed denial was accepted as a new mutation: %v", err)
+	}
+	op.Device = primary
+	if _, err := queries.ContainPrivilegedHardware(ctx, op); err == nil {
+		t.Fatal("reused operation was allowed to revoke the surviving device")
+	}
+	var after int64
+	var primaryRevoked, backupRevoked bool
+	var raw string
+	if err := database.QueryRowContext(ctx, `SELECT u.auth_version, a.revoked_at IS NOT NULL, b.revoked_at IS NOT NULL, o.payload
+		FROM public.users u JOIN privileged_auth.hardware a ON a.account=u.id AND a.id=$2
+		JOIN privileged_auth.hardware b ON b.account=u.id AND b.id=$3
+		JOIN public.event_outbox o ON o.id=$4 AND o.subject=$5 AND o.admin_action
+		WHERE u.id=$1`, account, primary, backup, operation, subject).Scan(&after, &primaryRevoked, &backupRevoked, &raw); err != nil ||
+		after != version+1 || primaryRevoked || !backupRevoked {
+		t.Fatalf("containment and audit did not commit as one scoped change: %v", err)
+	}
+	envelope, err := audit.DecodeEnvelope([]byte(raw))
+	if err != nil || envelope.EventID != operation || envelope.ActorID != actor.String() || envelope.ActorSPIFFEID != workload ||
+		envelope.SubjectID != account.String() || envelope.EventType != "admin.privileged.hardware.revoked" {
+		t.Fatalf("committed containment audit did not meet its wire contract: %v", err)
+	}
+	checkUnknownContainment(ctx, t, database, pool, account, primary, after)
+}
+
+func checkUnknownContainment(ctx context.Context, t *testing.T, database *sql.DB, pool *pgxpool.Pool, account, device uuid.UUID, version int64) {
+	t.Helper()
+	for _, committed := range []bool{false, true} {
+		operation := uuid.New()
+		cfg := pool.Config()
+		var armed atomic.Bool
+		dial := cfg.ConnConfig.DialFunc
+		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &containmentFaultConn{Conn: conn, armed: &armed, deliverCommit: committed}, nil
+		}
+		faulted, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal("open fault-injection connection")
+		}
+		if err := faulted.Ping(ctx); err != nil {
+			faulted.Close()
+			t.Fatalf("warm restricted fault-injection connection: %v", err)
+		}
+		armed.Store(true)
+		err = privileged.ContainHardware(ctx, session.PrimaryDB{Pool: faulted}, operation, account, device)
+		faulted.Close()
+		if armed.Load() || !errors.Is(err, session.ErrSQLCommitUnknown) {
+			t.Fatalf("containment disclosed a definitive outcome when the commit acknowledgement was lost: %v", err)
+		}
+		got, err := privileged.ConfirmContainment(ctx, session.PrimaryDB{Pool: pool}, operation, account, device)
+		if err != nil || got != committed {
+			t.Fatalf("containment receipt disagrees with the commit delivered to PostgreSQL: %v, %v", got, err)
+		}
+		if committed {
+			version++
+		}
+		var current int64
+		var revoked, audited bool
+		if err := database.QueryRowContext(ctx, `SELECT u.auth_version,h.revoked_at IS NOT NULL,
+			EXISTS(SELECT FROM public.event_outbox o WHERE o.id=$3 AND o.admin_action)
+			FROM public.users u JOIN privileged_auth.hardware h ON h.account=u.id AND h.id=$2
+			WHERE u.id=$1`, account, device, operation).Scan(&current, &revoked, &audited); err != nil ||
+			current != version || revoked != committed || audited != committed {
+			t.Fatalf("uncertain containment left partial state: %v", err)
+		}
+	}
+}
+
+// Drop the acknowledgement for exactly one COMMIT on this disposable login.
+// The observer queries PostgreSQL on a different physical connection.
+type containmentFaultConn struct {
+	net.Conn
+	armed         *atomic.Bool
+	deliverCommit bool
+	dropResponse  atomic.Bool
+}
+
+func (c *containmentFaultConn) Write(data []byte) (int, error) {
+	if len(data) > 5 && data[0] == 'Q' && bytes.EqualFold(data[5:], []byte("commit\x00")) && c.armed.CompareAndSwap(true, false) {
+		if !c.deliverCommit {
+			_ = c.Close()
+			return len(data), nil
+		}
+		c.dropResponse.Store(true)
+	}
+	return c.Conn.Write(data)
+}
+
+func (c *containmentFaultConn) Read(out []byte) (int, error) {
+	n, err := c.Conn.Read(out)
+	if n > 0 && c.dropResponse.Load() {
+		_ = c.Close()
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 func checkFixturePair(ctx context.Context, t *testing.T, database *sql.DB, decision db.CheckPrivilegedPairParams, expected bool) {
