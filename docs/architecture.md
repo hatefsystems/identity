@@ -135,6 +135,13 @@ To protect user identities against modern threats (e.g., phishing, credential st
 | Deciding SQL (SEC09-SEC11)         | Primary reads, final locked policy/evidence/deadline checks, proof/replay consumption, mutation/version/barrier and durable metadata intent share one transaction. Expensive/native/provider work outside locks. Unknown results never authorize retry/session/refund; read-only reconciliation reports facts only.                                                                                                                                                   |
 | Lifecycle (SEC12-SEC16)            | Preserve 30-day deletion, holds, username reservation and retained reclaim factors. T27/mobile-only activation waits for complete notification/recovery/deletion/reclaim. Preserve exact privacy revisions, nullable email, existing wire/readers, stable browser identity and durable token/consumer/restore requirements.                                                                                                                                           |
 
+The [approved T17A CP03 specification](t17a-cp03-hardware-admission-review.md#recorded-owner-approval)
+defines privileged hardware provenance, independent backup, live SQL authority
+and loss handling. The owner approved D1–D6 at
+`38ffb3a34a3ee043e8efa4007e092c7eb49eba7d` and separately authorized disposable
+runtime verification on `t17a`. Real profiles and activation retain their own
+owner and evidence gates.
+
 ```mermaid
 flowchart LR
     Browser[Untrusted browser] --> Ingress[Canonical HTTPS ingress]

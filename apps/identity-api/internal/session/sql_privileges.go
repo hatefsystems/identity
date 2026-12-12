@@ -86,7 +86,7 @@ func (m *primaryClock) healthy(sample, host time.Time) bool {
 	}
 }
 
-func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, monitor *primaryClock) error {
+func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, schema string, monitor *primaryClock) error {
 	if id.Installation == ([32]byte{}) || id.Cluster == "" || id.Database == "" || id.Role == "" || id.Fence == nil || id.Fence(ctx) != nil {
 		return ErrStoreUnavailable
 	}
@@ -96,11 +96,11 @@ func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, moni
         AND current_setting('cluster_name')=$3 AND NOT pg_is_in_recovery()
         AND current_setting('transaction_read_only')='off' AND current_setting('default_transaction_read_only')='off'
         AND current_setting('fsync')='on' AND current_setting('synchronous_commit') IN ('on','remote_apply','remote_write','local')
-        AND has_schema_privilege('session_auth','USAGE') AND NOT has_schema_privilege('session_auth','CREATE'),
+        AND has_schema_privilege($5::text,'USAGE') AND NOT has_schema_privilege($5::text,'CREATE'),
         clock_timestamp()
         FROM pg_catalog.pg_database d WHERE d.datname=current_database() AND EXISTS
         (SELECT FROM pg_catalog.pg_db_role_setting s WHERE s.setdatabase=d.oid AND s.setrole=0
-         AND ('identity.session_configuration_v1=' || $4::text)=ANY(s.setconfig))`, id.Database, id.Role, id.Cluster, hex.EncodeToString(id.Installation[:])).Scan(&ok, &clock)
+         AND ('identity.session_configuration_v1=' || $4::text)=ANY(s.setconfig))`, id.Database, id.Role, id.Cluster, hex.EncodeToString(id.Installation[:]), schema).Scan(&ok, &clock)
 	if err != nil || !ok || !monitor.healthy(clock, time.Now()) {
 		return ErrStoreUnavailable
 	}
@@ -118,15 +118,25 @@ func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, moni
 // OpenSessionPrimary checks writer eligibility, guarding schema, effective ACLs
 // and the external fence on every checkout, including a new connection's first.
 func OpenSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
-	return openCheckedPrimary(ctx, dsn, id, true)
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", SQLRoleContract())
 }
 
 // OpenCleanupPrimary admits only the cleanup routine to its distinct role.
 func OpenCleanupPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
-	return openCheckedPrimary(ctx, dsn, id, false)
+	return openCheckedPrimary(ctx, dsn, id, false, "session_auth", dbprivilege.Contract{
+		Functions: []string{"session_auth.purge_expired(integer)"},
+	})
 }
 
-func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api bool) (*pgxpool.Pool, error) {
+// OpenPrivilegedMetadataPrimary gives the importer only the metadata publication
+// function. It cannot read device records or admit profiles or sessions.
+func OpenPrivilegedMetadataPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, false, "privileged_auth", dbprivilege.Contract{
+		Functions: []string{"privileged_auth.publish_metadata_v1(bigint,bytea,timestamptz,timestamptz,timestamptz)"},
+	})
+}
+
+func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api bool, schema string, contract dbprivilege.Contract) (*pgxpool.Pool, error) {
 	if dsn == "" {
 		return nil, ErrStoreUnavailable
 	}
@@ -142,12 +152,8 @@ func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api
 	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "on"
 	cfg.ConnConfig.RuntimeParams["search_path"] = "pg_catalog,public,pg_temp"
 	cfg.PrepareConn = func(ctx context.Context, c *pgx.Conn) (bool, error) {
-		if err := id.check(ctx, c, api, &monitor); err != nil {
+		if err := id.check(ctx, c, api, schema, &monitor); err != nil {
 			return false, err
-		}
-		contract := dbprivilege.Contract{Functions: []string{"session_auth.purge_expired(integer)"}}
-		if api {
-			contract = SQLRoleContract()
 		}
 		if err := dbprivilege.Check(ctx, c, contract); err != nil {
 			return false, err

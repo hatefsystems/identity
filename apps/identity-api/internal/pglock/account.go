@@ -10,6 +10,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// LockSessionPolicy serializes authority decisions with CP02 and CP03 policy
+// publication. Acquire it after any username guard and before account locks.
+func LockSessionPolicy(ctx context.Context, tx pgx.Tx) error {
+	if tx == nil {
+		return errors.New("pglock: policy transaction required")
+	}
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(5400001::bigint)")
+	return err
+}
+
 // LockAccount serializes preservation and erasure even after users is deleted.
 // Acquire subject locks in UUID order BEFORE user/hold/child row locks. A path
 // needing LedgerCoordinationKey must acquire it first, never after this lock. The next

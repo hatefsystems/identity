@@ -1321,11 +1321,39 @@ the verified T17 authority interfaces before independent T17-C01 acceptance.
 Reuse the verified T16A foundation under its existing handoff. Development and
 verification are limited to owned disposable services and synthetic data.
 
-The [CP03 owner-approval package](t17a-cp03-hardware-admission-review.md)
-records the implementation-level assessment and proposed admission policy.
-CP03 and applicable implementation approvals precede runtime changes.
+The [CP03 specification](t17a-cp03-hardware-admission-review.md#recorded-owner-approval)
+records the owner's 2026-12-12 approval of D1–D6 at
+`38ffb3a34a3ee043e8efa4007e092c7eb49eba7d` and separate authorization for
+runtime implementation and technical verification on `t17a`. Apply migrations
+only to owned disposable PostgreSQL and use synthetic data. The real hardware
+allowlist starts empty and requires explicit admission per profile.
 T17A-C01 and GATE01, GATE02 and GATE03 remain open. Actual hardware and
 independent backup evidence are pending. All mandatory security and production
 acceptance criteria apply. T41A-C01 and T16A-C01 stay open, T27 remains
 enforced, and T41C remains blocked. Production activation, real privileged
 provisioning and merge require separate owner authorization.
+
+### T17A trust and governance foundation
+
+Migration 20 introduces the restricted `privileged_auth` schema with empty
+metadata, profile, hardware and pair inventories. It keeps the CP02 session
+schema and ordinary authentication graph intact. The metadata importer
+validates the pinned FIDO signing chain and current revocation material before
+acquiring the PostgreSQL policy guard. Its restricted database login may
+publish a monotonic snapshot and cannot admit a profile or inspect device
+records. Publication never changes ordinary session policy.
+
+The hardware verifier checks credential-bound attestation and a separate
+actual-UP/UV assertion, with synthetic roots isolated from the production
+metadata signature path. The pair schema rejects shared asset, custody and
+dependency records and the live hardware predicate denies stale or revoked
+evidence. A governed account advances its security revision when it enters
+governance and stays outside consumer recovery and ordinary authority after
+role removal. Existing T17 denial-only role revocation remains available.
+
+This foundation keeps privileged admission closed. Witnessed enrollment and
+replacement operations, privileged session completion, and application-level
+HTTP, gRPC, token and bilingual browser integration still require delivery and
+their own acceptance evidence. Physical security keys and Windows Hello
+require independent observations under D6. T17A-C01 and all outstanding
+independent and production gates remain open.

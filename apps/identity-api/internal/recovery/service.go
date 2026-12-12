@@ -476,7 +476,7 @@ func loadUserFromStore(
 		}
 		return db.User{}, fmt.Errorf("recovery: load user: %w", err)
 	}
-	if !isRecoveryEligible(user.Status) {
+	if !isRecoveryEligible(user.Status) || user.PrivilegedGoverned {
 		return db.User{}, ErrAccountNotActive
 	}
 	return user, nil

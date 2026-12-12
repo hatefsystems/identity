@@ -1,5 +1,22 @@
 # T17A CP03 Hardware Admission and Independent Backup
 
+## Recorded owner approval
+
+On 2026-12-12 the owner approved D1–D6 as written at
+`38ffb3a34a3ee043e8efa4007e092c7eb49eba7d`. The proposal text below records
+the design at that revision. The owner separately authorized runtime
+implementation and technical verification on `t17a` using repository-owned
+disposable services and synthetic data. Start with an empty real-hardware
+allowlist. Individual models, trust profiles, firmware and Windows Hello
+configurations need required evidence and explicit approval. Synthetic trust
+and virtual authenticators are restricted to disposable verification.
+
+T17A-C01 stays open while independent device or other mandatory evidence is
+outstanding. T41A-C01, T16A-C01 and T17-C01 stay open. T27 remains enforced and
+T41C remains blocked. The approval does not authorize production activation,
+real privileged provisioning, external notification delivery, shared database
+migrations, merge or T18 implementation.
+
 ## Approval scope
 
 Final proposal for owner approval, dated 2026-12-12. The [T17A backlog record](../.github/tasks/registration-single-contract-tasks.md#t17a)
