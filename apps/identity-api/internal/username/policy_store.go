@@ -42,7 +42,12 @@ func CheckSchema(ctx context.Context, q db.DBTX) error {
                 'phone_encrypted','phone_blind_index','mfa_totp_secret_encrypted','is_mfa_enabled','status',
                 'created_at','updated_at','deleted_at','webauthn_user_handle','auth_version','auth_epoch',
                 'lifecycle_revision','display_name','username_key','username_details_encrypted',
-                'username_policy_id','username_policy_fingerprint','username_policy_epoch','username_lookup_key_id']
+                'username_policy_id','username_policy_fingerprint','username_policy_epoch','username_lookup_key_id',
+                'privileged_governed']
+        AND EXISTS(SELECT 1 FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+            WHERE a.attrelid='public.users'::regclass AND a.attname='privileged_governed'
+            AND a.atttypid='boolean'::regtype AND a.attnotnull AND NOT a.attisdropped
+            AND pg_get_expr(d.adbin,d.adrelid)='false')
         AND NOT EXISTS(SELECT 1 FROM (VALUES
             ('username_key','bytea'),('username_details_encrypted','bytea'),('username_policy_id','uuid'),
             ('username_policy_fingerprint','bytea'),('username_policy_epoch','bigint'),('username_lookup_key_id','text')

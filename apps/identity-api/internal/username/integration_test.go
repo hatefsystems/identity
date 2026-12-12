@@ -1074,6 +1074,7 @@ func TestUsernameWeakenedSchemaFailsReadinessIntegration(t *testing.T) {
 	for name, sql := range map[string]string{
 		"tuple":                 `ALTER TABLE users DROP CONSTRAINT users_username_tuple; ALTER TABLE users ADD CONSTRAINT users_username_tuple CHECK(TRUE)`,
 		"nullable":              `ALTER TABLE users ALTER COLUMN username_policy_epoch SET NOT NULL`,
+		"governance_default":    `ALTER TABLE users ALTER COLUMN privileged_governed SET DEFAULT true`,
 		"unique":                `ALTER TABLE users DROP CONSTRAINT users_username_key_unique; CREATE UNIQUE INDEX users_username_key_unique ON users(username_key) WHERE deleted_at IS NULL`,
 		"deferred_unique":       `ALTER TABLE users DROP CONSTRAINT users_username_key_unique; ALTER TABLE users ADD CONSTRAINT users_username_key_unique UNIQUE(username_key) DEFERRABLE INITIALLY DEFERRED`,
 		"null_unique":           `ALTER TABLE users DROP CONSTRAINT users_username_key_unique; ALTER TABLE users ADD CONSTRAINT users_username_key_unique UNIQUE NULLS NOT DISTINCT(username_key)`,
