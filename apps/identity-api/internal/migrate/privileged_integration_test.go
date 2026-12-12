@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -226,9 +225,9 @@ func containFixtureHardware(ctx context.Context, t *testing.T, database *sql.DB,
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Database, cfg.User, cfg.Password = name, "fixture_containment_"+uuid.NewString()[:8], uuid.NewString()
-	role := pgx.Identifier{cfg.User}.Sanitize()
-	execFixture(ctx, t, database, "CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+cfg.Password+"'")
+	login, password := "fixture_containment_"+uuid.NewString()[:8], uuid.NewString()
+	role := pgx.Identifier{login}.Sanitize()
+	execFixture(ctx, t, database, "CREATE ROLE "+role+" LOGIN NOINHERIT PASSWORD '"+password+"'")
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), testTimeout)
 		defer cancel()
@@ -238,12 +237,10 @@ func containFixtureHardware(ctx context.Context, t *testing.T, database *sql.DB,
 	const workload = "spiffe://fixture.invalid/operator"
 	const subject = "identity.audit.fixture"
 	execFixture(ctx, t, database, `INSERT INTO public.operator_role_notice_binding(login,actor_id,actor_spiffe_id,audit_subject)
-		VALUES ($1,$2,$3,$4)`, cfg.User, actor, workload, subject)
-	grants, err := os.ReadFile("../../db/roles/privileged_containment.sql")
-	if err != nil {
-		t.Fatal("read containment role grants")
-	}
-	execFixture(ctx, t, database, strings.ReplaceAll(string(grants), `:"containment_role"`, role))
+		VALUES ($1,$2,$3,$4)`, login, actor, workload, subject)
+	execFixture(ctx, t, database, "GRANT USAGE ON SCHEMA privileged_auth TO "+role)
+	execFixture(ctx, t, database, "GRANT EXECUTE ON FUNCTION privileged_auth.contain_hardware_v1(uuid,uuid,uuid),"+
+		" privileged_auth.confirm_containment_v1(uuid,uuid,uuid) TO "+role)
 	installation := sha256.Sum256([]byte(name))
 	execFixture(ctx, t, database, "ALTER DATABASE "+pgx.Identifier{name}.Sanitize()+
 		" SET identity.session_configuration_v1='"+hex.EncodeToString(installation[:])+"'")
@@ -251,14 +248,15 @@ func containFixtureHardware(ctx context.Context, t *testing.T, database *sql.DB,
 	if err != nil {
 		t.Fatal("parse owned database fixture URL")
 	}
-	dsn.Path, dsn.User = "/"+name, url.UserPassword(cfg.User, cfg.Password)
+	dsn.Path, dsn.User = "/"+name, url.UserPassword(login, password)
 	pool, err := session.OpenPrivilegedContainmentPrimary(ctx, dsn.String(), session.PrimaryIdentity{
-		Cluster: cluster, Database: name, Role: cfg.User, Installation: installation, Fence: func(context.Context) error { return nil },
+		Cluster: cluster, Database: name, Role: login, Installation: installation, Fence: func(context.Context) error { return nil },
 	})
 	if err != nil {
 		t.Fatal("restricted containment role did not pass the effective privilege probe")
 	}
 	defer pool.Close()
+	cfg.Database, cfg.User, cfg.Password = name, login, password
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal("connect restricted containment login")
