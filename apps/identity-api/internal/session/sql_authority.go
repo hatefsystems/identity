@@ -30,7 +30,6 @@ func AuthorityDigest() [32]byte { return sha256.Sum256(policyManifest) }
 // SQLPolicyRevision fences the integrated ordinary MFA policy.
 const SQLPolicyRevision int64 = 2
 
-const policyGuard int64 = 5400001
 const preauthCapacityGuard int64 = 5400002
 
 // ErrSQLCredentialCloned distinguishes a locked counter rejection for audit.
@@ -122,7 +121,7 @@ func lockPolicy(ctx context.Context, tx pgx.Tx) error {
 	if tx == nil {
 		return ErrStoreUnavailable
 	}
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", policyGuard); err != nil {
+	if err := pglock.LockSessionPolicy(ctx, tx); err != nil {
 		return err
 	}
 	p, err := db.New(tx).SessionAuthorityPolicy(ctx)

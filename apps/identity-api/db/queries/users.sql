@@ -62,10 +62,10 @@ WHERE id = $1 AND deleted_at IS NULL AND status = 'active'
   AND display_name IS DISTINCT FROM $2;
 
 -- name: GetAccountAuthState :one
-SELECT status, deleted_at, auth_version, auth_epoch FROM users WHERE id = $1;
+SELECT status, deleted_at, auth_version, auth_epoch, privileged_governed FROM users WHERE id = $1;
 
 -- name: GetAccountAuthStateForUpdate :one
-SELECT status, deleted_at, auth_version, auth_epoch FROM users WHERE id = $1 FOR UPDATE;
+SELECT status, deleted_at, auth_version, auth_epoch, privileged_governed FROM users WHERE id = $1 FOR UPDATE;
 
 -- name: NextAccountAuthEpoch :one
 SELECT nextval('account_auth_epoch_seq')::bigint AS epoch;

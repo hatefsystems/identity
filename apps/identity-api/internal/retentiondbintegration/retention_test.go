@@ -506,6 +506,11 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
  'notice_routes', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM public.security_notice_routes r),
  'notices', (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id) FROM public.security_notices n),
  'notice_charges', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.channel,c.marked_at) FROM public.security_notice_charges c),
+ 'privileged_metadata', (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.singleton) FROM privileged_auth.metadata m),
+ 'privileged_profiles', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM privileged_auth.profile p),
+ 'privileged_hardware', (SELECT jsonb_agg(to_jsonb(h) ORDER BY h.id) FROM privileged_auth.hardware h),
+ 'privileged_pairs', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.account,p.generation) FROM privileged_auth.pair p),
+ 'privileged_containment', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.operation) FROM privileged_auth.containment_receipt r),
  'legacy_history', to_regclass('public.goose_db_version')::text
 )::text`).Scan(&state); err != nil {
 			t.Fatal(err)
@@ -513,7 +518,7 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
 		return state
 	}
 	var history string
-	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]"
+	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]"
 	if err := f.admin.QueryRow(f.ctx, `SELECT jsonb_agg(version_id ORDER BY version_id)::text
 FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != nil || history != expectedHistory {
 		t.Fatalf("expected complete migration lineage %s, got %s: %v", expectedHistory, history, err)
@@ -522,7 +527,7 @@ FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != ni
 
 	if err := migrate.Down(f.ctx, sqldb); err == nil {
 		t.Fatal("the destructive down migration was not refused")
-	} else if !strings.Contains(err.Error(), "operator role notice migration is forward-only") {
+	} else if !strings.Contains(err.Error(), "migration 21 is forward-only") {
 		t.Fatalf("down migration failed for the wrong reason: %v", err)
 	}
 	if after := snapshot(); after != before {

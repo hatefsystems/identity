@@ -127,7 +127,7 @@ func TestSessionAuthorityUpgradeAsRestrictedMigrator(t *testing.T) {
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal("restricted v14 upgrade after bootstrap", err)
 	}
-	if v, err := p.GetDBVersion(ctx); err != nil || v != 19 {
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 21 {
 		t.Fatal("unexpected lineage after upgrade", v, err)
 	}
 }
@@ -233,7 +233,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 		}
 		var functions, sequences int
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-			WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`).Scan(&functions); err != nil || functions != 54 {
+			WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`).Scan(&functions); err != nil || functions != 56 {
 			t.Fatalf("final function inventory: %d, %v", functions, err)
 		}
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace

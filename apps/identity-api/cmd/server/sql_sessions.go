@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -28,31 +27,6 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
-
-// An external fencing controller supplies this read-only mount while the
-// expected writer is exclusively admitted. Removing it withdraws readiness.
-// This process has no operation to mint, renew, or reestablish the fence.
-func mountedFence(path, expected string) func(context.Context) error {
-	return func(ctx context.Context) error {
-		if ctx.Err() != nil || path == "" || len(expected) < 32 || len(expected) > 256 {
-			return session.ErrStoreUnavailable
-		}
-		f, err := os.Open(path) // #nosec G304 G703 -- operator-selected fence mount; untrusted HTTP input never supplies the path
-		if err != nil {
-			return session.ErrStoreUnavailable
-		}
-		defer func() { _ = f.Close() }()
-		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 257 {
-			return session.ErrStoreUnavailable
-		}
-		data, err := io.ReadAll(io.LimitReader(f, 258))
-		if err != nil || !bytes.Equal(data, []byte(expected+"\n")) {
-			return session.ErrStoreUnavailable
-		}
-		return nil
-	}
-}
 
 func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Logger) (runErr error) {
 	// Do not start alternate HTTP/gRPC authorities alongside a staged SQL reader.
@@ -202,7 +176,7 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 
 func sessionPrimaryIdentity(fingerprint [32]byte) session.PrimaryIdentity {
 	return session.PrimaryIdentity{Cluster: os.Getenv("SESSION_AUTHORITY_CLUSTER"), Database: os.Getenv("SESSION_AUTHORITY_DATABASE"), Role: os.Getenv("SESSION_AUTHORITY_ROLE"), Installation: fingerprint,
-		Fence: mountedFence(os.Getenv("SESSION_AUTHORITY_FENCE_FILE"), os.Getenv("SESSION_AUTHORITY_FENCE_ID"))}
+		Fence: session.MountedFence(os.Getenv("SESSION_AUTHORITY_FENCE_FILE"), os.Getenv("SESSION_AUTHORITY_FENCE_ID"))}
 }
 
 // This worker has its own role and no HTTP listener or Redis dependency.

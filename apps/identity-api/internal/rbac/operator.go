@@ -79,6 +79,9 @@ func provisionRole(ctx context.Context, actions *adminaction.Service, operator u
 	if err != nil {
 		return err
 	}
+	if err := pglock.LockSessionPolicy(ctx, op.Tx); err != nil {
+		return err
+	}
 	if err := pglock.LockAccount(ctx, op.Tx, target); err != nil {
 		return err
 	}
