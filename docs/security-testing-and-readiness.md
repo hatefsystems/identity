@@ -1280,6 +1280,34 @@ the exact v19 inventory, including all four notification tables and the new
 operator binding table, and retains the row and digest comparisons. The
 integration aggregate remains failed for that original run.
 
-T17-C01 remains open for the task-specific GATE01/GATE02 evidence and
-independent GATE03 observations. See [draft PR #24](https://github.com/hatefsystems/identity/pull/24)
-for the current head and its workflow evidence.
+#### T17 post-merge technical closeout
+
+[PR #24](https://github.com/hatefsystems/identity/pull/24) merged at
+`9c760c267f7bc8972d8a400900c244728b5676a9`. Its tree matches the verified
+delivery and tested PR merge. [PR workflow 48793656603](https://github.com/hatefsystems/identity/actions/runs/48793656603)
+passed all 33 applicable jobs, including eight integration suites and both
+admin browser locales. The accepted run provides reusable evidence for the
+same merged code and fixtures.
+
+[Post-merge run 48798556525](https://github.com/hatefsystems/identity/actions/runs/48798556525)
+tested the named main revision. The gRPC cell stopped during PostgreSQL client
+installation after the runner's Microsoft package feed returned HTTP 403.
+The frontend cell failed in the standalone CSP browser appearance control wait.
+The integration inventory had no gRPC execution for that run. Compose and
+publication were skipped. The successful PR results retain their own source
+and run identities.
+
+| Criterion | Closeout coverage |
+| --- | --- |
+| T17-S01 | Exercise the current ordinary-only category decision with password, actual UV, UP only, historical contact evidence, preauthentication, recovery, a consumed backup and an unknown evidence policy. The approved privilege gate remains closed pending T17A. |
+| T17-U01 | Exercise the production policy functions over PostgreSQL with optional MFA, required MFA, an enabled factor with missing material, and a privileged category. Check independent factor evidence and preauthentication separately. Reuse the consumer recovery denial and evidence-shape unit matrices. |
+| T17-I01 | Drive the actual disposable operator service as a restricted database login through no-op, grant and revoke. Observe committed revision, membership, canonical audit intent and notice counts. Verify an authenticated HTTP session guard, cross-replica mTLS gRPC token validation, and the user token issuer with admin HTTP absent. |
+| T17-X01 | Pause the real role commit and require PostgreSQL to witness the other replica waiting before release. Check that issuance cannot continue from its old revision. The SQL browser exercises denial for a promoted account's old session after run-owned Redis loss and PostgreSQL outage and restart, while a separate account remains usable. Reuse commit-disconnect and token dependency-failure evidence. |
+| T17-B01 | Check that role revocation clears the affected private UI and leaves a separate ordinary account's exact session usable. Reuse the executable late disclosure, visibility, stale account and localized privacy checks. Independent accessibility, native zoom and remaining physical observations stay open. |
+
+T17-C01 stays open for independent acceptance. A possible owner-approved T17A
+development handoff would be limited to owned disposable services and the
+verified T17 authority interfaces. The owner must record the development input,
+scope and any dependency exception. CP03, the approved hardware and backup
+policy, actual device evidence and privileged activation remain separate gates.
+T41A-C01 and T16A-C01 stay open. T27 remains enforced and T41C remains blocked.
