@@ -152,7 +152,7 @@ func installEnrollmentPolicy(ctx context.Context, t *testing.T, owner *pgxpool.P
 }
 
 // ExerciseDisposableLifecycle drives the SQL lifecycle and transfers the HTTP probe a signed fixture.
-func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, HardwareLogin, contactproof.Cipher, uuid.UUID, uuid.UUID, string, func([]byte) []byte)) {
+func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, HardwareLogin, contactproof.Cipher, *pgxpool.Pool, *pgxpool.Pool, uuid.UUID, uuid.UUID, uuid.UUID, int64, string, func([]byte) []byte)) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	owner := enrollmentDatabase(ctx, t)
@@ -192,7 +192,7 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 	}
 
 	const lane, workload = "identity.audit.enrollment", "spiffe://identity.test/operator/enrollment"
-	const email, role = "enrolled@fixture.invalid", "dpo"
+	const email, role = "enrolled@fixture.invalid", "moderator"
 	actor, verifier := uuid.New(), uuid.New()
 	provider, err := kms.NewMockProvider(bytes.Repeat([]byte{9}, kms.KEKSize), 1)
 	if err != nil {
@@ -414,11 +414,36 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		}
 	}
 
-	httpProbe(t, l, cipher, scope.Account, first.Device, lane, func(challenge []byte) []byte {
+	admin := enrollmentLogin(ctx, t, owner)
+	adminGrants, err := os.ReadFile("../../db/roles/privileged_admin.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollmentExec(ctx, t, owner, strings.ReplaceAll(string(adminGrants), `:"admin_login"`, pgx.Identifier{loginName(admin)}.Sanitize()))
+	if err := dbprivilege.Check(ctx, admin, session.PrivilegedAdminRoleContract()); err != nil {
+		t.Fatalf("effective privileged admin grant check: %v", err)
+	}
+	target := uuid.New()
+	var lifecycleVersion int64
+	if err := owner.QueryRow(ctx, `INSERT INTO public.users(id,email,status) VALUES($1,'mod-target@fixture.invalid','active')
+		RETURNING lifecycle_revision`, target).Scan(&lifecycleVersion); err != nil {
+		t.Fatal(err)
+	}
+
+	httpProbe(t, l, cipher, owner, admin, scope.Account, first.Device, target, lifecycleVersion, lane, func(challenge []byte) []byte {
 		setOptions(&primary, challenge)
 		primary.counter++
 		return primary.makeResponse(t, nil, "", primary.ceremony.Origin, flags)
 	})
+
+	var moderated bool
+	if err := owner.QueryRow(ctx, `SELECT status='suspended' AND lifecycle_revision=$2+1
+		AND EXISTS(SELECT FROM public.event_outbox e WHERE e.lifecycle_user_id=$1 AND e.lifecycle_revision=$2+1)
+		AND EXISTS(SELECT FROM public.admin_action_contexts a JOIN public.event_outbox e ON e.id=a.action_id
+			WHERE a.account_ref=$1 AND e.admin_action AND e.payload::json->>'event_type'='admin.user.status_changed')
+		FROM public.users WHERE id=$1`, target, lifecycleVersion).Scan(&moderated); err != nil || !moderated {
+		t.Fatalf("protected moderation failed to commit its revision and durable intents: %v", err)
+	}
 
 	authorizeReplacement := func(replacement EnrollmentScope) EnrollmentSlot {
 		t.Helper()

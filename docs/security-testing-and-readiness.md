@@ -1417,10 +1417,27 @@ The `T17A_DISPOSABLE_PRIVILEGED_LOGIN=true` server option requires the test
 environment, distinct checked SQL grants and the mounted primary fence.
 Ordinary sessions continue to use the ordinary SQL role contract.
 
-This work does not close T17A. The existing SQL server mode still rejects
-admin and gRPC listener configuration. Exact-purpose sensitive-operation
-proofs, the full recovery and failure inventories, bilingual browser flows,
-the combined independent review, and source-bound final CI remain open. T42A,
-T42B and T42C retain their grant, interactive issuance and privileged consumer
-boundaries. The real-hardware allowlist remains empty. Operational acceptance
-still requires independent physical-device, accessibility and Persian review.
+Migration 23 adds one-use hardware action proofs for account status changes and
+targeted disclosure of account PII. Each proof binds the existing privileged
+session, browser key, exact purpose and target. A dedicated restricted SQL
+login consumes it in the transaction that authorizes the operation and writes
+the audit intent. A rolled-back operation leaves the proof available while
+its original deadline and parent authority remain live. Successful moderation
+also commits its lifecycle revision and event intent. Reauthentication and
+action proofs retain separate challenge purposes.
+
+The disposable SQL server can mount `GET /api/v1/admin/users/{user_id}` and
+`PATCH /api/v1/admin/users/{user_id}/status` with admin HTTP enabled and the
+legal workflow routes disabled. Startup requires the separate
+`T17A_ADMIN_DB_ROLE` and `T17A_ADMIN_DATABASE_URL`, the same primary fence
+and installation identity, an installed disposable governance baseline, and
+the existing rate-limit and audit configuration. Ordinary and admin-disabled
+SQL mode stay available. The remaining administration routes and SQL gRPC
+listener are closed. T42A owns durable code and refresh grants, T42B owns
+interactive authorization and consent, and T42C owns the admitting privileged
+evidence profile and live consumer checks across HTTP and gRPC.
+
+The full recovery and failure inventories, bilingual browser flows, combined
+independent review, and source-bound final CI remain open. The real-hardware
+allowlist stays empty. Operational acceptance still requires independent
+physical-device, accessibility and Persian review.

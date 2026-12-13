@@ -125,6 +125,7 @@ func OpenSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*p
 // installation. The login receives no direct grants on hardware or custody.
 func PrivilegedSessionRoleContract() dbprivilege.Contract {
 	contract := SQLRoleContract()
+	contract.Guards = append(contract.Guards, privilegedActionGuards()...)
 	contract.Functions = append(contract.Functions,
 		"privileged_auth.begin_login_v1(uuid,uuid,uuid,bytea,bytea,bytea)",
 		"privileged_auth.reserve_login_v1(uuid,uuid,bytea,bytea,uuid)",
@@ -134,6 +135,9 @@ func PrivilegedSessionRoleContract() dbprivilege.Contract {
 		"privileged_auth.reserve_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid)",
 		"privileged_auth.complete_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint)",
 		"privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea)",
+		"privileged_auth.begin_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,bytea,text,uuid)",
+		"privileged_auth.reserve_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid,text,uuid)",
+		"privileged_auth.complete_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint,text,uuid)",
 	)
 	return contract
 }
@@ -141,6 +145,43 @@ func PrivilegedSessionRoleContract() dbprivilege.Contract {
 // OpenPrivilegedSessionPrimary checks the scoped disposable session login.
 func OpenPrivilegedSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
 	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", PrivilegedSessionRoleContract())
+}
+
+// PrivilegedAdminRoleContract scopes the disposable operation writer separately
+// from the CP02 role that issues sessions and assertions.
+func PrivilegedAdminRoleContract() dbprivilege.Contract {
+	return dbprivilege.Contract{
+		Guards: privilegedActionGuards(),
+		Tables: []dbprivilege.Table{
+			{Name: "public.users", Select: true, UpdateColumns: []string{"status", "auth_version", "updated_at", "lifecycle_revision"}},
+			{Name: "public.user_roles", Select: true},
+			{Name: "public.role_permissions", Select: true},
+			{Name: "public.contact_verification_evidence", Select: true},
+			{Name: "public.legal_governance_policies", Select: true},
+			{Name: "public.legal_governance_baseline", Select: true},
+			{Name: "session_auth.policy", Select: true},
+			{Name: "public.event_outbox", InsertColumns: []string{"id", "subject", "payload", "created_at", "next_attempt_at", "admin_action", "lifecycle_user_id", "lifecycle_revision"}},
+			{Name: "public.admin_action_contexts", Insert: true},
+		},
+		Sequences: []string{"public.account_auth_epoch_seq"},
+		Functions: []string{
+			"privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea)",
+			"privileged_auth.consume_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,text,uuid)",
+		},
+	}
+}
+
+func privilegedActionGuards() []dbprivilege.Guard {
+	return []dbprivilege.Guard{
+		{Table: "public.role_permissions", Name: "privileged_permission_policy", Function: "privileged_auth.lock_profile_policy()", Type: 62},
+		{Table: "privileged_auth.reauthentication", Name: "privileged_action_commit", Function: "privileged_auth.check_consumed_action()", Type: 17},
+	}
+}
+
+// OpenPrivilegedAdminPrimary admits operation consumption and durable writes
+// using a distinct checked login on the same fenced primary.
+func OpenPrivilegedAdminPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", PrivilegedAdminRoleContract())
 }
 
 // OpenCleanupPrimary admits only the cleanup routine to its distinct role.

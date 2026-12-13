@@ -17,6 +17,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/lifecycle"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -168,6 +169,9 @@ func (s *Server) handleAdminGetUser() http.HandlerFunc {
 			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
 			return
 		}
+		if !s.authorizeSQLAdminRead(w, r, userID, includePII) {
+			return
+		}
 		user, err := s.adminStore(r).GetUserByIDForAdmin(r.Context(), userID)
 		if err != nil {
 			if isNoRows(err) {
@@ -253,18 +257,29 @@ func (s *Server) handleAdminUpdateUserStatus() http.HandlerFunc {
 			s.writeAdminError(w, http.StatusServiceUnavailable, "audit_unavailable")
 			return
 		}
-		current, ok := session.FromContext(r.Context())
-		if !ok || current.Kind != session.KindAuthenticated {
-			s.writeAdminError(w, http.StatusForbidden, "forbidden")
-			return
+		hardwareActor, hardware := r.Context().Value(privilegedAdminContextKey{}).(privilegedAdminActor)
+		version := hardwareActor.version
+		if !hardware {
+			current, ok := session.FromContext(r.Context())
+			if !ok || current.Kind != session.KindAuthenticated {
+				s.writeAdminError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			version = current.AuthVersion
 		}
-		if err := rbac.LockAuthorized(r.Context(), op.Tx, actor, []uuid.UUID{userID}, permAdminUsersStatusWrit, current.AuthVersion); err != nil {
+		if err := rbac.LockAuthorized(r.Context(), op.Tx, actor, []uuid.UUID{userID}, permAdminUsersStatusWrit, version); err != nil {
 			if errors.Is(err, rbac.ErrForbidden) {
 				s.writeAdminError(w, http.StatusForbidden, "forbidden")
 			} else {
 				s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
 			}
 			return
+		}
+		if hardware {
+			if err := hardwareActor.consume(r, op, userID, privileged.ActionUserStatusWrite); err != nil {
+				s.writePrivilegedAdminFailure(w, err)
+				return
+			}
 		}
 		existing, err := op.Queries.GetUserByIDForAdmin(r.Context(), userID)
 		if err != nil {

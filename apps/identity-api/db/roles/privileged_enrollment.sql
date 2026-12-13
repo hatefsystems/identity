@@ -32,3 +32,7 @@ GRANT EXECUTE ON FUNCTION privileged_auth.begin_reauthentication_v1(uuid,uuid,uu
     privileged_auth.reserve_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid),
     privileged_auth.complete_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint),
     privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea) TO :"session_login";
+
+GRANT EXECUTE ON FUNCTION privileged_auth.begin_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,bytea,text,uuid),
+    privileged_auth.reserve_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid,text,uuid),
+    privileged_auth.complete_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint,text,uuid) TO :"session_login";

@@ -22,6 +22,7 @@ type privilegedRequest struct {
 	Operation     uuid.UUID                    `json:"operation"`
 	Device        uuid.UUID                    `json:"device"`
 	Profile       uuid.UUID                    `json:"profile"`
+	Target        uuid.UUID                    `json:"target"`
 	Slot          privileged.EnrollmentSlot    `json:"slot"`
 	Purpose       privileged.EnrollmentPurpose `json:"purpose"`
 	Authorization string                       `json:"authorization"`
@@ -125,6 +126,30 @@ func (s *Server) registerPrivilegedRoutes(r chi.Router) {
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}, "account", "operation", "response"))
+		r.Post(privilegedPath+"/action-proof/options", s.privilegedRequest(func(w http.ResponseWriter, r *http.Request, input privilegedRequest) error {
+			sid, raw, err := privilegedCookie(r, b.Cookie)
+			if err != nil {
+				return err
+			}
+			scope := privileged.ActionScope{Purpose: string(input.Purpose), Target: input.Target}
+			options, err := h.BeginActionProof(r.Context(), input.Account, sid, raw, scope)
+			if err == nil {
+				writeJSON(w, http.StatusOK, options)
+			}
+			return err
+		}, "account", "purpose", "target"))
+		r.Post(privilegedPath+"/action-proof/verify", s.privilegedRequest(func(w http.ResponseWriter, r *http.Request, input privilegedRequest) error {
+			sid, raw, err := privilegedCookie(r, b.Cookie)
+			if err != nil {
+				return err
+			}
+			scope := privileged.ActionScope{Purpose: string(input.Purpose), Target: input.Target}
+			if err := h.FinishActionProof(r.Context(), input.Account, sid, input.Operation, raw, input.Response, scope); err != nil {
+				return err
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		}, "account", "operation", "purpose", "target", "response"))
 	}
 	if e := b.PrivilegedEnrollment; e != nil && e.Origin == s.cfg.PortalOrigin {
 		s.registerPrivilegedEnrollmentRoutes(r, e)

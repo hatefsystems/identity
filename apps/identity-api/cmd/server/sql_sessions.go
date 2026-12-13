@@ -18,25 +18,30 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
 
 func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Logger) (runErr error) {
-	// Do not start alternate HTTP/gRPC authorities alongside a staged SQL reader.
-	if cfg.GRPC.Enabled || cfg.Admin.Enabled {
-		return errors.New("main: SQL session mode requires closed private gRPC and admin listeners")
+	if cfg.GRPC.Enabled {
+		return errors.New("main: SQL mode requires a compatible admitted gRPC authority")
 	}
 	privilegedMode := os.Getenv("T17A_DISPOSABLE_PRIVILEGED_LOGIN")
 	if privilegedMode != "" && (privilegedMode != "true" || cfg.Environment != "test") {
 		return errors.New("main: privileged hardware login requires a disposable test installation")
+	}
+	if cfg.Admin.Enabled && (privilegedMode != "true" || cfg.Admin.WorkflowEnabled) {
+		return errors.New("main: SQL admin mode requires the disposable CP03 account operations configuration")
 	}
 	if len(wc.RPOrigins) != 1 || wc.RPOrigins[0] != cfg.PortalOrigin || wc.ChallengeTTL != 5*time.Minute {
 		return errors.New("main: unsupported SQL session RP policy")
@@ -177,7 +182,54 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 			Primary: primary, Authority: auth, RPID: wc.RPID, Origin: cfg.PortalOrigin,
 		}
 	}
-	srv := server.New(cfg, logger, server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder})
+	deps := server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder}
+	if cfg.Admin.Enabled {
+		adminID := id
+		adminID.Role = os.Getenv("T17A_ADMIN_DB_ROLE")
+		if adminID.Role == "" || adminID.Role == id.Role {
+			return errors.New("main: CP03 admin requires its own restricted primary login")
+		}
+		adminPool, err := session.OpenPrivilegedAdminPrimary(startup, os.Getenv("T17A_ADMIN_DATABASE_URL"), adminID)
+		if err != nil {
+			return err
+		}
+		defer adminPool.Close()
+		redisClient, err := buildRedisClient(cfg.Environment, logger)
+		if err != nil {
+			return err
+		}
+		defer func() { runErr = errors.Join(runErr, redisClient.Close()) }()
+		deps.AdminLimiter, err = ratelimit.NewRedisLimiter(redisClient)
+		if err != nil {
+			return err
+		}
+		auditCfg, err := config.LoadAudit(cfg.Environment)
+		if err != nil || !auditCfg.HasNATS() {
+			return errors.New("main: CP03 admin durable audit delivery requires NATS configuration")
+		}
+		deps.AdminActions, err = adminaction.New(adminPool, cipher, auditCfg.Subject, cfg.Admin.ContextRetention)
+		if err != nil {
+			return err
+		}
+		baselineID, err := uuid.Parse(cfg.Admin.GovernancePolicyID)
+		if err != nil || baselineID == uuid.Nil {
+			return errors.New("main: CP03 admin requires the disposable governance baseline ID")
+		}
+		deps.AdminReady = func(ctx context.Context) error {
+			baseline, err := legalpolicy.LoadBaseline(ctx, adminPool, baselineID, cfg.Environment)
+			if err != nil || !baseline.Fixture {
+				return errors.New("main: CP03 admin requires the installed disposable governance baseline")
+			}
+			if err := legalpolicy.ValidateBaseline(baseline, cfg.Admin.ContextRetention, cfg.Admin.LegalReleasedRetention, cfg.Environment); err != nil {
+				return err
+			}
+			return redisClient.Ping(ctx).Err()
+		}
+		if err := deps.AdminReady(startup); err != nil {
+			return err
+		}
+	}
+	srv := server.New(cfg, logger, deps)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	serve := make(chan error, 1)

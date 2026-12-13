@@ -90,6 +90,7 @@ func (s *Server) registerSQLSessionRoutes() {
 		routes.Post("/api/v1/auth/login/mfa", s.sqlMFA)
 	}
 	s.registerPrivilegedRoutes(routes)
+	s.registerPrivilegedAdminRoutes()
 	routes.Head("/api/v1/users/me", s.sqlSessionUse)
 	routes.Get("/api/v1/users/me", s.sqlSessionUse)
 	routes.Get("/api/v1/users/me/sessions", s.sqlSessionUse)
