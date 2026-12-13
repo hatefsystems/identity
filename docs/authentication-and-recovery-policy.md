@@ -103,6 +103,10 @@ independent MFA is a separate policy requirement. Required MFA cannot be disable
 removed or reclassified during repair to make the repaired primary sufficient.
 Known valid evidence of one factor is never upgraded to evidence of another.
 
+The [T17A CP03 hardware admission review](t17a-cp03-hardware-admission-review.md)
+proposes the implementation policy for privileged hardware and independent
+backup. Privileged admission remains closed pending approval and evidence.
+
 ## Authentication and Recovery States
 
 The [T16 evidence contract](data-architecture.md#earned-authentication-evidence-t16)

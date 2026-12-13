@@ -60,7 +60,7 @@ func TestCheckUsesBoundedReadOnlyCatalogAndNonNullArrays(t *testing.T) {
 	if err := json.Unmarshal(q.data, &encoded); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"Sequences", "Functions", "Guards"} {
+	for _, name := range []string{"Sequences", "Functions", "InvokerFunctions", "Guards"} {
 		if string(encoded[name]) != "[]" {
 			t.Fatalf("%s would cause a null catalog recordset", name)
 		}

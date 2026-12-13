@@ -82,7 +82,7 @@ AND (sqlc.narg(sid)::uuid IS NULL OR s.sid=sqlc.narg(sid)::uuid)
 AND (sqlc.narg(subject)::uuid IS NULL OR s.account=sqlc.narg(subject)::uuid)
 AND (sqlc.narg(jkt)::bytea IS NULL OR p.key=sqlc.narg(jkt)::bytea)
 AND s.revoked IS NULL AND clock_timestamp() < least(s.idle_until,s.absolute_until,sqlc.arg(consumer_until)::timestamptz)
-AND u.status='active' AND u.deleted_at IS NULL AND u.is_mfa_enabled=p.requires_mfa
+AND u.status='active' AND u.deleted_at IS NULL AND u.is_mfa_enabled=p.requires_mfa AND NOT u.privileged_governed
 AND p.category='ordinary' AND pol.rules_hash=sqlc.arg(policy_digest)::bytea AND pol.revision=2
 AND NOT EXISTS (SELECT FROM public.user_roles r WHERE r.user_id=s.account)
 AND ((NOT p.requires_mfa AND c.mechanism='none') OR

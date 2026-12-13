@@ -10,6 +10,8 @@ export async function generateMetadata() {
 export default async function LoginPage() {
   const t = await getTranslations('auth');
   const loginEnabled = process.env.NEXT_PUBLIC_LOGIN_ENABLED === 'true';
+  const privileged = process.env.IDENTITY_T17A_DISPOSABLE_BROWSER === 'true'
+    ? await getTranslations('privileged') : undefined;
   return (
     <AuthCard
       title={t('pages.login.title')}
@@ -22,6 +24,7 @@ export default async function LoginPage() {
       }
     >
       <LoginScreen enabled={loginEnabled} />
+      {privileged && <AuthLink href="/privileged">{privileged('title')}</AuthLink>}
     </AuthCard>
   );
 }

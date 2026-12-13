@@ -17,6 +17,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/lifecycle"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -54,9 +55,8 @@ func (s *Server) handleAdminListUsers() http.HandlerFunc {
 			}
 			status = &raw[0]
 		}
-		includePII, err := s.callerHasPII(r, actor)
-		if err != nil {
-			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+		includePII, ok := s.authorizeSQLAdminUserAccess(w, r, nil, actor, privileged.ActionUserListPII)
+		if !ok {
 			return
 		}
 		op, _ := adminaction.FromContext(r.Context())
@@ -107,15 +107,6 @@ func (s *Server) handleAdminLookupUser() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		includePII, err := s.callerHasPII(r, actor)
-		if err != nil {
-			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
-			return
-		}
-		if !includePII {
-			s.writeAdminError(w, http.StatusForbidden, "forbidden")
-			return
-		}
 		var req struct {
 			Email string `json:"email"`
 		}
@@ -131,6 +122,22 @@ func (s *Server) handleAdminLookupUser() http.HandlerFunc {
 		if err != nil {
 			s.writeAdminError(w, http.StatusBadRequest, "invalid_request")
 			return
+		}
+		if _, isPrivileged := s.privilegedActor(r); isPrivileged {
+			if !s.authorizeSQLAdminScopedRead(w, r, nil, permAdminUsersReadPII,
+				privileged.LookupTarget(privileged.ActionUserLookupPII, email), privileged.ActionUserLookupPII) {
+				return
+			}
+		} else {
+			includePII, err := s.callerHasPII(r, actor)
+			if err != nil {
+				s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+				return
+			}
+			if !includePII {
+				s.writeAdminError(w, http.StatusForbidden, "forbidden")
+				return
+			}
 		}
 		user, err := s.adminStore(r).GetUserByEmailForAdmin(r.Context(), email)
 		items := []adminUserResponse{}
@@ -151,8 +158,7 @@ func (s *Server) handleAdminLookupUser() http.HandlerFunc {
 
 func (s *Server) handleAdminGetUser() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := s.adminActor(w, r)
-		if !ok {
+		if _, ok := s.adminActor(w, r); !ok {
 			return
 		}
 		if !validAdminQuery(r) {
@@ -163,9 +169,8 @@ func (s *Server) handleAdminGetUser() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		includePII, err := s.callerHasPII(r, actor)
-		if err != nil {
-			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+		includePII, ok := s.authorizeSQLAdminUserAccess(w, r, []uuid.UUID{userID}, userID, privileged.ActionUserReadPII)
+		if !ok {
 			return
 		}
 		user, err := s.adminStore(r).GetUserByIDForAdmin(r.Context(), userID)
@@ -253,18 +258,29 @@ func (s *Server) handleAdminUpdateUserStatus() http.HandlerFunc {
 			s.writeAdminError(w, http.StatusServiceUnavailable, "audit_unavailable")
 			return
 		}
-		current, ok := session.FromContext(r.Context())
-		if !ok || current.Kind != session.KindAuthenticated {
-			s.writeAdminError(w, http.StatusForbidden, "forbidden")
-			return
+		hardwareActor, hardware := r.Context().Value(privilegedAdminContextKey{}).(privilegedAdminActor)
+		version := hardwareActor.version
+		if !hardware {
+			current, ok := session.FromContext(r.Context())
+			if !ok || current.Kind != session.KindAuthenticated {
+				s.writeAdminError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			version = current.AuthVersion
 		}
-		if err := rbac.LockAuthorized(r.Context(), op.Tx, actor, []uuid.UUID{userID}, permAdminUsersStatusWrit, current.AuthVersion); err != nil {
+		if err := rbac.LockAuthorized(r.Context(), op.Tx, actor, []uuid.UUID{userID}, permAdminUsersStatusWrit, version); err != nil {
 			if errors.Is(err, rbac.ErrForbidden) {
 				s.writeAdminError(w, http.StatusForbidden, "forbidden")
 			} else {
 				s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
 			}
 			return
+		}
+		if hardware {
+			if err := hardwareActor.consume(r, op, userID, privileged.ActionUserStatusWrite); err != nil {
+				s.writePrivilegedAdminFailure(w, err)
+				return
+			}
 		}
 		existing, err := op.Queries.GetUserByIDForAdmin(r.Context(), userID)
 		if err != nil {

@@ -37,7 +37,9 @@ type Contract struct {
 	Tables    []Table
 	Sequences []string
 	Functions []string
-	Guards    []Guard
+	// InvokerFunctions are restricted application routines that use the login's existing table privileges.
+	InvokerFunctions []string
+	Guards           []Guard
 }
 
 // Check requires an actual, non-owner, non-inheriting login with no membership
@@ -56,6 +58,9 @@ func Check(ctx context.Context, q db.DBTX, contract Contract) error {
 	}
 	if contract.Functions == nil {
 		contract.Functions = []string{}
+	}
+	if contract.InvokerFunctions == nil {
+		contract.InvokerFunctions = []string{}
 	}
 	if contract.Guards == nil {
 		contract.Guards = []Guard{}
@@ -79,8 +84,10 @@ func Check(ctx context.Context, q db.DBTX, contract Contract) error {
     "Update" boolean,"Delete" boolean,"InsertColumns" jsonb,"UpdateColumns" jsonb)),
  relations AS (SELECT c.* FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'),
- functions AS (SELECT to_regprocedure(x) AS oid FROM specification,
-   jsonb_array_elements_text(coalesce(value->'Functions','[]'::jsonb)) x),
+ functions AS (SELECT to_regprocedure(x) AS oid, true AS definer FROM specification,
+   jsonb_array_elements_text(value->'Functions') x
+   UNION ALL SELECT to_regprocedure(x), false FROM specification,
+   jsonb_array_elements_text(value->'InvokerFunctions') x),
  sequences AS (SELECT to_regclass(x) AS oid FROM specification,
    jsonb_array_elements_text(coalesce(value->'Sequences','[]'::jsonb)) x)
  SELECT current_user=session_user AND r.rolcanlogin AND NOT r.rolinherit
@@ -153,11 +160,14 @@ func Check(ctx context.Context, q db.DBTX, contract Contract) error {
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
    WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
    AND (p.prosecdef OR p.proname IN ('advance_chain_head','chain_table_guard','security_event_ledger_guard',
-     'mvp_audit_logs_guard','legal_governance_immutable','legal_workflow_event_immutable'))
+     'mvp_audit_logs_guard','legal_governance_immutable','legal_workflow_event_immutable',
+     'legal_transparency_count','legal_transparency_lock_year'))
    AND pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')
    AND NOT EXISTS(SELECT 1 FROM functions WHERE oid=p.oid))
  AND NOT EXISTS(SELECT 1 FROM functions f JOIN pg_catalog.pg_proc p ON p.oid=f.oid
-   WHERE NOT p.prosecdef OR NOT coalesce(p.proconfig,'{}') @> ARRAY['search_path=pg_catalog, pg_temp']
+   WHERE p.prosecdef<>f.definer
+   OR NOT coalesce(p.proconfig,'{}') @> ARRAY[CASE WHEN f.definer
+       THEN 'search_path=pg_catalog, pg_temp' ELSE 'search_path=pg_catalog, public' END]
    OR EXISTS(SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) acl
      WHERE (acl.grantee=0 AND acl.privilege_type='EXECUTE') OR (acl.grantee=r.oid AND acl.is_grantable)))
  AND NOT EXISTS(SELECT 1 FROM specification,

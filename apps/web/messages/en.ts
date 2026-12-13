@@ -12,6 +12,7 @@ import { auditEn } from './audit';
 import { integrityEn } from './integrity';
 import { legalEn } from './legal';
 import { locationEn } from './location';
+import { privilegedEn } from './privileged';
 
 const en = {
   registration: registrationEn,
@@ -28,6 +29,7 @@ const en = {
   integrity: integrityEn,
   legal: legalEn,
   location: locationEn,
+  privileged: privilegedEn,
 } as const;
 
 export default en;

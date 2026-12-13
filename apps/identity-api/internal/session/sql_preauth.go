@@ -92,7 +92,14 @@ func (a *SQLAuthority) ReservePreauth(ctx context.Context, primary PrimaryDB, ha
 		if src.State != "pending" || src.Version == nil || src.PolicyRevision != SQLPolicyRevision || !bytes.Equal(src.Key, key) || !u.IsMfaEnabled {
 			return ErrAccountIneligible
 		}
-		if err := a.eligible(ctx, q, u, *src.Version); err != nil {
+		evidence, err := q.GetSessionPrimary(ctx, src.AttemptID)
+		if err != nil {
+			return err
+		}
+		if evidence.Version != *src.Version {
+			return ErrAccountIneligible
+		}
+		if err := a.eligibleEvidence(ctx, tx, u, evidence); err != nil {
 			return err
 		}
 		h, err := q.LockSessionPreauth(ctx, src.AttemptID)

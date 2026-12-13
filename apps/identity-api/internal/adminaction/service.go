@@ -77,6 +77,8 @@ type Operation struct {
 	Queries *db.Queries
 	ID      uuid.UUID
 	Event   audit.Event
+	// BeforeCommit rechecks time-sensitive authority after writing the audit intent.
+	BeforeCommit func(context.Context) error
 	// AfterCommit performs optional local credential cleanup after durable commit.
 	AfterCommit func() error
 
@@ -203,6 +205,11 @@ func (op *Operation) Commit(ctx context.Context) error {
 		ID: op.ID, Subject: op.service.subject, Payload: string(encoded), CreatedAt: timestamp(op.occurredAt),
 	}); err != nil {
 		return ErrUnavailable
+	}
+	if op.BeforeCommit != nil {
+		if err := op.BeforeCommit(ctx); err != nil {
+			return err
+		}
 	}
 	if err := op.commit(ctx); err != nil {
 		return ErrUnavailable

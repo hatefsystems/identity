@@ -134,7 +134,7 @@ func (a *DBAccountState) Validate(ctx context.Context, userID string, version in
 	if err != nil {
 		return fmt.Errorf("session: account state: %w", err)
 	}
-	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version {
+	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version || state.PrivilegedGoverned {
 		return ErrAccountIneligible
 	}
 	return nil
@@ -163,7 +163,7 @@ func (a *DBAccountState) withActive(ctx context.Context, userID string, version 
 	if err != nil {
 		return err
 	}
-	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version {
+	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version || state.PrivilegedGoverned {
 		return ErrAccountIneligible
 	}
 	if a.requireOrdinary {

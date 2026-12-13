@@ -891,13 +891,13 @@ fingerprints in audit.
 | `POST /legal-cases/{case_id}/close`                      | Explicit closure without a response; never releases a hold.                                                                                                                                                   |
 | `GET /legal-reviews`                                     | Due review queue requiring both case-read and hold-read permissions.                                                                                                                                          |
 | `POST /legal-holds/{hold_id}/reviews`                    | Advisory review/history, starting at `expected_version=0`; original hold replay fields are unchanged.                                                                                                         |
-| `GET /legal-holds/{hold_id}/reviews`                     | Gated audited handoff requiring live `legal.holds.read` only, no case-read or step-up. Returns effective schedule, current version and bounded decrypted newest-first history. No query/body/idempotency key. |
+| `GET /legal-holds/{hold_id}/reviews`                     | Gated audited handoff requiring live `legal.holds.read`. The disposable privileged path also consumes one-use `legal.holds.reviews.read` bound to that hold. A parent session, account-list proof, or review mutation proof does not disclose the decrypted history. No query/body/idempotency key. |
 | `POST /legal-cases/{case_id}/response`                   | Exact content revision, outcome, rationale and encrypted manifest (recipient/evidence/legal basis and exact subject/time/field/artifact selection).                                                           |
 | `POST /legal-cases/{case_id}/response/approve`           | Exact expected state, content and proposal revisions; different DPO for data-bearing outcomes.                                                                                                                |
 | `POST /legal-cases/{case_id}/response/delivery`          | Same approved revisions, UTC `delivered_at`, external `receipt_reference`; attests one final delivery and closes the case.                                                                                    |
 | `GET /legal-transparency/monthly?start=YYYY-MM&months=N` | Exact audited aggregates for 1-12 months, explicit coverage and late-entry limitations.                                                                                                                       |
 | `POST /legal-transparency/reports`                       | Prepare a completed UTC `year`, `expected_version=0`; immutable snapshot.                                                                                                                                     |
-| `GET /legal-transparency/reports/{report_id}`            | Internal approval representation including digest, source/policy version and staleness.                                                                                                                       |
+| `GET /legal-transparency/reports/{report_id}`            | Internal approval representation including digest, source/policy version and staleness. On the disposable privileged path the artifact payload is withheld; `legal.transparency.download` remains the one-use disclosure of those bytes. |
 | `POST /legal-transparency/reports/{report_id}/approve`   | Different DPO approves exact `expected_version`, `data_version`, `policy_version`, `digest`.                                                                                                                  |
 | `POST /legal-transparency/reports/{report_id}/download`  | Expected version; returns only the approved aggregate JSON bytes, not the internal report representation.                                                                                                     |
 
@@ -1125,8 +1125,10 @@ session listing, owner-scoped revocation and logout. Successful direct login
 returns 204, a host-only Strict Secure HttpOnly cookie and single canonical UUID
 headers `X-Portal-Subject` and `X-Portal-Session`. An MFA-required primary
 returns the existing bounded preauthentication response. Public MFA completion
-requires the T21A adapter and explicitly provisioned shared replay keys. Human OAuth, administration, repair, contact-code
-issuance and unintegrated protected operations are closed in this mode.
+requires the T21A adapter and explicitly provisioned shared replay keys. Human
+OAuth, repair, contact-code issuance and unintegrated protected operations
+remain closed in this mode. T17A adds scoped administration on explicitly
+configured disposable installations.
 
 A warm browser sends the original key, the public SID in `X-Portal-Session`
 and `X-Portal-Bootstrap: 1` on its first GET of `/api/v1/users/me`. A cold
@@ -1160,3 +1162,42 @@ A conclusive wrong code may release only its own claim. After a reserved match,
 an unavailable/failed final decision or unknown commit returns `outcome_unknown`
 without cookie or binding headers. No retry or reconciliation endpoint issues
 replacement authority. Other SQL TOTP consumers remain closed.
+
+### T17A disposable privileged SQL APIs
+
+All ceremony endpoints are POSTs under `/api/v1/auth/privileged`. Each
+request requires the admitted origin and a fresh browser DPoP proof. A
+pre-handler nonce challenge permits one retry of that request. Enrollment and
+replacement use the operation's original browser key and never deliver a
+session cookie.
+
+| Endpoints | Binding and response |
+| --- | --- |
+| `/enrollment/redeem` | Exact `account`, `operation` and one-use `authorization`. Returns 204 after spending the invitation. |
+| `/enrollment/options`, `/enrollment/register`, `/enrollment/assert` | Options bind the operation, slot and purpose. Creation verifies the requested profile and signed registration and returns an opaque staged device reference. Assertions verify the exact challenge under `possess`, `grant` or `survivor`. An independently authenticated verifier approves the staged evidence. The role operator decides initial admission in the T17 transaction. |
+| `/replacement/options`, `/replacement/commit`, `/replacement/receipt` | The options request names the surviving device. Commit requires signed survivor verification and witnessed replacement. The receipt reports only whether the original operation committed, under the same account and browser key. |
+| `/login/options`, `/login/verify`, `/session` | The login pins the exact account and asserted device. The other pair member must remain independently admitted. The SQL completion returns the normal strict cookie and binding headers once all required factors succeed. Bootstrap checks that cookie, SID, browser key and live authority and returns the original authentication time and expiry. |
+| `/reauthentication/options`, `/reauthentication/verify` | A fresh hardware assertion adds freshness to the exact parent and leaves its original deadlines intact. Returns 204 without a new cookie. |
+| `/action-proof/options`, `/action-proof/verify` | Available with scoped admin HTTP enabled. The exact parent, browser key, purpose, target and permission revision bind the challenge. Verification returns 204 and the original attempt identifies the verified proof. |
+
+The disposable admin consumer receives the original attempt in
+`X-Privileged-Action-Proof`. Migration 25 binds proof consumption to the
+specific operation below. The proof remains bound to its original session,
+browser key, and permission revision.
+
+| Protected operation | Purpose and target |
+| --- | --- |
+| Account status | `admin.users.status.write` and the account UUID |
+| Account PII detail, list, or exact lookup | `admin.users.read.pii`, `admin.users.list.pii`, or `admin.users.lookup.pii` with the account, actor, or canonical lookup reference respectively |
+| Legal hold apply, list, release, review, or review history | `legal.holds.apply`, `legal.holds.read`, `legal.holds.release`, `legal.holds.review`, or `legal.holds.reviews.read`. Apply and preservation bind the account. List binds the filtered account and rejects an omitted account filter. Release and review bind the hold. Review history binds that same hold and cannot reuse the list or review purposes. |
+| Preservation and legal attribution inquiry | `legal.preservation.create` and the account UUID, or `legal.inquiry.lookup` and the canonical inquiry reference |
+| Legal cases and responses | Separate create, read, revise, review, close, response preparation, response approval, and delivery purposes. Creation binds the idempotency UUID. Other operations bind the applicable case or actor UUID. |
+| Legal transparency | Separate prepare, approve, and download purposes. Preparation binds the idempotency UUID. Approval and download bind the report UUID. Privileged review GET returns digest and versions with a null payload. |
+
+PostgreSQL consumes the proof with the protected operation and its audit intent.
+An unavailable or uncertain decision withholds private response data. The
+sensitive disclosures in the table consume a one-use proof for the exact
+purpose and target. Other read-only operations still require current parent
+freshness and the operation's role and permission checks. See the
+[T17A readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
+for the disposable configuration and open acceptance.

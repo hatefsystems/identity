@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { createServer as tcpServer } from 'node:net';
@@ -146,6 +146,7 @@ export function portalRoute(path) {
   }
   if (/^\/api\/v1\/(?:admin\/(?:capabilities|users(?:\/lookup)?|audit-logs(?:\/verify)?|ledger\/verify|legal-holds|preservation-requests|legal-inquiry\/lookup)|users\/me(?:\/(?:sessions|profile|private-data|username|deletion))?|auth\/(?:login(?:\/(?:code\/(?:request|verify)|mfa))?|logout|session|stepup\/(?:challenge|verify)|action-proofs\/first-passkey\/(?:challenge|verify)|webauthn\/(?:keys|(?:login|register)\/(?:generate-options|verify))|mfa\/totp\/(?:setup|enable|disable)|recovery-codes\/(?:generate|status|verify)|deletion\/reclaim(?:\/options)?))\/?$/.test(pathname) ||
       /^\/(?:admin(?:\/(?:users|audit-logs|integrity|legal))?|dashboard(?:\/(?:profile|security|sessions|privacy))?|login(?:\/webauthn)?|recover-account)$/.test(pathname)) return pathname;
+  if (/^\/api\/v1\/auth\/privileged\/(?:session|(?:login|reauthentication|action-proof)\/(?:options|verify))$/.test(pathname)) return pathname;
   return '[redacted-route]';
 }
 
@@ -154,6 +155,7 @@ export function replicaFor(path, sequence) {
   // nonce retries. Round-robin alone could put every successful retry on B.
   if (path === '/api/v1/auth/deletion/reclaim/options') return 0;
   if (path === '/api/v1/auth/deletion/reclaim' || path === '/api/v1/auth/deletion/reclaim/') return 1;
+  if (path.startsWith('/api/v1/auth/privileged/') && path.endsWith('/options')) return 0;
   if (path.endsWith('/generate-options') || path.endsWith('/stepup/challenge')) return 0;
   if (path.endsWith('/verify')) return 1;
   return sequence % 2;
@@ -304,9 +306,9 @@ export function disposableServiceFailure(service, state, output) {
 export function browserFailure(error, stage = 'unknown') {
   const kind = error?.name === 'AssertionError' ? 'assertion' : 'operation';
   const location = typeof error?.stack === 'string'
-    ? error.stack.match(/(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|login-browser)\.mjs:\d+:\d+/)?.[0]
+    ? error.stack.match(/(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|login-browser|privileged-browser-ui)\.mjs:\d+:\d+/)?.[0]
     : undefined;
-  const checkpoint = /^[a-z-]{1,64}$/.test(stage) ? stage : 'unknown';
+  const checkpoint = /^[a-zA-Z-]{1,64}$/.test(stage) ? stage : 'unknown';
   // Browser exception messages can embed full Cookie/DPoP/grant headers or DOM
   // values. Source coordinates and a fixed checkpoint are enough to investigate.
   return `Portal browser ${kind} failed during ${checkpoint}${location ? ` at ${location}` : ''}; sensitive exception details suppressed.`;
@@ -659,6 +661,15 @@ authorization {
         else if (state==='up') operation(['start',redis.containerID]);
         else throw new Error('Unknown run-owned cache operation');
       },
+      async restoreFixtureCacheOwner() {
+        await waitFor(() => operation(['exec', redis.containerID, 'redis-cli', 'ping'], true).stdout.trim() === 'PONG',
+          'owned fixture cache restart', 10_000, lifecycle);
+        const cli = (...args) => operation(['exec', redis.containerID, 'redis-cli', '--raw', ...args]).stdout.trim();
+        const owner = cli('GET', 'portal-fixture:owner');
+        if (owner === runID) return;
+        assert(owner === '' && cli('DBSIZE') === '0', 'Owned fixture cache must restart empty');
+        assert.equal(cli('SET', 'portal-fixture:owner', runID, 'EX', '3600', 'NX'), 'OK');
+      },
       setDatabase(up) {
         assert.equal(typeof up,'boolean');
         operation([up?'start':'stop',postgres.containerID]);
@@ -944,12 +955,14 @@ export async function runPortalIntegrationSuites({ invocation = integrationInvoc
   return report;
 }
 
-export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false } = {}) {
+export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false, privileged = false } = {}) {
+  assert.equal(typeof privileged, 'boolean', 'Privileged harness mode must be explicit');
   assert.equal(typeof admin, 'boolean', 'Admin harness mode must be explicit');
   assert.equal(typeof login, 'boolean', 'Login harness mode must be explicit');
   assert.equal(typeof firstPasskey, 'boolean', 'First-passkey harness mode must be explicit');
   assert(!firstPasskey || login && !admin, 'First-passkey probe requires an isolated password-login harness');
-  assert(!sqlSessions || (login && !admin && !firstPasskey), 'SQL browser requires a dedicated login harness');
+  assert(!privileged || (sqlSessions && admin && !login && !firstPasskey), 'Privileged browser requires isolated SQL admin mode');
+  assert(!sqlSessions || privileged || (login && !admin && !firstPasskey), 'SQL browser requires a dedicated login harness');
   let apiBinary = resolve(backend, 'bin/identity-api');
   let fixtureBinary = resolve(backend, 'bin/portal-fixture');
   let notifierBinary = resolve(backend, 'bin/deletion-notifier');
@@ -962,6 +975,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     access(notifierBinary),
     ...(admin ? [access(signerBinary), access(publisherBinary), access(legalBinary)] : []),
     access(resolve(workspace, 'apps/web/.next/BUILD_ID')),
+    ...(privileged ? [access(resolve(workspace, 'apps/web/.next/standalone/apps/web/server.js'))] : []),
   ]).catch(() => {
     throw new Error(
       'Build web, identity-api, fixture, deletion-notifier, and (for admin mode) audit-signer/admin-audit-publisher/admin-legal before this suite'
@@ -1149,6 +1163,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     const [apiA, apiB, nextPort] = await freePorts(3);
     const apiPorts = [apiA, apiB];
     let sequence = 0;
+    let sessionProbe = 0;
     const routeEvidence = new Map();
     const originEvidence = { unsafe: 0, anonymous: 0, mismatched: 0, referrers: 0, admin: 0, legal: 0 };
     const captures = new Map();
@@ -1218,7 +1233,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         if (request.headers.origin !== origin) originEvidence.mismatched++;
         if (request.headers.referer) originEvidence.referrers++;
       }
-      const replica = replicaFor(path, sequence++);
+      const replica = privileged && path === '/api/v1/auth/privileged/session' && request.headers.dpop
+        ? sessionProbe % 2 : replicaFor(path, sequence++);
       const upstream = httpRequest(
         {
           hostname: '127.0.0.1',
@@ -1260,6 +1276,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
             const key = `${request.method} ${portalRoute(path)}`;
             const hits = routeEvidence.get(key) || [0, 0];
             hits[replica]++;
+            if (privileged && path === '/api/v1/auth/privileged/session') sessionProbe++;
             routeEvidence.set(key, hits);
           }
           response.writeHead(result.statusCode, result.headers);
@@ -1456,6 +1473,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         SESSION_AUTHORITY_CODE_KEY:randomBytes(32).toString('base64url'), SESSION_AUTHORITY_CODE_VERSION:'1',
         SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',
       });
+      if (privileged) Object.assign(apiEnvironment, { T17A_DISPOSABLE_PRIVILEGED_LOGIN: 'true', GOMAXPROCS: '2' });
       const digest = spawnSync(apiBinary,[],{cwd:backend, env:{...cleanEnvironment(),...apiEnvironment,SESSION_AUTHORITY_MODE:'sql-fingerprint'},
         encoding:'utf8',timeout:10000,maxBuffer:8192});
       assert(digest.status===0 && /^[a-f0-9]{64}\n$/.test(digest.stdout),'Invalid replica configuration fingerprint');
@@ -1465,6 +1483,38 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         ALTER DATABASE "${database}" SET identity.session_configuration_v1='${digest.stdout.trim()}';
         ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}`);
       services.sqlControl.query("INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('session_fixture_api','identity.audit.logs','enqueue')");
+      if (privileged) {
+        const adminPassword = randomBytes(32).toString('hex');
+        const enrollmentGrants = await readFile(resolve(backend, 'db/roles/privileged_enrollment.sql'), 'utf8');
+        const adminGrants = await readFile(resolve(backend, 'db/roles/privileged_admin.sql'), 'utf8');
+        const containmentGrants = await readFile(resolve(backend, 'db/roles/privileged_containment.sql'), 'utf8');
+        services.sqlControl.query(`CREATE ROLE portal_fixture_privileged_admin LOGIN NOINHERIT PASSWORD '${adminPassword}';
+          CREATE ROLE portal_fixture_containment NOLOGIN NOINHERIT;
+          CREATE ROLE portal_fixture_enrollment_operator NOLOGIN NOINHERIT;
+          CREATE ROLE portal_fixture_enrollment_verifier NOLOGIN NOINHERIT;
+          CREATE ROLE portal_fixture_enrollment_ceremony NOLOGIN NOINHERIT;
+          ${enrollmentGrants.replaceAll(':"session_login"', 'session_fixture_api')
+            .replaceAll(':"operator_login"', 'portal_fixture_enrollment_operator')
+            .replaceAll(':"verifier_login"', 'portal_fixture_enrollment_verifier')
+            .replaceAll(':"ceremony_login"', 'portal_fixture_enrollment_ceremony')}
+          ${adminGrants.replaceAll(':"admin_login"', 'portal_fixture_privileged_admin')}
+          ${containmentGrants.replaceAll(':"containment_role"', 'portal_fixture_containment')}
+          CREATE POLICY portal_privileged_admin_receipt_append ON public.event_outbox
+            FOR INSERT TO portal_fixture_privileged_admin
+            WITH CHECK (admin_action AND subject='identity.audit.logs');
+          CREATE POLICY portal_privileged_moderation_lifecycle_append ON public.event_outbox
+            FOR INSERT TO portal_fixture_privileged_admin
+            WITH CHECK (NOT admin_action AND lifecycle_user_id IS NOT NULL
+              AND subject IN ('identity.user.suspended','identity.user.updated'));
+          INSERT INTO public.operator_role_notice_binding(login,actor_id,actor_spiffe_id,audit_subject)
+          VALUES ('portal_fixture_containment','${randomUUID()}','spiffe://identity.test/operator/browser','identity.audit.logs');`);
+        const adminDB = new URL(fixtureDB);
+        adminDB.username = 'portal_fixture_privileged_admin';
+        adminDB.password = adminPassword;
+        apiEnvironment.T17A_ADMIN_DB_ROLE = adminDB.username;
+        apiEnvironment.T17A_ADMIN_DATABASE_URL = adminDB.href;
+        secrets.push(adminPassword, adminDB.href);
+      }
       fixtureDB.username='session_fixture_api'; fixtureDB.password=password;
       apiEnvironment.DATABASE_URL=fixtureDB.href;
       secrets.push(password,fence,fixtureDB.href);
@@ -1532,23 +1582,34 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     startAPIs();
     if (!sqlSessions) startNotifier();
-    start(
-      'Next production',
-      process.execPath,
-      [
-        resolve(workspace, 'node_modules/next/dist/bin/next'),
-        'start',
-        '--hostname',
-        '127.0.0.1',
-        '--port',
-        String(nextPort),
-      ],
-      { NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' },
-      resolve(workspace, 'apps/web')
-    );
+    if (privileged) {
+      const standalone = resolve(temporary, 'next');
+      await cp(resolve(workspace, 'apps/web/.next/standalone'), standalone, { recursive: true });
+      const app = resolve(standalone, 'apps/web');
+      await cp(resolve(workspace, 'apps/web/.next/static'), resolve(app, '.next/static'), { recursive: true });
+      await cp(resolve(workspace, 'apps/web/public'), resolve(app, 'public'), { recursive: true });
+      start('Next standalone', process.execPath, [resolve(app, 'server.js')], {
+        IDENTITY_T17A_DISPOSABLE_BROWSER: 'true', NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1', HOSTNAME: '127.0.0.1', PORT: String(nextPort),
+      }, app);
+    } else {
+      start(
+        'Next production',
+        process.execPath,
+        [
+          resolve(workspace, 'node_modules/next/dist/bin/next'),
+          'start',
+          '--hostname',
+          '127.0.0.1',
+          '--port',
+          String(nextPort),
+        ],
+        { NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' },
+        resolve(workspace, 'apps/web')
+      );
+    }
     for (const [label, port, path] of [
-      ['API A', apiPorts[0], '/healthz'],
-      ['API B', apiPorts[1], '/healthz'],
+      ['API A', apiPorts[0], privileged ? '/readyz' : '/healthz'],
+      ['API B', apiPorts[1], privileged ? '/readyz' : '/healthz'],
       ['production Next', nextPort, '/login'],
     ]) {
       await waitForPortal(async () => {

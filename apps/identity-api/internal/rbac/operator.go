@@ -25,7 +25,7 @@ import (
 // serialize with moderation and commit their durable audit intent atomically.
 // Without an explicit password-login policy, grants require a passkey.
 func ProvisionRole(ctx context.Context, actions *adminaction.Service, operator uuid.UUID, identity string, target uuid.UUID, role string, revoke bool, environment string, policies ...accountpolicy.Policy) error {
-	return provisionRole(ctx, actions, operator, identity, target, role, revoke, environment, nil, policies...)
+	return provisionRole(ctx, actions, operator, identity, target, role, revoke, environment, nil, uuid.Nil, policies...)
 }
 
 // OperatorNotices is supplied by the disposable operator command only. The SQL
@@ -40,10 +40,19 @@ func (n OperatorNotices) ProvisionRole(ctx context.Context, actions *adminaction
 	if environment != "test" || n.Primary == nil {
 		return errors.New("rbac: operator notices require a disposable test installation")
 	}
-	return provisionRole(ctx, actions, operator, identity, target, role, revoke, environment, &n, policy)
+	return provisionRole(ctx, actions, operator, identity, target, role, revoke, environment, &n, uuid.Nil, policy)
 }
 
-func provisionRole(ctx context.Context, actions *adminaction.Service, operator uuid.UUID, identity string, target uuid.UUID, role string, revoke bool, environment string, notices *OperatorNotices, policies ...accountpolicy.Policy) error {
+// AdmitEnrollment consumes the exact approved enrollment inside the existing
+// role grant, account revision, audit and notification transaction.
+func (n OperatorNotices) AdmitEnrollment(ctx context.Context, actions *adminaction.Service, operator uuid.UUID, identity string, target uuid.UUID, role, environment string, enrollment uuid.UUID, policy accountpolicy.Policy) error {
+	if environment != "test" || n.Primary == nil || enrollment == uuid.Nil {
+		return ErrForbidden
+	}
+	return provisionRole(ctx, actions, operator, identity, target, role, false, environment, &n, enrollment, policy)
+}
+
+func provisionRole(ctx context.Context, actions *adminaction.Service, operator uuid.UUID, identity string, target uuid.UUID, role string, revoke bool, environment string, notices *OperatorNotices, enrollment uuid.UUID, policies ...accountpolicy.Policy) error {
 	if len(policies) > 1 {
 		return errors.New("rbac: at most one account policy required")
 	}
@@ -79,6 +88,9 @@ func provisionRole(ctx context.Context, actions *adminaction.Service, operator u
 	if err != nil {
 		return err
 	}
+	if err := pglock.LockSessionPolicy(ctx, op.Tx); err != nil {
+		return err
+	}
 	if err := pglock.LockAccount(ctx, op.Tx, target); err != nil {
 		return err
 	}
@@ -87,7 +99,19 @@ func provisionRole(ctx context.Context, actions *adminaction.Service, operator u
 		return err
 	}
 	changed := had == revoke
-	if changed && !revoke {
+	if enrollment != uuid.Nil {
+		if !changed {
+			return ErrForbidden
+		}
+		var prepared bool
+		err := op.Tx.QueryRow(ctx, "SELECT privileged_auth.prepare_role_admission_v1($1,$2,$3,$4)", enrollment, op.ID, target, role).Scan(&prepared)
+		if err != nil {
+			return err
+		}
+		if !prepared {
+			return ErrForbidden
+		}
+	} else if changed && !revoke {
 		if environment == "production" {
 			return errors.New("rbac: production role grants require T17A privileged admission")
 		}

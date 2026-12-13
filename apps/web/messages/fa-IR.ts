@@ -14,6 +14,7 @@ import { auditFa } from './audit';
 import { integrityFa } from './integrity';
 import { legalFa } from './legal';
 import { locationFa } from './location';
+import { privilegedFa } from './privileged';
 
 const fa = {
   registration: registrationFa,
@@ -30,6 +31,7 @@ const fa = {
   integrity: integrityFa,
   legal: legalFa,
   location: locationFa,
+  privileged: privilegedFa,
 } as const satisfies CatalogShape<typeof en>;
 
 export default fa;

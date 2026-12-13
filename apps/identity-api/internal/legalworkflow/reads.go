@@ -6,11 +6,14 @@ import (
 	"reflect"
 
 	"github.com/google/uuid"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 )
 
-// GetHoldReviews needs only live hold-read authority. Account and scope locks
-// serialize release, reviews and cleanup before any restricted body is opened.
-func (s *Service) GetHoldReviews(ctx context.Context, a Actor, id uuid.UUID) (HoldReviews, error) {
+// GetHoldReviews checks live hold-read permission and any route-specific proof
+// under the same account guards before opening restricted bodies. The caller
+// commits the proof, disclosure audit and response as one decision.
+func (s *Service) GetHoldReviews(ctx context.Context, a Actor, id uuid.UUID, authorizeDisclosure func(*adminaction.Operation) error) (HoldReviews, error) {
 	if id == uuid.Nil {
 		return HoldReviews{}, ErrInvalidRequest
 	}
@@ -24,6 +27,11 @@ func (s *Service) GetHoldReviews(ctx context.Context, a Actor, id uuid.UUID) (Ho
 	}
 	if err = authorized(ctx, op, a, []uuid.UUID{old.Account}, "legal.holds.read"); err != nil {
 		return HoldReviews{}, err
+	}
+	if authorizeDisclosure != nil {
+		if err = authorizeDisclosure(op); err != nil {
+			return HoldReviews{}, err
+		}
 	}
 	if err = lockScope(ctx, op.Tx, "hold", id); err != nil {
 		return HoldReviews{}, err

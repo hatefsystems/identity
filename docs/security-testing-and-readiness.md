@@ -1305,9 +1305,329 @@ and run identities.
 | T17-X01 | Pause the real role commit and require PostgreSQL to witness the other replica waiting before release. Check that issuance cannot continue from its old revision. The SQL browser exercises denial for a promoted account's old session after run-owned Redis loss and PostgreSQL outage and restart, while a separate account remains usable. Reuse commit-disconnect and token dependency-failure evidence. |
 | T17-B01 | Check that role revocation clears the affected private UI and leaves a separate ordinary account's exact session usable. Reuse the executable late disclosure, visibility, stale account and localized privacy checks. Independent accessibility, native zoom and remaining physical observations stay open. |
 
-T17-C01 stays open for independent acceptance. A possible owner-approved T17A
-development handoff would be limited to owned disposable services and the
-verified T17 authority interfaces. The owner must record the development input,
-scope and any dependency exception. CP03, the approved hardware and backup
-policy, actual device evidence and privileged activation remain separate gates.
-T41A-C01 and T16A-C01 stay open. T27 remains enforced and T41C remains blocked.
+[PR #25](https://github.com/hatefsystems/identity/pull/25) merged at
+`22d17ead9608afd94c22fe76de0cb728addf60e3`. [Post-merge workflow 48936143203](https://github.com/hatefsystems/identity/actions/runs/48936143203)
+completed successfully on that main SHA with 34 successful job conclusions.
+T17-C01 stays open for independent acceptance, including the observations in
+T17-B01 above.
+
+### Approved T17A development handoff
+
+On 2026-12-12 the owner approved a limited dependency exception for
+[T17A](../.github/tasks/registration-single-contract-tasks.md#t17a) on `t17a`.
+The exact input is main revision `22d17ead9608afd94c22fe76de0cb728addf60e3`
+from merged PRs #24 and #25 and post-merge workflow 48936143203. T17A may use
+the verified T17 authority interfaces before independent T17-C01 acceptance.
+Reuse the verified T16A foundation under its existing handoff. Development and
+verification are limited to owned disposable services and synthetic data.
+
+The [CP03 specification](t17a-cp03-hardware-admission-review.md#recorded-owner-approval)
+records the owner's 2026-12-12 approval of D1–D6 at
+`38ffb3a34a3ee043e8efa4007e092c7eb49eba7d` and separate authorization for
+runtime implementation and technical verification on `t17a`. Apply migrations
+only to owned disposable PostgreSQL and use synthetic data. The real hardware
+allowlist starts empty and requires explicit admission per profile.
+T17A-C01 and GATE01, GATE02 and GATE03 remain open. Actual hardware and
+independent backup evidence are pending. All mandatory security and production
+acceptance criteria apply. T41A-C01 and T16A-C01 stay open, T27 remains
+enforced, and T41C remains blocked. Production activation, real privileged
+provisioning and merge require separate owner authorization.
+
+### T17A trust and governance foundation
+
+Migration 20 introduces the restricted `privileged_auth` schema with empty
+metadata, profile, hardware and pair inventories. It keeps the CP02 session
+schema and ordinary authentication graph intact. The metadata importer
+validates the pinned FIDO signing chain and current revocation material before
+acquiring the PostgreSQL policy guard. Its restricted database login may
+publish a monotonic snapshot and cannot admit a profile or inspect device
+records. Publication never changes ordinary session policy.
+
+The hardware verifier checks credential-bound attestation and a separate
+actual-UP/UV assertion, with synthetic roots isolated from the production
+metadata signature path. The pair schema rejects shared asset, custody and
+dependency records and the live hardware predicate denies stale or revoked
+evidence. A governed account advances its security revision when it enters
+governance and stays outside consumer recovery and ordinary authority after
+role removal. Existing T17 denial-only role revocation remains available.
+
+This foundation keeps privileged admission closed. Witnessed enrollment and
+replacement operations, privileged session completion, and application-level
+HTTP, gRPC, token and bilingual browser integration still require delivery and
+their own acceptance evidence. Physical security keys and Windows Hello
+require independent observations under D6. T17A-C01 and all outstanding
+independent and production gates remain open.
+
+Migration 21 adds a denial-only containment command for disposable services.
+The database requires the physical and effective operator login to match an
+installed binding. Its grants permit only revocation and read-only receipt
+confirmation. Revocation waits on the shared policy and account guards, then
+commits the hardware disposition, account authority fences and existing Class C
+audit outbox record together. The receipt is scoped to the original operator,
+operation, account and device. It reconciles a lost acknowledgement without
+repeating the mutation. Containment remains available without live hardware
+metadata and leaves any surviving authenticator available for the separately
+governed replacement process.
+
+Authenticator profile changes take the exclusive CP02 policy guard before row
+writes. An admitted profile can only be withdrawn. A change to its model,
+firmware, root, batch or approval requires a different profile ID. The live
+hardware check binds packed attestation to the approved batch and requires a
+finite original deadline. These checks provide no user-facing privilege on
+their own.
+
+| T17A criterion | Runtime delivery and evidence |
+| --- | --- |
+| F01 | The verifier and SQL pair predicate check scoped hardware evidence. Initial witnessed enrollment, positive role admission and controlled replacement are open. |
+| S01 | Covered denial cases include untrusted attestation, missing or withdrawn trust, and governed saved-code denial after removal of the last role. The full recovery and total-loss route matrix remains open. |
+| U01 | Synthetic signed-chain and actual-UV tests exercise the verifier. PostgreSQL rejects shared dependencies, stale account evidence, an absent or nonfinite deadline and withdrawn hardware. The complete CP03 matrix remains open. |
+| I01 | The restricted containment role and original-operation receipts are exercised over PostgreSQL. Existing authorization code, exchange, refresh and gRPC validation deny governed accounts with admin HTTP absent. Positive CP02 privileged session and consumer authority are open. |
+| X01 | PostgreSQL witnesses the account-lock wait, and transport faults cover both outcomes of an unacknowledged containment commit. Enrollment, replacement and privileged-use overlap, cross-replica and dependency-loss cases remain open. |
+| B01 | T17A enrollment, replacement, capability-loss and total-loss browser flows remain open in both locales. Independent physical hardware and accessibility observations are outstanding. |
+| D01 | Approved D1–D6 and the implemented containment scope are recorded. Reconcile the final runtime and evidence after the remaining executable criteria. |
+| C01 | Open. The real-hardware allowlist remains empty and all three T17A shared gates remain open. |
+
+T42A and T42B own future interactive grants and issuance. T42C owns privileged
+consumer admission. The existing privileged user-token paths stay closed while
+the required live parent and pair contract is unavailable.
+
+### T17A disposable runtime work in progress
+
+Migration 22 adds witnessed initial enrollment, controlled pair replacement
+and typed privileged CP02 hardware evidence. It installs no actor bindings,
+subject designations, profiles, trust roots or runtime grants. The role scripts
+keep the ceremony service, witness, role operator and session writer separate.
+The positive test uses generated certificate chains and two independently
+generated credential keys on owned PostgreSQL. Its inventory is mandatory in
+`test-security-db`.
+
+The enrollment transaction advances the account fence at entry and again
+at role admission. It pairs the exact two witnessed records only after
+fresh signed assertions and uses the T17 audit and notification transaction.
+Replacement requires a signed actual-UV assertion from a still-admitted
+member and a witnessed, independently admitted new device. The swap retires
+the original generation and updates the account fence. The receipt is scoped
+to the original browser key, account and operation.
+
+The CP02 session record preserves the actual asserted credential, original
+authentication time and original expiry. The disposable HTTP bootstrap and
+reauthentication paths require the exact browser key and cookie. Reauthentication
+adds fresh hardware evidence to that parent without issuing new authority.
+The `T17A_DISPOSABLE_PRIVILEGED_LOGIN=true` server option requires the test
+environment, distinct checked SQL grants and the mounted primary fence.
+Ordinary sessions continue to use the ordinary SQL role contract.
+
+Migration 23 adds one-use hardware action proofs for account status changes and
+targeted disclosure of account PII. Each proof binds the existing privileged
+session, browser key, exact purpose and target. A dedicated restricted SQL
+login consumes it in the transaction that authorizes the operation and writes
+the audit intent. A rolled-back operation leaves the proof available while
+its original deadline and parent authority remain live. Successful moderation
+also commits its lifecycle revision and event intent. Reauthentication and
+action proofs retain separate challenge purposes. Migration 24 pins each action
+challenge to the permission revision. A later permission change invalidates the
+original action challenge or proof, including after the permission is restored.
+It also rechecks the retained device, replacement evidence and original
+deadline in the deferred replacement commit guard.
+
+Migration 25 extends scoped proofs to the remaining administration and legal
+operations. The disposable SQL server uses the separate `T17A_ADMIN_DB_ROLE`
+and `T17A_ADMIN_DATABASE_URL` on the same fenced primary. The installed
+disposable governance baseline, rate limiter and durable audit configuration
+are required. The SQL gRPC listener stays closed. T42A owns durable grants,
+T42B owns interactive authorization and consent, and T42C owns privileged
+consumer admission and live authority checks.
+
+The test-mode browser ceremony listener also requires a separate
+`T17A_ENROLLMENT_DB_ROLE`, `T17A_ENROLLMENT_DATABASE_URL` and
+`T17A_ENROLLMENT_TRUST_FILE`. The bundle contains the signed compact FIDO
+metadata BLOB, DER revocation lists and approved packed-profile parameters
+keyed by exact SQL profile UUID. The runtime verifies the pinned metadata
+signer, rejects test signing roots and leaves profile approval and metadata
+publication in the existing operator workflows. The ceremony login can execute
+only the named enrollment and replacement functions. Separate verifier and role
+operator logins hold the approval and role-grant functions.
+The browser route `/privileged` is exposed in the disposable web installation
+with `IDENTITY_T17A_DISPOSABLE_BROWSER=true`.
+
+The browser UI has separate stages for registration, possession, final role
+assertions, fresh reauthentication and replacement. The witness receives
+opaque staged references, and the role operator independently completes
+admission. An uncertain replacement offers only a read-only check of the
+original receipt. The UI clears its local authority on cancellation, loss of
+session evidence, or page exit. The HTTP fixture signs with generated device
+keys and runs admission, witness approval and role grant on separate,
+restricted PostgreSQL connections.
+
+The mandatory browser target uses Chromium virtual authenticators, two Go API
+replicas, real PostgreSQL authority, the production Next.js standalone server,
+and separate English desktop light and Persian mobile dark journeys. It checks
+cookie and browser-key binding, cross-replica bootstrap, same-session hardware
+verification, a committed scoped legal hold and replay denial, admin audit
+verification, Redis loss, PostgreSQL failure and recovery, and live containment.
+Separate browser contract checks exercise enrollment, replacement and the
+read-only uncertain-outcome receipt UI. The signed PostgreSQL integration
+tests exercise witnessed enrollment and replacement with generated trust
+material. Physical hardware admission and accessibility observations require
+independent evidence.
+
+The [disposable fault runner](../.github/scripts/privileged-database-faults.mjs)
+drives the same signed lifecycle through PostgreSQL shutdown and restart, a
+Redis outage, and mismatched cache evidence. The probe checks private bootstrap
+and the original parent authority on both sides of the restart.
+
+| Consumer recovery boundary | Disposable verification and remaining acceptance |
+| --- | --- |
+| Password reset and independent contact recovery | The browser reset routes are unavailable and SQL-mode mounts no consumer password-reset or standalone contact-recovery API. The planned old-contact proof and repair flow remain under T28C. |
+| ARC and saved backup codes | The existing PostgreSQL recovery fixture denies code generation, status and redemption after governed role removal and verifies the saved-code rows stay intact. Dedicated ARC and MFA backup-family revocation at the deciding boundary remains under T28A. |
+| Alternate enrollment | The witnessed fixture verifies entry requires a one-use authorization, and removing every governed role after total loss cannot restart initial enrollment. A surviving admitted device is required for controlled replacement. |
+| Role removal and reclassification | Denial-only role removal stays available after total loss. PostgreSQL keeps the governed category and denies reclassification to ordinary authority. |
+| Admin and support | The disposable SQL admin contract mounts scoped account and legal operations. Moderation treats pending and former governed accounts as privileged targets. Support and administrative access provide no total-loss override. |
+
+T17A-C01 remains open for independent physical-device, native accessibility,
+qualified Persian security and legal, and deployed-ingress review. The
+real-hardware allowlist stays empty. T41A-C01, T16A-C01 and T17-C01 remain
+open. T27 stays enforced and T41C stays blocked. Production activation and
+outstanding dependency-security findings remain in force.
+
+#### T17A technical acceptance
+
+[Workflow 49101983801](https://github.com/hatefsystems/identity/actions/runs/49101983801)
+is the successful automatic pull-request run for delivery head
+`fbd413b30614723913c0ea9fe78d68edf05ead52` on `t17a`, attempt 1. It completed
+with 34 successful jobs. Publish release images was skipped because this branch
+is not a main or tag publication. The tested checkout is merge revision
+`fbeefff9dc84e6ed484e202725eb22367145bd42`. Its parents are main
+`22d17ead9608afd94c22fe76de0cb728addf60e3` and the delivery head, in that order.
+
+Source fingerprint `bae542672f8384c693fc379c9d48eb67fbe7b0f89cbdaf3eacd14721b390ef6e`
+and run `49101983801` attempt `1` match the acceptance-input manifest and the
+integration, race, registration and geography reports.
+
+| Generated tree | Files | SHA-256 |
+| --- | ---: | --- |
+| `apps/identity-api/internal/db` | 36 | `1dff33ade95e7d28ce3f80285b4b1b9d56b6f678a5f026d942aa2afe0c128dfe` |
+| `libs/schemas/gen/go` | 4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| `libs/schemas/gen/ts` | 3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+
+The integration aggregate passed all eight suites, 14,357 tests, zero failures
+and zero skips. Owned-service teardown completed on every cell.
+
+| Suite | Packages | Tests |
+| --- | ---: | ---: |
+| `test-admin-integration` | 7 | 2,169 |
+| `test-geography-integration` | 1 | 68 |
+| `test-grpc-integration` | 4 | 685 |
+| `test-legal-workflow-integration` | 4 | 1,870 |
+| `test-lifecycle-integration` | 1 | 398 |
+| `test-portal-integration` | 21 | 4,855 |
+| `test-retention-integration` | 3 | 355 |
+| `test-security-db` | 24 | 3,957 |
+
+The race aggregate passed all fourteen packages, 1,588 tests, zero failures
+and zero skips, with teardown completed on every cell. The packages are
+`actionproof` (217), `adminaction` (45), `audit/signer` (72), `contactcode`
+(111), `contactmanager` (75), `geography` (68), `mfa` (127),
+`oidc/clientauth` (66), `passwordmanager` (57), `privileged` (26), `recovery`
+(85), `registration` (172), `smsotp` (123) and `webauthn` (344). The toolchain
+profile is `linux-amd64-cgo-go1.26.5-gcc` with `CGO_ENABLED=1`,
+`GOVERSION=go1.26.11` and GCC 13.3.0 for `x86_64-linux-gnu`.
+
+Registration browser evidence passed 36 tests and zero skips for `en` and
+`fa-IR`, with owned teardown. It loaded API image
+`sha256:0fe9d16eb1769abebb66035d23b9cfe649e6ae862a3b72854da44fe5006d787a`.
+Geography browser evidence passed 22 tests and zero skips for both locales,
+desktop and mobile journeys, and owned teardown. Admin browser inventory
+passed `en` and `fa-IR`, 29 checks and 70 layouts, on the tested merge
+revision with a clean worktree. The inventory verifier accepts a locale only
+after teardown completes.
+
+Privileged browser evidence passed English desktop light and Persian mobile
+dark, including login, reauthentication, the protected legal-hold commit,
+Redis loss, PostgreSQL restart, containment and total-loss denial, with
+teardown completed. SQL session browser evidence and both portal locales also
+completed teardown. Native bfcache and hidden-tab observations remain
+unrecorded.
+
+This run is the executable technical record for delivery head `fbd413b`. It
+does not close T17A-C01. Independent physical-device, native accessibility,
+qualified Persian security and legal review, and deployed-ingress acceptance
+remain open. No AAL3, FAL or general conformance claim follows from it.
+
+##### Independent disclosure review
+
+An independent security review of the combined T17A implementation at
+`fbd413b30614723913c0ea9fe78d68edf05ead52`, compared with `main` and approved
+CP03 D1–D6, confirmed three privileged disclosure defects:
+
+| Severity | Location | Defect |
+| --- | --- | --- |
+| High | Hold-review history | Decrypted review history was returned from a fresh parent session, and an action-proof header was rejected. |
+| High | Unfiltered hold list | An omitted `account_ref` decrypted every account's sealed hold details under a proof targeted only at the operator. |
+| Medium | Transparency review | `GET` of a transparency report returned the artifact payload without `legal.transparency.download`. |
+
+Migration 26 admits `legal.holds.reviews.read`, bound to the hold and to
+permission `legal.holds.read`. The privileged hold list requires the filtered
+account as the proof target. Privileged transparency review keeps the digest
+and versions and returns a null payload. Regression coverage is
+`TestProtectedAdminAndLegalOperationsHTTPMatrix`. Enrollment, replacement,
+recovery exclusion, ordinary SQL authority, browser binding, required
+independent MFA, and the empty real-hardware allowlist stay in force. A
+follow-up review confirmed the three response-boundary fixes. The final review
+below found a hold-history authorization ordering defect and a concurrency
+coverage gap.
+
+##### Final six-commit T17A security review
+
+Reviewed `fbd413b30614723913c0ea9fe78d68edf05ead52..aa8fb64fc13f5f0a42c2b52acb6f4118565c9e00`
+against CP03 D1–D6 approved at `38ffb3a34a3ee043e8efa4007e092c7eb49eba7d`.
+
+| Commit | Verdict |
+| --- | --- |
+| `6ae7f1d` | Migration 26 preserves earlier proof purposes and adds live `legal.holds.read` and exact hold binding for `legal.holds.reviews.read`. Account-filtered hold details and metadata-only transparency review close the earlier response defects. Hold-history proof consumption occurred after decrypting the history. The follow-up moves that decision ahead of decryption under the existing actor/account locks. |
+| `1184ab2` | Advances explicit migration-head and inventory expectations to 26, including the Goose sentinel count of 27. The read-only, failure atomicity, restricted migrator, concurrency, and forward-only checks remain in force. Reusing an unspent mutation proof preserves the distinct-purpose denial. Its added fixture reauthentication was later superseded. |
+| `0bf13ac` | Preserves the account-list proof denial on history followed by success for the exact account. The same verified proof also remains unspent after the cross-account denial. |
+| `d9d28a0` | Fixture-only reauthentication goes through the dedicated hardware assertion and issues no renewed parent. The reauthentication workaround was superseded by the subnet correction. The existing HTTP and SQL tests still check original authority times, dedicated freshness, and scoped-proof exclusion. |
+| `1d8f42b` | Changes only the disclosure fixture's source subnet, retaining the operator, browser key, cookie, and session. SQL still charges 30 per WebAuthn subnet before nonce allocation. The dedicated subnet test checks the shared quota across routes and the independent subnet. The canonical login-identifier and admin actor limits stay in force. |
+| `aa8fb64` | The broad SQL error allowance and unread success counter left the race inconclusive. The replacement observes both real blocking orders and requires the exact committed proof inventory, revocation, account revision and epoch fence, containment receipt, and audit. Deadlock, timeout, serialization, and constraint errors fail the ordered checks. The earlier failed job identified the race test but suppressed the underlying error, so this review does not attribute it to a runtime deadlock. |
+
+[Workflow 49123376708](https://github.com/hatefsystems/identity/actions/runs/49123376708)
+passed 34 applicable jobs for the reviewed head. Its tested merge was
+`a9952766b81c171c0cadea237dc1a4d5dd2c229b`. Its integration aggregate recorded
+eight suites and 14,358 tests with zero failures or skips and completed teardown.
+Publication was skipped. The green run preceded the corrections below.
+
+The disposable regression reproduced the history defect with an exact-purpose
+proof for a different hold. The response was denied but the sealed history was
+opened. The corrected flow checks and stages consumption before decrypting,
+under the same transaction as the permission check and audit intent. An
+undelivered commit withholds the response and leaves the proof and success audit
+uncommitted. One correct request commits one proof and one redacted success
+audit. Replay and cross-hold requests cannot decrypt the history. Pressure on
+the account guard exercises both containment orders and checks the original
+six-proof inventory from a separate connection. The forward-only lineage is
+exactly `0..26`, including the Goose sentinel. Production deadlines, SQL
+grants, and admission limits remain unchanged.
+
+Technical merge readiness for [PR #26](https://github.com/hatefsystems/identity/pull/26)
+requires the correction's final source-bound hosted gates and completed owned
+teardown. T17A-C01, the independent observations, production restrictions,
+and separate owner authority for merge and T18 remain in force.
+
+#### Approved limited T18 dormant-foundation handoff
+
+On 2026-12-13 the owner approved the limited T18 dependency exception. It
+allows later T18 development to use the verified ordinary SQL password and
+hardware-denial boundaries after final technical acceptance of T17A, including
+the disclosure remediation above. This record does not start T18
+implementation, activation, production use, or closure of upstream criteria.
+
+T18 development remains limited to owned disposable services and synthetic
+data. It keeps ordinary SQL authority, original browser binding, and required
+independent MFA where policy requires it. Privileged and former governed
+accounts stay ineligible. The real-hardware allowlist stays empty. T17A-C01,
+T17-C01, T16A-C01 and T41A-C01 stay open wherever independent acceptance
+remains outstanding. T27 stays enforced and T41C stays blocked. Production
+activation restrictions and outstanding dependency-security findings remain
+in force. A separate owner approval is required before T18 implementation
+starts.

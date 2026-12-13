@@ -1919,3 +1919,21 @@ writer activation and deployed capability checks remain separately gated and
 are not certified by repository acceptance. Existing lifecycle and privileged
 administrative publishers must not substitute for mandatory reserved-event
 routing. Privacy, retention, legal-hold and disclosure controls remain unchanged.
+
+
+### Disposable CP03 privileged verification
+
+Use an owned test installation with `T17A_DISPOSABLE_PRIVILEGED_LOGIN=true`,
+the CP02 primary fence and installation fingerprint, and the scoped session
+and privileged role grants. With admin enabled, configure a separate
+`T17A_ADMIN_DB_ROLE` and `T17A_ADMIN_DATABASE_URL` on the same primary.
+The admin and publishing roles need separate outbox policies when row-level
+security is enabled. The browser harness installs those policies for its
+owned audit subject and starts the real signer and admin audit publisher.
+
+`web:test-privileged-browser` runs the Next.js standalone portal and two Go
+replicas against fresh PostgreSQL, Redis and NATS in each locale. It writes
+`privileged-browser.json` when `PORTAL_BROWSER_ARTIFACT_DIR` is set and a
+successful run has verified teardown. `identity-api:test-privileged-faults`
+drives an isolated signed ceremony through the cache and database fault
+inventory. Both Nx targets run in the mandatory portal browser job.

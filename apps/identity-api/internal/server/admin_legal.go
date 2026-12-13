@@ -19,7 +19,9 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalhold"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 )
 
@@ -220,11 +222,17 @@ func (s *Server) handleAdminApplyLegalHold() http.HandlerFunc {
 				return
 			}
 		}
+		if !s.requirePrivilegedActionHeader(w, r) {
+			return
+		}
 		result, err := s.deps.LegalHold.Apply(r.Context(), legalhold.ApplyRequest{AccountRef: account,
 			Reason: req.Reason, RequestingAuthority: req.RequestingAuthority, LegalBasis: req.LegalBasis,
 			AppliedBy: actor, ReviewAt: review, IdempotencyKey: key})
 		if err != nil {
 			s.writeLegalHoldError(w, err)
+			return
+		}
+		if !s.consumeSQLAdminAction(w, r, account, privileged.ActionLegalHoldsApply) {
 			return
 		}
 		adminaction.SetEvent(r.Context(), audit.Event{EventType: audit.EventLegalHoldApplied,
@@ -269,6 +277,21 @@ func (s *Server) handleAdminListLegalHolds() http.HandlerFunc {
 		if status == "" {
 			status = "active"
 		}
+		if _, privilegedMode := s.privilegedActor(r); privilegedMode && !account.Valid {
+			// legal.holds.read has no bulk scope. An operator-targeted proof
+			// must not decrypt every account's sealed hold details.
+			s.writePrivilegedAdminFailure(w, privileged.ErrDenied)
+			return
+		}
+		var targets []uuid.UUID
+		proofTarget := actor
+		if account.Valid {
+			targets = []uuid.UUID{account.UUID}
+			proofTarget = account.UUID
+		}
+		if !s.authorizeSQLAdminScopedRead(w, r, targets, permLegalHoldsRead, proofTarget, privileged.ActionLegalHoldsRead) {
+			return
+		}
 		result, err := s.deps.LegalHold.List(r.Context(), legalhold.ListRequest{AccountRef: account,
 			Status: status, Limit: limit, Offset: offset})
 		if err != nil {
@@ -307,9 +330,15 @@ func (s *Server) handleAdminReleaseLegalHold() http.HandlerFunc {
 				return
 			}
 		}
+		if !s.requirePrivilegedActionHeader(w, r) {
+			return
+		}
 		result, err := s.deps.LegalHold.Release(r.Context(), id, actor)
 		if err != nil {
 			s.writeLegalHoldError(w, err)
+			return
+		}
+		if !s.consumeSQLAdminAction(w, r, id, privileged.ActionLegalHoldsRelease) {
 			return
 		}
 		adminaction.SetEvent(r.Context(), audit.Event{EventType: audit.EventLegalHoldReleased, ActionStatus: audit.StatusSuccess,
@@ -367,11 +396,17 @@ func (s *Server) handleAdminPreservationRequest() http.HandlerFunc {
 				return
 			}
 		}
+		if !s.requirePrivilegedActionHeader(w, r) {
+			return
+		}
 		result, err := s.deps.LegalHold.Preserve(r.Context(), legalhold.PreserveRequest{AccountRef: account,
 			RequestingAuthority: req.RequestingAuthority, Reason: req.Reason, AppliedBy: actor,
 			ExpiresAt: expires, IdempotencyKey: key})
 		if err != nil {
 			s.writeLegalHoldError(w, err)
+			return
+		}
+		if !s.consumeSQLAdminAction(w, r, account, privileged.ActionLegalPreservationCreate) {
 			return
 		}
 		adminaction.SetEvent(r.Context(), audit.Event{EventType: audit.EventLegalPreservationRecorded,
@@ -478,6 +513,21 @@ func (s *Server) handleAdminLegalInquiryLookup() http.HandlerFunc {
 		if req.Limit > s.cfg.Admin.PageSizeMax {
 			s.writeLegalHoldError(w, legalhold.ErrInvalidRequest)
 			return
+		}
+		if _, isPrivileged := s.privilegedActor(r); isPrivileged {
+			if req.IdentifierType != legalhold.IdentifierTypeEmail {
+				s.writeLegalHoldError(w, legalhold.ErrUnsupportedIdentifierType)
+				return
+			}
+			canonicalEmail, err := emailaddress.Canonicalize(req.Identifier)
+			if err != nil {
+				s.writeLegalHoldError(w, legalhold.ErrInvalidRequest)
+				return
+			}
+			if !s.authorizeSQLAdminScopedRead(w, r, nil, permLegalInquiryLookup,
+				privileged.LookupTarget(privileged.ActionLegalInquiryLookup, canonicalEmail), privileged.ActionLegalInquiryLookup) {
+				return
+			}
 		}
 		result, err := s.deps.LegalHold.Lookup(r.Context(), legalhold.LookupRequest{IdentifierType: req.IdentifierType,
 			Identifier: req.Identifier, RequestingAuthority: req.RequestingAuthority, CaseReference: req.CaseReference,

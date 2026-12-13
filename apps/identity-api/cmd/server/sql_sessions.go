@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,42 +21,25 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
 
-// An external fencing controller supplies this read-only mount while the
-// expected writer is exclusively admitted. Removing it withdraws readiness.
-// This process has no operation to mint, renew, or reestablish the fence.
-func mountedFence(path, expected string) func(context.Context) error {
-	return func(ctx context.Context) error {
-		if ctx.Err() != nil || path == "" || len(expected) < 32 || len(expected) > 256 {
-			return session.ErrStoreUnavailable
-		}
-		f, err := os.Open(path) // #nosec G304 G703 -- operator-selected fence mount; untrusted HTTP input never supplies the path
-		if err != nil {
-			return session.ErrStoreUnavailable
-		}
-		defer func() { _ = f.Close() }()
-		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 257 {
-			return session.ErrStoreUnavailable
-		}
-		data, err := io.ReadAll(io.LimitReader(f, 258))
-		if err != nil || !bytes.Equal(data, []byte(expected+"\n")) {
-			return session.ErrStoreUnavailable
-		}
-		return nil
-	}
-}
-
 func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Logger) (runErr error) {
-	// Do not start alternate HTTP/gRPC authorities alongside a staged SQL reader.
-	if cfg.GRPC.Enabled || cfg.Admin.Enabled {
-		return errors.New("main: SQL session mode requires closed private gRPC and admin listeners")
+	if cfg.GRPC.Enabled {
+		return errors.New("main: SQL mode requires a compatible admitted gRPC authority")
+	}
+	privilegedMode := os.Getenv("T17A_DISPOSABLE_PRIVILEGED_LOGIN")
+	if privilegedMode != "" && (privilegedMode != "true" || cfg.Environment != "test") {
+		return errors.New("main: privileged hardware login requires a disposable test installation")
+	}
+	if cfg.Admin.Enabled && privilegedMode != "true" {
+		return errors.New("main: SQL admin mode requires the disposable CP03 account operations configuration")
 	}
 	if len(wc.RPOrigins) != 1 || wc.RPOrigins[0] != cfg.PortalOrigin || wc.ChallengeTTL != 5*time.Minute {
 		return errors.New("main: unsupported SQL session RP policy")
@@ -84,6 +66,9 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	// are supplied. Provision only on disposable systems until acceptance closes.
 	codeKeys := []session.CodeKey{}
 	fingerprintKeys := append([][]byte{}, keys...)
+	if privilegedMode == "true" {
+		fingerprintKeys = append(fingerprintKeys, []byte("CP03 disposable privileged login"))
+	}
 	for _, prefix := range []string{"SESSION_AUTHORITY_CODE", "SESSION_AUTHORITY_PREVIOUS_CODE"} {
 		raw, version := os.Getenv(prefix+"_KEY"), os.Getenv(prefix+"_VERSION")
 		if raw == "" && version == "" {
@@ -109,7 +94,11 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	startup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	id := sessionPrimaryIdentity(fingerprint)
-	pool, err := session.OpenSessionPrimary(startup, os.Getenv("DATABASE_URL"), id)
+	openSessionPrimary := session.OpenSessionPrimary
+	if privilegedMode == "true" {
+		openSessionPrimary = session.OpenPrivilegedSessionPrimary
+	}
+	pool, err := openSessionPrimary(startup, os.Getenv("DATABASE_URL"), id)
 	if err != nil {
 		return err
 	}
@@ -186,7 +175,59 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 		}
 		return nil
 	}}
-	srv := server.New(cfg, logger, server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder})
+	if privilegedMode == "true" {
+		b.PrivilegedLogin = &privileged.HardwareLogin{
+			Primary: primary, Authority: auth, RPID: wc.RPID, Origin: cfg.PortalOrigin,
+		}
+	}
+	enrollment, ceremonyPool, err := configurePrivilegedEnrollment(startup, cfg, wc, id, privilegedMode)
+	if err != nil {
+		return err
+	}
+	if enrollment != nil {
+		defer ceremonyPool.Close()
+		b.PrivilegedEnrollment = enrollment
+	}
+	deps := server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder}
+	if cfg.Admin.Enabled {
+		adminID := id
+		adminID.Role = os.Getenv("T17A_ADMIN_DB_ROLE")
+		if adminID.Role == "" || adminID.Role == id.Role {
+			return errors.New("main: CP03 admin requires its own restricted primary login")
+		}
+		adminPool, err := session.OpenPrivilegedAdminPrimary(startup, os.Getenv("T17A_ADMIN_DATABASE_URL"), adminID)
+		if err != nil {
+			return err
+		}
+		defer adminPool.Close()
+		baselineID, err := uuid.Parse(cfg.Admin.GovernancePolicyID)
+		if err != nil || baselineID == uuid.Nil {
+			return errors.New("main: CP03 admin requires the disposable governance baseline ID")
+		}
+		baseline, err := legalpolicy.LoadBaseline(startup, adminPool, baselineID, cfg.Environment)
+		if err != nil || !baseline.Fixture {
+			return errors.New("main: CP03 admin requires the installed disposable governance baseline")
+		}
+		redisClient, err := buildRedisClient(cfg.Environment, logger)
+		if err != nil {
+			return err
+		}
+		defer func() { runErr = errors.Join(runErr, redisClient.Close()) }()
+		adminDeps, err := buildAdminServices(cfg.Admin, cfg.Environment, adminPool, redisClient)
+		if err != nil {
+			return err
+		}
+		deps.AdminActions = adminDeps.AdminActions
+		deps.AdminStore = adminDeps.AdminStore
+		deps.RBAC = adminDeps.RBAC
+		deps.LegalHold = adminDeps.LegalHold
+		deps.LegalWorkflow = adminDeps.LegalWorkflow
+		deps.LegalReports = adminDeps.LegalReports
+		deps.AdminLimiter = adminDeps.AdminLimiter
+		deps.AdminReady = adminDeps.AdminReady
+		deps.LedgerProofDB = adminPool
+	}
+	srv := server.New(cfg, logger, deps)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	serve := make(chan error, 1)
@@ -202,7 +243,7 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 
 func sessionPrimaryIdentity(fingerprint [32]byte) session.PrimaryIdentity {
 	return session.PrimaryIdentity{Cluster: os.Getenv("SESSION_AUTHORITY_CLUSTER"), Database: os.Getenv("SESSION_AUTHORITY_DATABASE"), Role: os.Getenv("SESSION_AUTHORITY_ROLE"), Installation: fingerprint,
-		Fence: mountedFence(os.Getenv("SESSION_AUTHORITY_FENCE_FILE"), os.Getenv("SESSION_AUTHORITY_FENCE_ID"))}
+		Fence: session.MountedFence(os.Getenv("SESSION_AUTHORITY_FENCE_FILE"), os.Getenv("SESSION_AUTHORITY_FENCE_ID"))}
 }
 
 // This worker has its own role and no HTTP listener or Redis dependency.

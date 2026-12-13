@@ -9,9 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalreport"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalworkflow"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/rbac"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -23,6 +25,9 @@ const (
 )
 
 func (s *Server) workflowActor(w http.ResponseWriter, r *http.Request) (legalworkflow.Actor, bool) {
+	if hardware, ok := s.privilegedActor(r); ok {
+		return legalworkflow.Actor{ID: hardware.account, AuthVersion: hardware.version}, true
+	}
 	id, ok := s.adminActor(w, r)
 	if !ok {
 		return legalworkflow.Actor{}, false
@@ -36,7 +41,7 @@ func (s *Server) workflowActor(w http.ResponseWriter, r *http.Request) (legalwor
 }
 
 // Transport supplies replay keys, path IDs and actors independently of JSON.
-func workflowMutation[T any](s *Server, pathParam string, status int,
+func workflowMutation[T any](s *Server, pathParam, purpose string, status int,
 	run func(context.Context, legalworkflow.Actor, uuid.UUID, uuid.UUID, T) (legalworkflow.MutationResult, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := s.workflowActor(w, r)
@@ -56,9 +61,19 @@ func workflowMutation[T any](s *Server, pathParam string, status int,
 			s.writeWorkflowError(w, legalworkflow.ErrInvalidRequest)
 			return
 		}
+		if !s.requirePrivilegedActionHeader(w, r) {
+			return
+		}
 		result, err := run(r.Context(), actor, id, key, request)
 		if err != nil {
 			s.writeWorkflowError(w, err)
+			return
+		}
+		proofTarget := id
+		if pathParam == "" {
+			proofTarget = key
+		}
+		if !s.consumeSQLAdminAction(w, r, proofTarget, purpose) {
 			return
 		}
 		code := status
@@ -70,56 +85,56 @@ func workflowMutation[T any](s *Server, pathParam string, status int,
 }
 
 func (s *Server) handleCreateLegalCase() http.HandlerFunc {
-	return workflowMutation(s, "", http.StatusCreated, func(ctx context.Context, actor legalworkflow.Actor, _, key uuid.UUID, req legalworkflow.CreateRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "", privileged.ActionLegalCasesCreate, http.StatusCreated, func(ctx context.Context, actor legalworkflow.Actor, _, key uuid.UUID, req legalworkflow.CreateRequest) (legalworkflow.MutationResult, error) {
 		req.Key = key
 		return s.deps.LegalWorkflow.Create(ctx, actor, req)
 	})
 }
 
 func (s *Server) handleReviseLegalCase() http.HandlerFunc {
-	return workflowMutation(s, "case_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.RevisionRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "case_id", privileged.ActionLegalCasesRevise, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.RevisionRequest) (legalworkflow.MutationResult, error) {
 		req.CaseID, req.Key = id, key
 		return s.deps.LegalWorkflow.Revise(ctx, actor, req)
 	})
 }
 
 func (s *Server) handleReviewLegalCase() http.HandlerFunc {
-	return workflowMutation(s, "case_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.ReviewRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "case_id", privileged.ActionLegalCasesReview, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.ReviewRequest) (legalworkflow.MutationResult, error) {
 		req.CaseID, req.Key = id, key
 		return s.deps.LegalWorkflow.Review(ctx, actor, req)
 	})
 }
 
 func (s *Server) handleCloseLegalCase() http.HandlerFunc {
-	return workflowMutation(s, "case_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.CloseRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "case_id", privileged.ActionLegalCasesClose, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.CloseRequest) (legalworkflow.MutationResult, error) {
 		req.CaseID, req.Key = id, key
 		return s.deps.LegalWorkflow.Close(ctx, actor, req)
 	})
 }
 
 func (s *Server) handlePrepareLegalResponse() http.HandlerFunc {
-	return workflowMutation(s, "case_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.ResponseRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "case_id", privileged.ActionLegalCasesResponsePrep, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.ResponseRequest) (legalworkflow.MutationResult, error) {
 		req.CaseID, req.Key = id, key
 		return s.deps.LegalWorkflow.PrepareResponse(ctx, actor, req)
 	})
 }
 
 func (s *Server) handleApproveLegalResponse() http.HandlerFunc {
-	return workflowMutation(s, "case_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.ApprovalRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "case_id", privileged.ActionLegalCasesResponseAppr, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.ApprovalRequest) (legalworkflow.MutationResult, error) {
 		req.CaseID, req.Key = id, key
 		return s.deps.LegalWorkflow.ApproveResponse(ctx, actor, req)
 	})
 }
 
 func (s *Server) handleDeliverLegalResponse() http.HandlerFunc {
-	return workflowMutation(s, "case_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.DeliveryRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "case_id", privileged.ActionLegalCasesResponseDeliv, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.DeliveryRequest) (legalworkflow.MutationResult, error) {
 		req.CaseID, req.Key = id, key
 		return s.deps.LegalWorkflow.DeliverResponse(ctx, actor, req)
 	})
 }
 
 func (s *Server) handleReviewExistingHold() http.HandlerFunc {
-	return workflowMutation(s, "hold_id", http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.HoldReviewRequest) (legalworkflow.MutationResult, error) {
+	return workflowMutation(s, "hold_id", privileged.ActionLegalHoldsReview, http.StatusOK, func(ctx context.Context, actor legalworkflow.Actor, id, key uuid.UUID, req legalworkflow.HoldReviewRequest) (legalworkflow.MutationResult, error) {
 		req.HoldID, req.Key = id, key
 		return s.deps.LegalWorkflow.ReviewHold(ctx, actor, req)
 	})
@@ -139,7 +154,19 @@ func (s *Server) handleGetHoldReviews() http.HandlerFunc {
 			s.writeWorkflowError(w, legalworkflow.ErrInvalidRequest)
 			return
 		}
-		result, err := s.deps.LegalWorkflow.GetHoldReviews(r.Context(), actor, id)
+		// Decrypted review history is a sensitive disclosure. The one-use proof
+		// is bound to this hold and cannot be satisfied by a parent session,
+		// a hold-list proof, or the review mutation proof.
+		if !s.requirePrivilegedActionHeader(w, r) {
+			return
+		}
+		var authorizeDisclosure func(*adminaction.Operation) error
+		if hardware, ok := s.privilegedActor(r); ok {
+			authorizeDisclosure = func(op *adminaction.Operation) error {
+				return hardware.consume(r, op, id, privileged.ActionLegalHoldsReviewsRead)
+			}
+		}
+		result, err := s.deps.LegalWorkflow.GetHoldReviews(r.Context(), actor, id, authorizeDisclosure)
 		if err != nil {
 			s.writeWorkflowError(w, err)
 			return
@@ -162,9 +189,15 @@ func (s *Server) handleGetLegalCase() http.HandlerFunc {
 			s.writeWorkflowError(w, legalworkflow.ErrInvalidRequest)
 			return
 		}
+		if !s.requirePrivilegedActionHeader(w, r) {
+			return
+		}
 		result, err := s.deps.LegalWorkflow.Get(r.Context(), actor, id)
 		if err != nil {
 			s.writeWorkflowError(w, err)
+			return
+		}
+		if !s.consumeSQLAdminAction(w, r, id, privileged.ActionLegalCasesRead) {
 			return
 		}
 		s.writeAdminJSON(w, http.StatusOK, result)
@@ -188,11 +221,17 @@ func (s *Server) handleListLegalCases(queue bool) http.HandlerFunc {
 			s.writeWorkflowError(w, legalworkflow.ErrInvalidRequest)
 			return
 		}
+		if !s.rejectUnexpectedPrivilegedActionHeader(w, r) {
+			return
+		}
 		req := legalworkflow.ListRequest{Status: r.URL.Query().Get("status"), Limit: limit, Offset: offset}
 		if queue {
 			result, err := s.deps.LegalWorkflow.DueReviews(r.Context(), actor, req)
 			if err != nil {
 				s.writeWorkflowError(w, err)
+				return
+			}
+			if !s.finalizeSQLAdminParent(w, r) {
 				return
 			}
 			s.writeAdminJSON(w, http.StatusOK, adminPage[legalworkflow.QueueItem]{Items: result.Items, Total: result.Total, Limit: limit, Offset: offset})
@@ -201,6 +240,9 @@ func (s *Server) handleListLegalCases(queue bool) http.HandlerFunc {
 		result, err := s.deps.LegalWorkflow.List(r.Context(), actor, req)
 		if err != nil {
 			s.writeWorkflowError(w, err)
+			return
+		}
+		if !s.finalizeSQLAdminParent(w, r) {
 			return
 		}
 		s.writeAdminJSON(w, http.StatusOK, adminPage[legalworkflow.Summary]{Items: result.Cases, Total: result.Total, Limit: limit, Offset: offset})
@@ -229,9 +271,15 @@ func (s *Server) handleMonthlyLegalTransparency() http.HandlerFunc {
 			s.writeWorkflowError(w, legalworkflow.ErrInvalidRequest)
 			return
 		}
+		if !s.rejectUnexpectedPrivilegedActionHeader(w, r) {
+			return
+		}
 		result, err := s.deps.LegalReports.Monthly(r.Context(), legalreport.Actor{ID: actor.ID, AuthVersion: actor.AuthVersion}, legalreport.MonthlyRequest{Start: start, Months: months})
 		if err != nil {
 			s.writeWorkflowError(w, err)
+			return
+		}
+		if !s.finalizeSQLAdminParent(w, r) {
 			return
 		}
 		s.writeAdminJSON(w, http.StatusOK, result)
@@ -257,10 +305,21 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 				s.writeWorkflowError(w, legalreport.ErrInvalidRequest)
 				return
 			}
+			if !s.rejectUnexpectedPrivilegedActionHeader(w, r) {
+				return
+			}
 			result, err := s.deps.LegalReports.GetReport(r.Context(), actor, id)
 			if err != nil {
 				s.writeWorkflowError(w, err)
 				return
+			}
+			if !s.finalizeSQLAdminParent(w, r) {
+				return
+			}
+			// Artifact bytes remain on the one-use download. A fresh parent
+			// session may review digest, versions and staleness only.
+			if _, ok := s.privilegedActor(r); ok {
+				result.Payload = nil
 			}
 			s.writeAdminJSON(w, http.StatusOK, result)
 			return
@@ -268,6 +327,9 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 		key, err := legalRequestKey(r)
 		if err != nil {
 			s.writeWorkflowError(w, legalreport.ErrInvalidRequest)
+			return
+		}
+		if !s.requirePrivilegedActionHeader(w, r) {
 			return
 		}
 		switch action {
@@ -281,6 +343,9 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 			result, err := s.deps.LegalReports.PrepareReport(r.Context(), actor, req)
 			if err != nil {
 				s.writeWorkflowError(w, err)
+				return
+			}
+			if !s.consumeSQLAdminAction(w, r, key, privileged.ActionLegalTranspPrepare) {
 				return
 			}
 			status := http.StatusCreated
@@ -300,6 +365,9 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 				s.writeWorkflowError(w, err)
 				return
 			}
+			if !s.consumeSQLAdminAction(w, r, id, privileged.ActionLegalTranspApprove) {
+				return
+			}
 			s.writeAdminJSON(w, http.StatusOK, result)
 		case "download":
 			var req legalreport.DownloadRequest
@@ -313,6 +381,9 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 				s.writeWorkflowError(w, err)
 				return
 			}
+			if !s.consumeSQLAdminAction(w, r, id, privileged.ActionLegalTranspDownload) {
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Disposition", `attachment; filename="legal-transparency.json"`)
 			w.WriteHeader(http.StatusOK)
@@ -323,7 +394,8 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 
 func (s *Server) writeWorkflowError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, rbac.ErrForbidden):
+	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, privileged.ErrDenied),
+		errors.Is(err, session.ErrAccountIneligible), errors.Is(err, session.ErrNoSession):
 		s.writeAdminError(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, legalworkflow.ErrInvalidRequest), errors.Is(err, legalreport.ErrInvalidRequest):
 		s.writeAdminError(w, http.StatusBadRequest, "invalid_request")

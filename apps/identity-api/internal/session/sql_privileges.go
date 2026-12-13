@@ -86,7 +86,7 @@ func (m *primaryClock) healthy(sample, host time.Time) bool {
 	}
 }
 
-func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, monitor *primaryClock) error {
+func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, schema string, monitor *primaryClock) error {
 	if id.Installation == ([32]byte{}) || id.Cluster == "" || id.Database == "" || id.Role == "" || id.Fence == nil || id.Fence(ctx) != nil {
 		return ErrStoreUnavailable
 	}
@@ -96,11 +96,11 @@ func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, moni
         AND current_setting('cluster_name')=$3 AND NOT pg_is_in_recovery()
         AND current_setting('transaction_read_only')='off' AND current_setting('default_transaction_read_only')='off'
         AND current_setting('fsync')='on' AND current_setting('synchronous_commit') IN ('on','remote_apply','remote_write','local')
-        AND has_schema_privilege('session_auth','USAGE') AND NOT has_schema_privilege('session_auth','CREATE'),
+        AND has_schema_privilege($5::text,'USAGE') AND NOT has_schema_privilege($5::text,'CREATE'),
         clock_timestamp()
         FROM pg_catalog.pg_database d WHERE d.datname=current_database() AND EXISTS
         (SELECT FROM pg_catalog.pg_db_role_setting s WHERE s.setdatabase=d.oid AND s.setrole=0
-         AND ('identity.session_configuration_v1=' || $4::text)=ANY(s.setconfig))`, id.Database, id.Role, id.Cluster, hex.EncodeToString(id.Installation[:])).Scan(&ok, &clock)
+         AND ('identity.session_configuration_v1=' || $4::text)=ANY(s.setconfig))`, id.Database, id.Role, id.Cluster, hex.EncodeToString(id.Installation[:]), schema).Scan(&ok, &clock)
 	if err != nil || !ok || !monitor.healthy(clock, time.Now()) {
 		return ErrStoreUnavailable
 	}
@@ -118,15 +118,150 @@ func (id PrimaryIdentity) check(ctx context.Context, c *pgx.Conn, api bool, moni
 // OpenSessionPrimary checks writer eligibility, guarding schema, effective ACLs
 // and the external fence on every checkout, including a new connection's first.
 func OpenSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
-	return openCheckedPrimary(ctx, dsn, id, true)
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", SQLRoleContract())
+}
+
+// PrivilegedSessionRoleContract extends the same CP02 login on a disposable
+// installation. The login receives no direct grants on hardware or custody.
+func PrivilegedSessionRoleContract() dbprivilege.Contract {
+	contract := SQLRoleContract()
+	contract.Guards = append(contract.Guards, privilegedActionGuards()...)
+	contract.Functions = append(contract.Functions,
+		"privileged_auth.begin_login_v1(uuid,uuid,uuid,bytea,bytea,bytea)",
+		"privileged_auth.reserve_login_v1(uuid,uuid,bytea,bytea,uuid)",
+		"privileged_auth.record_login_assertion_v1(uuid,uuid,uuid,bytea,bytea,timestamptz,bytea,bytea,bigint)",
+		"privileged_auth.check_login_evidence_v1(uuid,uuid,timestamptz,bytea)",
+		"privileged_auth.begin_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,bytea)",
+		"privileged_auth.reserve_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid)",
+		"privileged_auth.complete_reauthentication_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint)",
+		"privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea)",
+		"privileged_auth.begin_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,bytea,text,uuid)",
+		"privileged_auth.reserve_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,bytea,uuid,text,uuid)",
+		"privileged_auth.complete_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,uuid,timestamptz,bytea,bytea,bigint,text,uuid)",
+	)
+	return contract
+}
+
+// OpenPrivilegedSessionPrimary checks the scoped disposable session login.
+func OpenPrivilegedSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", PrivilegedSessionRoleContract())
+}
+
+// PrivilegedAdminRoleContract scopes the disposable operation writer separately
+// from the CP02 role that issues sessions and assertions.
+func PrivilegedAdminRoleContract() dbprivilege.Contract {
+	return dbprivilege.Contract{
+		Guards: privilegedActionGuards(),
+		Tables: []dbprivilege.Table{
+			{Name: "public.users", Select: true, UpdateColumns: []string{"status", "auth_version", "updated_at", "lifecycle_revision"}},
+			{Name: "public.user_roles", Select: true},
+			{Name: "public.role_permissions", Select: true},
+			{Name: "public.contact_verification_evidence", Select: true},
+			{Name: "public.legal_governance_policies", Select: true},
+			{Name: "public.legal_governance_baseline", Select: true},
+			{Name: "session_auth.policy", Select: true},
+			{Name: "public.mvp_audit_logs", Select: true},
+			{Name: "public.audit_log_chain", Select: true},
+			{Name: "public.audit_log_head", Select: true},
+			{Name: "public.security_event_ledger", Select: true},
+			{Name: "public.security_ledger_chain", Select: true},
+			{Name: "public.security_ledger_head", Select: true},
+			{Name: "public.security_ledger_erasures", Select: true},
+			{Name: "public.event_outbox", InsertColumns: []string{"id", "subject", "payload", "created_at", "next_attempt_at", "admin_action", "lifecycle_user_id", "lifecycle_revision"}},
+			{Name: "public.admin_action_contexts", Insert: true},
+			{Name: "public.legal_holds", Select: true,
+				InsertColumns: []string{"id", "account_ref", "applied_by", "review_at", "request_kind", "idempotency_key", "details_encrypted"},
+				UpdateColumns: []string{"is_active", "released_at", "released_by"}},
+			{Name: "public.legal_cases", Select: true, Insert: true,
+				UpdateColumns: []string{"status", "version", "content_revision", "proposal_revision", "decision", "closed_at", "next_review_at", "expires_at", "reviewed_revision", "response_content_revision", "approved_proposal_revision", "content_event", "response_event", "preparer", "preparer_auth_version", "approver", "approver_auth_version"}},
+			{Name: "public.legal_case_subjects", Select: true, Insert: true, UpdateColumns: []string{"current"}},
+			{Name: "public.legal_case_holds", Select: true, Insert: true, UpdateColumns: []string{"current"}},
+			{Name: "public.legal_hold_reviews", Select: true, Insert: true, UpdateColumns: []string{"version", "next_review_at"}},
+			{Name: "public.legal_workflow_events", Select: true, Insert: true},
+			{Name: "public.legal_workflow_replays", Select: true, Insert: true},
+			{Name: "public.legal_transparency_coverage", Select: true, Insert: true},
+			{Name: "public.legal_transparency_years", Select: true, Insert: true, UpdateColumns: []string{"data_version"}},
+			{Name: "public.legal_transparency_months", Select: true, Insert: true, Update: true},
+			{Name: "public.legal_transparency_reports", Select: true, Insert: true,
+				UpdateColumns: []string{"version", "status", "approved_by", "approved_auth_version", "approved_at", "downloaded_at"}},
+			{Name: "public.legal_transparency_replays", Select: true, Insert: true},
+		},
+		Sequences: []string{"public.account_auth_epoch_seq"},
+		InvokerFunctions: []string{
+			"public.legal_transparency_lock_year(integer)",
+			"public.legal_transparency_count(timestamptz,text)",
+		},
+		Functions: []string{
+			"privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea)",
+			"privileged_auth.consume_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,text,uuid)",
+		},
+	}
+}
+
+func privilegedActionGuards() []dbprivilege.Guard {
+	return []dbprivilege.Guard{
+		{Table: "public.role_permissions", Name: "privileged_permission_policy", Function: "privileged_auth.lock_profile_policy()", Type: 62},
+		{Table: "public.role_permissions", Name: "privileged_permission_revision", Function: "privileged_auth.advance_action_policy()", Type: 62},
+		{Table: "privileged_auth.reauthentication", Name: "privileged_action_policy_source", Function: "privileged_auth.pin_action_policy()", Type: 7},
+		{Table: "privileged_auth.reauthentication", Name: "privileged_action_commit", Function: "privileged_auth.check_consumed_action()", Type: 17},
+	}
+}
+
+// OpenPrivilegedAdminPrimary admits operation consumption and durable writes
+// using a distinct checked login on the same fenced primary.
+func OpenPrivilegedAdminPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", PrivilegedAdminRoleContract())
+}
+
+// PrivilegedCeremonyRoleContract admits only browser-bound enrollment and
+// replacement procedures. Witness approval and role admission use other logins.
+func PrivilegedCeremonyRoleContract() dbprivilege.Contract {
+	return dbprivilege.Contract{Guards: []dbprivilege.Guard{
+		{Table: "privileged_auth.enrollment", Name: "enrollment_replacement_commit", Function: "privileged_auth.check_replacement_commit()", Type: 17},
+	}, Functions: []string{
+		"privileged_auth.redeem_enrollment_v1(uuid,uuid,bytea,bytea)",
+		"privileged_auth.begin_enrollment_attempt_v1(uuid,uuid,bytea,smallint,text,bytea)",
+		"privileged_auth.reserve_enrollment_attempt_v1(uuid,uuid,bytea,bytea,text,uuid)",
+		"privileged_auth.stage_enrollment_device_v1(uuid,uuid,bytea,uuid,timestamptz,uuid,bytea,bytea,bytea,uuid,uuid,text,bytea,bytea,numeric,bigint,bytea,timestamptz,bigint)",
+		"privileged_auth.stage_enrollment_assertion_v1(uuid,uuid,bytea,uuid,timestamptz,bytea,bytea,bigint)",
+		"privileged_auth.begin_replacement_v1(uuid,uuid,uuid,bytea,bytea)",
+		"privileged_auth.commit_replacement_v1(uuid,uuid,bytea)",
+		"privileged_auth.confirm_replacement_v1(uuid,uuid,bytea)",
+	}}
+}
+
+// OpenPrivilegedCeremonyPrimary checks the restricted ceremony login against
+// the same fenced installation as the issuing and consuming SQL services.
+func OpenPrivilegedCeremonyPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, false, "privileged_auth", PrivilegedCeremonyRoleContract())
 }
 
 // OpenCleanupPrimary admits only the cleanup routine to its distinct role.
 func OpenCleanupPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
-	return openCheckedPrimary(ctx, dsn, id, false)
+	return openCheckedPrimary(ctx, dsn, id, false, "session_auth", dbprivilege.Contract{
+		Functions: []string{"session_auth.purge_expired(integer)"},
+	})
 }
 
-func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api bool) (*pgxpool.Pool, error) {
+// OpenPrivilegedMetadataPrimary gives the importer only the metadata publication
+// function. It cannot read device records or admit profiles or sessions.
+func OpenPrivilegedMetadataPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, false, "privileged_auth", dbprivilege.Contract{
+		Functions: []string{"privileged_auth.publish_metadata_v1(bigint,bytea,timestamptz,timestamptz,timestamptz)"},
+	})
+}
+
+// OpenPrivilegedContainmentPrimary admits only denial and receipt lookup.
+func OpenPrivilegedContainmentPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, false, "privileged_auth", dbprivilege.Contract{
+		Functions: []string{
+			"privileged_auth.contain_hardware_v1(uuid,uuid,uuid)",
+			"privileged_auth.confirm_containment_v1(uuid,uuid,uuid)",
+		},
+	})
+}
+
+func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api bool, schema string, contract dbprivilege.Contract) (*pgxpool.Pool, error) {
 	if dsn == "" {
 		return nil, ErrStoreUnavailable
 	}
@@ -142,12 +277,8 @@ func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api
 	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "on"
 	cfg.ConnConfig.RuntimeParams["search_path"] = "pg_catalog,public,pg_temp"
 	cfg.PrepareConn = func(ctx context.Context, c *pgx.Conn) (bool, error) {
-		if err := id.check(ctx, c, api, &monitor); err != nil {
+		if err := id.check(ctx, c, api, schema, &monitor); err != nil {
 			return false, err
-		}
-		contract := dbprivilege.Contract{Functions: []string{"session_auth.purge_expired(integer)"}}
-		if api {
-			contract = SQLRoleContract()
 		}
 		if err := dbprivilege.Check(ctx, c, contract); err != nil {
 			return false, err
@@ -170,6 +301,8 @@ func openCheckedPrimary(ctx context.Context, dsn string, id PrimaryIdentity, api
 
 // Check the guard properties that the shared per-login ACL probe does not cover.
 func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
+	// Match catalog OIDs so restricted operators can verify the guards without
+	// needing USAGE on session_auth to resolve names through regprocedure.
 	var safe bool
 	err := c.QueryRow(ctx, `WITH owners AS (
       SELECT oid,rolname FROM pg_catalog.pg_roles r
@@ -190,9 +323,13 @@ func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
               AND t.tgisinternal AND t.tgenabled IN ('O','A'))<>4)
       AND (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
             WHERE c.relnamespace=(SELECT oid FROM ns) AND t.tgname='session_graph' AND t.tgdeferrable AND t.tginitdeferred
-              AND t.tgenabled IN ('O','A') AND t.tgtype=29 AND t.tgfoid='session_auth.check_graph()'::regprocedure)=5
+              AND t.tgenabled IN ('O','A') AND t.tgtype=29 AND t.tgfoid=(
+                SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=c.relnamespace
+                  AND p.proname='check_graph' AND p.pronargs=0))=5
       AND EXISTS (SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid='public.users'::regclass
-        AND t.tgname='session_authority_account_purge' AND t.tgfoid='session_auth.before_account_erasure()'::regprocedure
+        AND t.tgname='session_authority_account_purge' AND t.tgfoid=(
+          SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=(SELECT oid FROM ns)
+            AND p.proname='before_account_erasure' AND p.pronargs=0)
         AND t.tgtype=11 AND t.tgenabled IN ('O','A'))
       AND NOT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace=(SELECT oid FROM ns)
         AND (c.relowner<>(SELECT nspowner FROM ns) OR c.relrowsecurity))

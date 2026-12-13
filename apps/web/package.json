@@ -103,6 +103,50 @@
         ],
         "cache": false
       },
+      "test-privileged-browser": {
+        "command": "node .github/scripts/privileged-browser-ui.mjs",
+        "dependsOn": [
+          "build",
+          {
+            "projects": [
+              "identity-api"
+            ],
+            "target": "build"
+          },
+          {
+            "projects": [
+              "identity-api"
+            ],
+            "target": "build-portal-fixture"
+          },
+          {
+            "projects": [
+              "identity-api"
+            ],
+            "target": "build-deletion-notifier"
+          },
+          {
+            "projects": [
+              "identity-api"
+            ],
+            "target": "build-audit-signer"
+          },
+          {
+            "projects": [
+              "identity-api"
+            ],
+            "target": "build-admin-audit-publisher"
+          },
+          {
+            "projects": [
+              "identity-api"
+            ],
+            "target": "build-admin-legal"
+          }
+        ],
+        "cache": false,
+        "parallelism": false
+      },
       "test-admin-browser": {
         "command": "node .github/scripts/web-admin.browser.mjs",
         "dependsOn": [

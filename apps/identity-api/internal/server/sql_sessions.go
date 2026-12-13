@@ -20,6 +20,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -31,6 +32,9 @@ type SQLSessions struct {
 	Cookie *session.CookieCodec
 	Cipher contactproof.Cipher
 	Ready  func(context.Context) error
+
+	PrivilegedLogin      *privileged.HardwareLogin
+	PrivilegedEnrollment *privileged.EnrollmentCeremonies
 }
 
 // Only the fully integrated routes are registered in SQL mode. An injected
@@ -85,6 +89,8 @@ func (s *Server) registerSQLSessionRoutes() {
 	if b.Login.MFA != nil {
 		routes.Post("/api/v1/auth/login/mfa", s.sqlMFA)
 	}
+	s.registerPrivilegedRoutes(routes)
+	s.registerPrivilegedAdminRoutes()
 	routes.Head("/api/v1/users/me", s.sqlSessionUse)
 	routes.Get("/api/v1/users/me", s.sqlSessionUse)
 	routes.Get("/api/v1/users/me/sessions", s.sqlSessionUse)

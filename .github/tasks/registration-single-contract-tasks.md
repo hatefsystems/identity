@@ -1057,7 +1057,7 @@ independent acceptance evidence.
 
 | Section                         | Requirement                                                                                                                                              |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T17A - Verify Privileged Hardware and Independent Backup. Status: Planned; activation awaits approved admission policy.                                  |
+| ID/title                        | T17A - Verify Privileged Hardware and Independent Backup. CP03 approved. Disposable runtime implementation authorized.                                   |
 | Objective                       | Replace passkey-or-TOTP eligibility with verified hardware-backed phishing-resistant UV plus separately enrolled independent backup.                     |
 | Scope                           | Approved attestation/provenance admission, evidence schema, independent backup enrollment and issuance/use fences for privileged accounts.               |
 | Explicit out of scope           | AAGUID/UV/transport/backup-flags as hardware proof, consumer ARC recovery, backup downgrade, support/admin override or new total-loss procedure.         |
@@ -1073,7 +1073,34 @@ independent acceptance evidence.
 | Documentation updates           | T17A-D01: record hardware policy/provenance and backup independence, explicit total-loss blocker and no AAL3/FAL claim.                                  |
 | Completion criteria             | T17A-C01: GATE01/GATE02/GATE03, CP03 approval and actual admitted hardware/backup evidence; no unreviewed privileged recovery lane.                      |
 
-Implementation consumes the verified T16A foundation. Privileged release and activation require current hardware provenance, independent backup and the existing CP03 and device evidence. Incomplete policy denies privileged issuance and use.
+On 2026-12-12 the owner approved the [limited T17 dependency exception](../../docs/security-testing-and-readiness.md#approved-t17a-development-handoff)
+for T17A on `t17a` against main revision `22d17ead9608afd94c22fe76de0cb728addf60e3`
+and [successful post-merge workflow 48936143203](https://github.com/hatefsystems/identity/actions/runs/48936143203).
+T17A may use the verified T17 and T16A foundations while T17-C01 remains open.
+The handoff is limited to owned disposable services and synthetic data.
+All mandatory security and acceptance criteria apply. T41A-C01 and T16A-C01
+remain open, T27 remains enforced, and T41C remains blocked.
+
+On 2026-12-12 the owner approved D1–D6 of the [CP03 specification](../../docs/t17a-cp03-hardware-admission-review.md)
+at `38ffb3a34a3ee043e8efa4007e092c7eb49eba7d` and separately authorized runtime
+implementation and technical verification on `t17a`. Use repository-owned
+disposable services and synthetic data only, with an empty real-hardware
+allowlist. Admit a real device profile only with its required evidence and
+explicit approval. T17A-C01 remains open until all required independent
+acceptance is observed. Production activation, real privileged provisioning
+and merge require separate authority.
+
+The [T17A implementation record](../../docs/security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
+tracks disposable enrollment, role admission, replacement, privileged
+browser sessions, protected account and legal operations, consumer denial, and
+containment. Mandatory technical evidence includes the PostgreSQL race suite,
+database and Redis faults, and bilingual virtual-authenticator browser
+acceptance. Independent physical-device, native accessibility and qualified
+Persian review remain open under T17A-C01. The
+[limited T18 dormant-foundation handoff](../../docs/security-testing-and-readiness.md#approved-limited-t18-dormant-foundation-handoff)
+was approved by the owner on 2026-12-13 and is recorded with the
+[T17A technical acceptance record](../../docs/security-testing-and-readiness.md#t17a-technical-acceptance).
+It does not start T18 implementation.
 
 ### T18
 
@@ -1094,6 +1121,15 @@ Implementation consumes the verified T16A foundation. Privileged release and act
 | Browser/accessibility tests     | T18-B01: GATE03 explicit password/passkey actions, paste/managers and cancelled native prompt do not trigger contact fallback.                                                                          |
 | Documentation updates           | T18-D01: replace UP/contact-normal guidance with current-versus-target admission; T18A owns explicit verified-email/enumeration remediation.                                                            |
 | Completion criteria             | T18-C01: GATE01/GATE02/GATE03 and actual-UV/full-policy evidence; independent MFA completion still requires T21A/T28B.                                                                                  |
+
+On 2026-12-13 the owner approved the [limited T18 dependency exception](../../docs/security-testing-and-readiness.md#approved-limited-t18-dormant-foundation-handoff).
+Development that later uses it is restricted to owned disposable services and
+synthetic data, ordinary SQL authority, original browser binding, and required
+independent MFA. Privileged and former governed accounts stay ineligible. The
+real-hardware allowlist stays empty. T17A-C01, T17-C01, T16A-C01 and T41A-C01
+stay open. T27 stays enforced and T41C stays blocked. Production activation
+restrictions and outstanding dependency-security findings remain in force.
+This approval does not start T18 implementation.
 
 ### T18A
 

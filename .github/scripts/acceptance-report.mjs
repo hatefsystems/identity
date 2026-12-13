@@ -15,7 +15,7 @@ export function assertGoModule(source) {
 }
 
 export const integrationPackages = Object.freeze({
-  'test-security-db': ['internal/dbintegration', 'internal/migrate', 'cmd/migrate', 'cmd/admin-roles', 'cmd/admin-legal', 'internal/recovery', 'internal/webauthn', 'internal/privacy', 'internal/server', 'internal/audit/signer', 'internal/natsjs', 'internal/pglock', 'internal/rbac', 'internal/legalhold', 'internal/adminaction', 'internal/session', 'internal/legalpolicy', 'internal/legalworkflow', 'internal/legalreport', 'internal/smsotp/smsir', 'internal/smtptransport', 'cmd/registration-cleanup', 'internal/notification/securitynotice'],
+  'test-security-db': ['internal/dbintegration', 'internal/migrate', 'cmd/migrate', 'cmd/admin-roles', 'cmd/admin-legal', 'internal/recovery', 'internal/webauthn', 'internal/privacy', 'internal/server', 'internal/audit/signer', 'internal/natsjs', 'internal/pglock', 'internal/rbac', 'internal/legalhold', 'internal/adminaction', 'internal/session', 'internal/legalpolicy', 'internal/legalworkflow', 'internal/legalreport', 'internal/smsotp/smsir', 'internal/smtptransport', 'cmd/registration-cleanup', 'internal/notification/securitynotice', 'internal/privileged'],
   'test-admin-integration': ['internal/adminaction', 'internal/legalhold', 'internal/rbac', 'internal/session', 'internal/server', 'internal/audit/signer', 'internal/pglock'],
   'test-retention-integration': ['internal/audit/retention', 'internal/audit/ledgerproof', 'internal/retentiondbintegration'],
   'test-legal-workflow-integration': ['internal/legalpolicy', 'internal/legalworkflow', 'internal/legalreport', 'internal/server'],
@@ -26,7 +26,7 @@ export const integrationPackages = Object.freeze({
 });
 for (const packages of Object.values(integrationPackages)) Object.freeze(packages);
 export const integrationTargets = Object.freeze(Object.keys(integrationPackages));
-export const racePackages = Object.freeze(['./internal/recovery', './internal/mfa', './internal/oidc/clientauth', './internal/adminaction', './internal/smsotp', './internal/registration', './internal/audit/signer', './internal/geography', './internal/contactcode', './internal/actionproof', './internal/passwordmanager', './internal/webauthn', './internal/contactmanager']);
+export const racePackages = Object.freeze(['./internal/recovery', './internal/mfa', './internal/oidc/clientauth', './internal/adminaction', './internal/smsotp', './internal/registration', './internal/audit/signer', './internal/geography', './internal/contactcode', './internal/actionproof', './internal/passwordmanager', './internal/webauthn', './internal/contactmanager', './internal/privileged']);
 export const raceToolchainProfile = 'linux-amd64-cgo-go1.26.5-gcc';
 const digest = /^[0-9a-f]{64}$/;
 const imageDigest = /^sha256:[0-9a-f]{64}$/;

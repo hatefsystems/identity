@@ -95,5 +95,7 @@ SELECT EXISTS (
 ) AS has_permission;
 
 -- name: UserHasPrivilegedRole :one
--- Any role membership protects the account, including operator-defined roles.
-SELECT EXISTS (SELECT 1 FROM user_roles WHERE user_id = $1) AS has_role;
+-- The category fence includes pending enrollment and contained former role
+-- holders. Permission lookup remains based on actual membership.
+SELECT (EXISTS (SELECT 1 FROM user_roles WHERE user_id = $1)
+    OR EXISTS (SELECT 1 FROM users WHERE id = $1 AND privileged_governed))::boolean AS has_role;

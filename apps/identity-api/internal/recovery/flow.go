@@ -104,13 +104,25 @@ func (s *FlowService) Start(ctx context.Context, email string) (*StartResult, er
 	subject := TransactionSubject{UserID: decoyRecoverySubject(normalized)}
 	user, err := s.users.GetUserByEmail(ctx, normalized)
 	switch {
-	case err == nil && user.Status == "active" && user.Email != nil && *user.Email == normalized:
-		binding, err := s.bindEmail(ctx, s.users, user)
-		if err != nil {
-			return nil, fmt.Errorf("recovery: read primary email evidence: %w", err)
+	case err == nil && user.Status == "active" && !user.PrivilegedGoverned && user.Email != nil && *user.Email == normalized:
+		privileged := false
+		if checker, ok := s.users.(interface {
+			UserHasPrivilegedRole(context.Context, uuid.UUID) (bool, error)
+		}); ok {
+			var checkErr error
+			privileged, checkErr = checker.UserHasPrivilegedRole(ctx, user.ID)
+			if checkErr != nil {
+				return nil, fmt.Errorf("recovery: check privileged role: %w", checkErr)
+			}
 		}
-		if binding != "" {
-			subject = TransactionSubject{UserID: user.ID, EmailBinding: binding}
+		if !privileged {
+			binding, err := s.bindEmail(ctx, s.users, user)
+			if err != nil {
+				return nil, fmt.Errorf("recovery: read primary email evidence: %w", err)
+			}
+			if binding != "" {
+				subject = TransactionSubject{UserID: user.ID, EmailBinding: binding}
+			}
 		}
 	case err == nil:
 		// Non-active accounts intentionally retain the decoy subject.

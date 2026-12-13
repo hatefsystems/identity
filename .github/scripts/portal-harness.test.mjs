@@ -2374,6 +2374,12 @@ test('CI preserves image/CSP coverage and gates release on the real portal suite
   assert.match(workflow, /web-csp\.browser\.mjs/);
   assert.match(workflow, /smoke-image\.mjs api identity-api:ci/);
   assert.match(workflow, /nx run web:test-portal-browser --skipNxCache/);
+  const portal = workflow.slice(workflow.indexOf('  portal-browser:'), workflow.indexOf('  admin-browser:'));
+  assert.match(portal, /run: npm exec -- nx run web:test-privileged-browser --skipNxCache/);
+  assert.match(portal, /run: npm exec -- nx run identity-api:test-privileged-faults --skipNxCache/);
+  assert.doesNotMatch(portal, /continue-on-error:/);
+  assert.equal(replicaFor('/api/v1/auth/privileged/action-proof/options', 1), 0);
+  assert.equal(replicaFor('/api/v1/auth/privileged/action-proof/verify', 0), 1);
   assert.match(workflow, /--integration-target=\$\{\{ matrix\.target \}\}/);
   assert(workflow.includes('test-portal-integration'));
   assert.match(workflow, /nx run web:test-admin-browser --skipNxCache/);
