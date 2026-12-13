@@ -535,6 +535,30 @@ func TestStatusReportsRemainingAndLow(t *testing.T) {
 	}
 }
 
+type roleAssignedRecoveryStore struct{ *fakeRecoveryStore }
+
+func (roleAssignedRecoveryStore) UserHasPrivilegedRole(context.Context, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+func TestStatusUsesGovernanceForRoleAssignedAccount(t *testing.T) {
+	store := newFakeStore()
+	userID := store.addUser()
+	service, err := New(Config{}, roleAssignedRecoveryStore{store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Status(t.Context(), userID); err != nil {
+		t.Fatalf("status for active non-governed role holder: %v", err)
+	}
+	user := store.users[userID]
+	user.PrivilegedGoverned = true
+	store.users[userID] = user
+	if _, err := service.Status(t.Context(), userID); !errors.Is(err, ErrAccountNotActive) {
+		t.Fatalf("governed status returned %v, want ErrAccountNotActive", err)
+	}
+}
+
 func TestStatusUnknownUser(t *testing.T) {
 	store := newFakeStore()
 	svc, _ := New(Config{}, store)
