@@ -371,14 +371,32 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	if err := json.Unmarshal(applyRec.Body.Bytes(), &holdResp); err != nil || holdResp.ID == uuid.Nil {
 		t.Fatalf("invalid legal hold response: %v %s", err, applyRec.Body.String())
 	}
-	// List holds requires legal.holds.read action proof bound to account_ref (or actor if unfiltered).
+	// Sealed hold details require legal.holds.read bound to that account.
+	// An operator-targeted or omitted account filter must not widen the page.
+	actorHoldProof := dpo1.mintActionProof(privileged.ActionLegalHoldsRead, dpo1.op.Account)
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds", nil, map[string]string{
+		"X-Privileged-Action-Proof": actorHoldProof.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Closeout legal preservation test") || strings.Contains(r.Body.String(), holdResp.ID.String()) {
+		t.Fatalf("unfiltered legal holds disclosed sealed details: %d %s", r.Code, r.Body.String())
+	}
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds?account_ref="+dpo1.op.Account.String(), nil, map[string]string{
+		"X-Privileged-Action-Proof": actorHoldProof.String(),
+	}); r.Code != http.StatusOK || strings.Contains(r.Body.String(), holdResp.ID.String()) || strings.Contains(r.Body.String(), "Closeout legal preservation test") {
+		t.Fatalf("operator-targeted proof disclosed another account after unfiltered denial: %d %s", r.Code, r.Body.String())
+	}
 	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds?account_ref="+ordinaryTarget.String(), nil, nil); r.Code != http.StatusForbidden {
 		t.Fatalf("list legal holds without proof not denied: %d", r.Code)
 	}
 	readHoldProof := dpo1.mintActionProof(privileged.ActionLegalHoldsRead, ordinaryTarget)
+	otherAccount := uuid.New()
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds?account_ref="+otherAccount.String(), nil, map[string]string{
+		"X-Privileged-Action-Proof": readHoldProof.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), holdResp.ID.String()) {
+		t.Fatalf("cross-account legal hold proof accepted: %d %s", r.Code, r.Body.String())
+	}
 	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds?account_ref="+ordinaryTarget.String(), nil, map[string]string{
 		"X-Privileged-Action-Proof": readHoldProof.String(),
-	}); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), holdResp.ID.String()) {
+	}); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "Closeout legal preservation test") {
 		t.Fatalf("list legal holds failed: %d %s", r.Code, r.Body.String())
 	}
 
@@ -397,8 +415,32 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	}); r.Code != http.StatusOK {
 		t.Fatalf("review legal hold failed: %d %s", r.Code, r.Body.String())
 	}
-	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, nil); r.Code != http.StatusOK {
-		t.Fatalf("get hold reviews failed: %d %s", r.Code, r.Body.String())
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, nil); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
+		t.Fatalf("hold review history without proof disclosed rationale: %d %s", r.Code, r.Body.String())
+	}
+	accountReadProof := dpo1.mintActionProof(privileged.ActionLegalHoldsRead, ordinaryTarget)
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
+		"X-Privileged-Action-Proof": accountReadProof.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
+		t.Fatalf("account list proof read hold review history: %d %s", r.Code, r.Body.String())
+	}
+	reviewReadWrong := dpo1.mintActionProof(privileged.ActionLegalHoldsReview, holdResp.ID)
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
+		"X-Privileged-Action-Proof": reviewReadWrong.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
+		t.Fatalf("hold review mutation proof read history: %d %s", r.Code, r.Body.String())
+	}
+	reviewHistoryProof := dpo1.mintActionProof(privileged.ActionLegalHoldsReviewsRead, holdResp.ID)
+	history := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
+		"X-Privileged-Action-Proof": reviewHistoryProof.String(),
+	})
+	if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), "Active matter") {
+		t.Fatalf("get hold reviews failed: %d %s", history.Code, history.Body.String())
+	}
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
+		"X-Privileged-Action-Proof": reviewHistoryProof.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
+		t.Fatalf("hold review history proof replay disclosed rationale: %d %s", r.Code, r.Body.String())
 	}
 
 	// Preservation request using the previously minted preservation proof!
@@ -572,8 +614,14 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	if err := json.Unmarshal(repRec.Body.Bytes(), &reportResp); err != nil || reportResp.ID == uuid.Nil {
 		t.Fatalf("decode transparency report: %v %s", err, repRec.Body.String())
 	}
-	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-transparency/reports/"+reportResp.ID.String(), nil, nil); r.Code != http.StatusOK {
-		t.Fatalf("get transparency report failed: %d %s", r.Code, r.Body.String())
+	reportGet := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-transparency/reports/"+reportResp.ID.String(), nil, nil)
+	if reportGet.Code != http.StatusOK || strings.Contains(reportGet.Body.String(), "schema_version") || !strings.Contains(reportGet.Body.String(), `"payload":null`) || !strings.Contains(reportGet.Body.String(), reportResp.Digest) {
+		t.Fatalf("transparency review disclosed artifact bytes: %d %s", reportGet.Code, reportGet.Body.String())
+	}
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-transparency/reports/"+reportResp.ID.String(), nil, map[string]string{
+		"X-Privileged-Action-Proof": dpo1.mintActionProof(privileged.ActionLegalTranspDownload, reportResp.ID).String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "schema_version") {
+		t.Fatalf("download proof on transparency review disclosed artifact bytes: %d %s", r.Code, r.Body.String())
 	}
 	approveRepProof := dpo2.mintActionProof(privileged.ActionLegalTranspApprove, reportResp.ID)
 	appRec := dpo2.do(ctx, http.MethodPost, "/api/v1/admin/legal-transparency/reports/"+reportResp.ID.String()+"/approve", map[string]any{

@@ -555,8 +555,9 @@ events and 1 MiB of decrypted input, with `history_truncated` when omitted; it i
 not an unbounded document/archive export.
 
 Read `GET /api/v1/admin/legal-holds/{hold_id}/reviews` for a different operator's
-handoff with live `legal.holds.read`, not case-read. The workflow gate remains
-required; no workflow UI or permission expansion is added. Response fields are
+handoff with live `legal.holds.read`, not case-read. On the disposable privileged
+path that read also consumes one-use `legal.holds.reviews.read` for the hold.
+The workflow gate remains required; no workflow UI or permission expansion is added. Response fields are
 numeric `version`, nullable UTC `next_review_at`, `history` and
 `history_truncated`, using the same 200-event/1-MiB caps. Before the first review,
 version is zero, history empty and scheduling uses original `legal_holds.review_at`;

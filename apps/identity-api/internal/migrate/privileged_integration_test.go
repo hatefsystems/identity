@@ -475,9 +475,11 @@ func TestPrivilegedAdminLegalActionPolicy(t *testing.T) {
 	execFixture(ctx, t, database, `INSERT INTO public.users(id,email,status) VALUES ($1,$2,'active')`, dpo, "dpo-m25@example.test")
 	execFixture(ctx, t, database, `INSERT INTO public.user_roles(user_id,role_id) VALUES ($1,'dpo')`, dpo)
 	target := uuid.New()
-	var allowed bool
-	if err := database.QueryRowContext(ctx, `SELECT privileged_auth.action_allowed($1,'legal.holds.apply',$2)`, dpo, target).Scan(&allowed); err != nil || allowed {
-		t.Fatalf("action permission opened without disposable policy: allowed=%v err=%v", allowed, err)
+	var allowed, reviewReadAllowed bool
+	if err := database.QueryRowContext(ctx, `SELECT
+		privileged_auth.action_allowed($1,'legal.holds.apply',$2),
+		privileged_auth.action_allowed($1,'legal.holds.reviews.read',$2)`, dpo, target).Scan(&allowed, &reviewReadAllowed); err != nil || allowed || reviewReadAllowed {
+		t.Fatalf("action permission opened without disposable policy: apply=%v reviews=%v err=%v", allowed, reviewReadAllowed, err)
 	}
 	policyID := uuid.New()
 	artifact, err := json.Marshal(legalpolicy.Policy{
@@ -503,6 +505,17 @@ func TestPrivilegedAdminLegalActionPolicy(t *testing.T) {
 	}
 	if !allowed || nilTargetAllowed || statusWriteAllowed {
 		t.Fatalf("unexpected action matrix: legal=%v nil=%v status=%v", allowed, nilTargetAllowed, statusWriteAllowed)
+	}
+	var purposeAdmitted bool
+	if err := database.QueryRowContext(ctx, `SELECT
+		privileged_auth.action_allowed($1,'legal.holds.reviews.read',$2),
+		EXISTS (
+			SELECT 1 FROM pg_catalog.pg_constraint
+			WHERE conrelid = 'privileged_auth.reauthentication'::regclass
+			  AND conname = 'reauthentication_purpose_check'
+			  AND pg_catalog.pg_get_constraintdef(oid) LIKE '%legal.holds.reviews.read%'
+		)`, dpo, target).Scan(&reviewReadAllowed, &purposeAdmitted); err != nil || !reviewReadAllowed || !purposeAdmitted {
+		t.Fatalf("hold review disclosure purpose: allowed=%v constraint=%v err=%v", reviewReadAllowed, purposeAdmitted, err)
 	}
 }
 

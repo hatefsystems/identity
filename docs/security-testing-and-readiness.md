@@ -1484,20 +1484,113 @@ and the original parent authority on both sides of the restart.
 | Role removal and reclassification | Denial-only role removal stays available after total loss. PostgreSQL keeps the governed category and denies reclassification to ordinary authority. |
 | Admin and support | The disposable SQL admin contract mounts scoped account and legal operations. Moderation treats pending and former governed accounts as privileged targets. Support and administrative access provide no total-loss override. |
 
-T17A-C01 remains open for criterion-level final-source evidence and independent
-physical-device, native accessibility, qualified Persian security and legal,
-and deployed-ingress review. The real-hardware allowlist stays empty.
-T41A-C01, T16A-C01 and T17-C01 remain open. T27 stays enforced and T41C stays
-blocked.
+T17A-C01 remains open for independent physical-device, native accessibility,
+qualified Persian security and legal, and deployed-ingress review. The
+real-hardware allowlist stays empty. T41A-C01, T16A-C01 and T17-C01 remain
+open. T27 stays enforced and T41C stays blocked. Production activation and
+outstanding dependency-security findings remain in force.
 
-#### Proposed T18 dormant-foundation handoff
+#### T17A technical acceptance
 
-Owner approval is required to use the verified ordinary SQL password and
-hardware-denial boundaries for T18 development in owned test installations.
-The handoff would keep the ordinary password route dormant, require original
-browser binding and independent MFA where policy requires it, and leave
-privileged or former governed accounts ineligible. T18 implementation,
-activation and closure of the upstream criteria require their own evidence
-and authority.
-The real-hardware allowlist stays empty. Operational acceptance still requires
-independent physical-device, accessibility and Persian review.
+[Workflow 49101983801](https://github.com/hatefsystems/identity/actions/runs/49101983801)
+is the successful automatic pull-request run for delivery head
+`fbd413b30614723913c0ea9fe78d68edf05ead52` on `t17a`, attempt 1. It completed
+with 34 successful jobs. Publish release images was skipped because this branch
+is not a main or tag publication. The tested checkout is merge revision
+`fbeefff9dc84e6ed484e202725eb22367145bd42`. Its parents are main
+`22d17ead9608afd94c22fe76de0cb728addf60e3` and the delivery head, in that order.
+
+Source fingerprint `bae542672f8384c693fc379c9d48eb67fbe7b0f89cbdaf3eacd14721b390ef6e`
+and run `49101983801` attempt `1` match the acceptance-input manifest and the
+integration, race, registration and geography reports.
+
+| Generated tree | Files | SHA-256 |
+| --- | ---: | --- |
+| `apps/identity-api/internal/db` | 36 | `1dff33ade95e7d28ce3f80285b4b1b9d56b6f678a5f026d942aa2afe0c128dfe` |
+| `libs/schemas/gen/go` | 4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| `libs/schemas/gen/ts` | 3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+
+The integration aggregate passed all eight suites, 14,357 tests, zero failures
+and zero skips. Owned-service teardown completed on every cell.
+
+| Suite | Packages | Tests |
+| --- | ---: | ---: |
+| `test-admin-integration` | 7 | 2,169 |
+| `test-geography-integration` | 1 | 68 |
+| `test-grpc-integration` | 4 | 685 |
+| `test-legal-workflow-integration` | 4 | 1,870 |
+| `test-lifecycle-integration` | 1 | 398 |
+| `test-portal-integration` | 21 | 4,855 |
+| `test-retention-integration` | 3 | 355 |
+| `test-security-db` | 24 | 3,957 |
+
+The race aggregate passed all fourteen packages, 1,588 tests, zero failures
+and zero skips, with teardown completed on every cell. The packages are
+`actionproof` (217), `adminaction` (45), `audit/signer` (72), `contactcode`
+(111), `contactmanager` (75), `geography` (68), `mfa` (127),
+`oidc/clientauth` (66), `passwordmanager` (57), `privileged` (26), `recovery`
+(85), `registration` (172), `smsotp` (123) and `webauthn` (344). The toolchain
+profile is `linux-amd64-cgo-go1.26.5-gcc` with `CGO_ENABLED=1`,
+`GOVERSION=go1.26.11` and GCC 13.3.0 for `x86_64-linux-gnu`.
+
+Registration browser evidence passed 36 tests and zero skips for `en` and
+`fa-IR`, with owned teardown. It loaded API image
+`sha256:0fe9d16eb1769abebb66035d23b9cfe649e6ae862a3b72854da44fe5006d787a`.
+Geography browser evidence passed 22 tests and zero skips for both locales,
+desktop and mobile journeys, and owned teardown. Admin browser inventory
+passed `en` and `fa-IR`, 29 checks and 70 layouts, on the tested merge
+revision with a clean worktree. The inventory verifier accepts a locale only
+after teardown completes.
+
+Privileged browser evidence passed English desktop light and Persian mobile
+dark, including login, reauthentication, the protected legal-hold commit,
+Redis loss, PostgreSQL restart, containment and total-loss denial, with
+teardown completed. SQL session browser evidence and both portal locales also
+completed teardown. Native bfcache and hidden-tab observations remain
+unrecorded.
+
+This run is the executable technical record for delivery head `fbd413b`. It
+does not close T17A-C01. Independent physical-device, native accessibility,
+qualified Persian security and legal review, and deployed-ingress acceptance
+remain open. No AAL3, FAL or general conformance claim follows from it.
+
+##### Independent disclosure review
+
+An independent security review of the combined T17A implementation at
+`fbd413b30614723913c0ea9fe78d68edf05ead52`, compared with `main` and approved
+CP03 D1–D6, confirmed three privileged disclosure defects:
+
+| Severity | Location | Defect |
+| --- | --- | --- |
+| High | Hold-review history | Decrypted review history was returned from a fresh parent session, and an action-proof header was rejected. |
+| High | Unfiltered hold list | An omitted `account_ref` decrypted every account's sealed hold details under a proof targeted only at the operator. |
+| Medium | Transparency review | `GET` of a transparency report returned the artifact payload without `legal.transparency.download`. |
+
+Migration 26 admits `legal.holds.reviews.read`, bound to the hold and to
+permission `legal.holds.read`. The privileged hold list requires the filtered
+account as the proof target. Privileged transparency review keeps the digest
+and versions and returns a null payload. Regression coverage is
+`TestProtectedAdminAndLegalOperationsHTTPMatrix`. Enrollment, replacement,
+recovery exclusion, ordinary SQL authority, browser binding, required
+independent MFA, and the empty real-hardware allowlist stay in force. A
+follow-up review of the remediation confirmed those three defects are closed
+and found no new confirmed defect. The automatic workflow on the remediation
+head remains the executable check for that correction.
+
+#### Approved limited T18 dormant-foundation handoff
+
+On 2026-12-13 the owner approved the limited T18 dependency exception. It
+allows later T18 development to use the verified ordinary SQL password and
+hardware-denial boundaries after final technical acceptance of T17A, including
+the disclosure remediation above. This record does not start T18
+implementation, activation, production use, or closure of upstream criteria.
+
+T18 development remains limited to owned disposable services and synthetic
+data. It keeps ordinary SQL authority, original browser binding, and required
+independent MFA where policy requires it. Privileged and former governed
+accounts stay ineligible. The real-hardware allowlist stays empty. T17A-C01,
+T17-C01, T16A-C01 and T41A-C01 stay open wherever independent acceptance
+remains outstanding. T27 stays enforced and T41C stays blocked. Production
+activation restrictions and outstanding dependency-security findings remain
+in force. A separate owner approval is required before T18 implementation
+starts.

@@ -1097,8 +1097,10 @@ containment. Mandatory technical evidence includes the PostgreSQL race suite,
 database and Redis faults, and bilingual virtual-authenticator browser
 acceptance. Independent physical-device, native accessibility and qualified
 Persian review remain open under T17A-C01. The
-[proposed T18 dormant-foundation handoff](../../docs/security-testing-and-readiness.md#proposed-t18-dormant-foundation-handoff)
-requires owner approval.
+[limited T18 dormant-foundation handoff](../../docs/security-testing-and-readiness.md#approved-limited-t18-dormant-foundation-handoff)
+was approved by the owner on 2026-12-13 and is recorded with the
+[T17A technical acceptance record](../../docs/security-testing-and-readiness.md#t17a-technical-acceptance).
+It does not start T18 implementation.
 
 ### T18
 
@@ -1119,6 +1121,15 @@ requires owner approval.
 | Browser/accessibility tests     | T18-B01: GATE03 explicit password/passkey actions, paste/managers and cancelled native prompt do not trigger contact fallback.                                                                          |
 | Documentation updates           | T18-D01: replace UP/contact-normal guidance with current-versus-target admission; T18A owns explicit verified-email/enumeration remediation.                                                            |
 | Completion criteria             | T18-C01: GATE01/GATE02/GATE03 and actual-UV/full-policy evidence; independent MFA completion still requires T21A/T28B.                                                                                  |
+
+On 2026-12-13 the owner approved the [limited T18 dependency exception](../../docs/security-testing-and-readiness.md#approved-limited-t18-dormant-foundation-handoff).
+Development that later uses it is restricted to owned disposable services and
+synthetic data, ordinary SQL authority, original browser binding, and required
+independent MFA. Privileged and former governed accounts stay ineligible. The
+real-hardware allowlist stays empty. T17A-C01, T17-C01, T16A-C01 and T41A-C01
+stay open. T27 stays enforced and T41C stays blocked. Production activation
+restrictions and outstanding dependency-security findings remain in force.
+This approval does not start T18 implementation.
 
 ### T18A
 

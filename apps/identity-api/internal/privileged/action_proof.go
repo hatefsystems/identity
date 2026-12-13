@@ -31,6 +31,7 @@ const (
 	ActionLegalHoldsRead          = "legal.holds.read"
 	ActionLegalHoldsRelease       = "legal.holds.release"
 	ActionLegalHoldsReview        = "legal.holds.review"
+	ActionLegalHoldsReviewsRead   = "legal.holds.reviews.read"
 	ActionLegalPreservationCreate = "legal.preservation.create"
 	ActionLegalInquiryLookup      = "legal.inquiry.lookup"
 	ActionLegalCasesCreate        = "legal.cases.create"
@@ -59,6 +60,7 @@ func (s ActionScope) valid() bool {
 		ActionLegalHoldsRead,
 		ActionLegalHoldsRelease,
 		ActionLegalHoldsReview,
+		ActionLegalHoldsReviewsRead,
 		ActionLegalPreservationCreate,
 		ActionLegalInquiryLookup,
 		ActionLegalCasesCreate,

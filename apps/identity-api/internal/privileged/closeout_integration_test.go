@@ -61,7 +61,7 @@ type CloseoutOperator struct {
 	mu            sync.Mutex
 }
 
-// CloseoutEnv provisions an owned database with migrations 1–25, all restricted
+// CloseoutEnv provisions an owned database with migrations 1–26, all restricted
 // CP03 SQL logins, disposable governance + workflow policies, and MDS trust.
 type CloseoutEnv struct {
 	Owner       *pgxpool.Pool

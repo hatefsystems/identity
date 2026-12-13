@@ -153,7 +153,10 @@ func (s *Server) handleGetHoldReviews() http.HandlerFunc {
 			s.writeWorkflowError(w, legalworkflow.ErrInvalidRequest)
 			return
 		}
-		if !s.rejectUnexpectedPrivilegedActionHeader(w, r) {
+		// Decrypted review history is a sensitive disclosure. The one-use proof
+		// is bound to this hold and cannot be satisfied by a parent session,
+		// a hold-list proof, or the review mutation proof.
+		if !s.requirePrivilegedActionHeader(w, r) {
 			return
 		}
 		result, err := s.deps.LegalWorkflow.GetHoldReviews(r.Context(), actor, id)
@@ -161,7 +164,7 @@ func (s *Server) handleGetHoldReviews() http.HandlerFunc {
 			s.writeWorkflowError(w, err)
 			return
 		}
-		if !s.finalizeSQLAdminParent(w, r) {
+		if !s.consumeSQLAdminAction(w, r, id, privileged.ActionLegalHoldsReviewsRead) {
 			return
 		}
 		s.writeAdminJSON(w, http.StatusOK, result)
@@ -308,6 +311,11 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 			}
 			if !s.finalizeSQLAdminParent(w, r) {
 				return
+			}
+			// Artifact bytes remain on the one-use download. A fresh parent
+			// session may review digest, versions and staleness only.
+			if _, ok := s.privilegedActor(r); ok {
+				result.Payload = nil
 			}
 			s.writeAdminJSON(w, http.StatusOK, result)
 			return

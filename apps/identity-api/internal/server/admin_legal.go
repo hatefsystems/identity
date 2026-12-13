@@ -277,6 +277,12 @@ func (s *Server) handleAdminListLegalHolds() http.HandlerFunc {
 		if status == "" {
 			status = "active"
 		}
+		if _, privilegedMode := s.privilegedActor(r); privilegedMode && !account.Valid {
+			// legal.holds.read has no bulk scope. An operator-targeted proof
+			// must not decrypt every account's sealed hold details.
+			s.writePrivilegedAdminFailure(w, privileged.ErrDenied)
+			return
+		}
 		var targets []uuid.UUID
 		proofTarget := actor
 		if account.Valid {
