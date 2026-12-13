@@ -152,6 +152,27 @@ func (c *operatorHTTPClient) postPrivileged(route string, body any) *httptest.Re
 	return c.do(c.t.Context(), http.MethodPost, "/api/v1/auth/privileged"+route, body, nil)
 }
 
+func (c *operatorHTTPClient) refreshParent() {
+	c.t.Helper()
+	var opt struct {
+		Attempt   uuid.UUID `json:"attempt"`
+		Assertion struct {
+			Challenge protocol.URLEncodedBase64 `json:"challenge"`
+		} `json:"assertion"`
+	}
+	r := c.postPrivileged("/reauthentication/options", map[string]any{"account": c.op.Account})
+	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &opt) != nil {
+		c.t.Fatalf("reauthentication options: %d %s", r.Code, r.Body.String())
+	}
+	r = c.postPrivileged("/reauthentication/verify", map[string]any{
+		"account": c.op.Account, "operation": opt.Attempt,
+		"response": json.RawMessage(c.op.SignPrimary(opt.Assertion.Challenge)),
+	})
+	if r.Code != http.StatusNoContent {
+		c.t.Fatalf("reauthentication verify: %d %s", r.Code, r.Body.String())
+	}
+}
+
 func (c *operatorHTTPClient) mintActionProof(purpose string, target uuid.UUID) uuid.UUID {
 	c.t.Helper()
 	var opt struct {
@@ -451,6 +472,10 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 		t.Fatalf("preservation request failed: %d %s", r.Code, r.Body.String())
 	}
 
+	// Disclosure ceremonies above can consume the original five-minute parent.
+	dpo1.refreshParent()
+	dpo2.refreshParent()
+	mod.refreshParent()
 	// Legal inquiry lookup (email-bound action proof; wrong email rejected).
 	wrongInqProof := dpo1.mintActionProof(privileged.ActionLegalInquiryLookup, privileged.LookupTarget(privileged.ActionLegalInquiryLookup, "wrong@fixture.invalid"))
 	inqBody := map[string]any{
