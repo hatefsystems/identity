@@ -152,6 +152,27 @@ func (c *operatorHTTPClient) postPrivileged(route string, body any) *httptest.Re
 	return c.do(c.t.Context(), http.MethodPost, "/api/v1/auth/privileged"+route, body, nil)
 }
 
+func (c *operatorHTTPClient) refreshParent() {
+	c.t.Helper()
+	var opt struct {
+		Attempt   uuid.UUID `json:"attempt"`
+		Assertion struct {
+			Challenge protocol.URLEncodedBase64 `json:"challenge"`
+		} `json:"assertion"`
+	}
+	r := c.postPrivileged("/reauthentication/options", map[string]any{"account": c.op.Account})
+	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &opt) != nil {
+		c.t.Fatalf("reauthentication options: %d %s", r.Code, r.Body.String())
+	}
+	r = c.postPrivileged("/reauthentication/verify", map[string]any{
+		"account": c.op.Account, "operation": opt.Attempt,
+		"response": json.RawMessage(c.op.SignPrimary(opt.Assertion.Challenge)),
+	})
+	if r.Code != http.StatusNoContent {
+		c.t.Fatalf("reauthentication verify: %d %s", r.Code, r.Body.String())
+	}
+}
+
 func (c *operatorHTTPClient) mintActionProof(purpose string, target uuid.UUID) uuid.UUID {
 	c.t.Helper()
 	var opt struct {
@@ -371,6 +392,9 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	if err := json.Unmarshal(applyRec.Body.Bytes(), &holdResp); err != nil || holdResp.ID == uuid.Nil {
 		t.Fatalf("invalid legal hold response: %v %s", err, applyRec.Body.String())
 	}
+	// The disclosure checks below add several hardware ceremonies. Refresh the
+	// parent first so those proofs are not denied for staleness.
+	dpo1.refreshParent()
 	// Sealed hold details require legal.holds.read bound to that account.
 	// An operator-targeted or omitted account filter must not widen the page.
 	actorHoldProof := dpo1.mintActionProof(privileged.ActionLegalHoldsRead, dpo1.op.Account)
@@ -407,6 +431,11 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	}); r.Code != http.StatusForbidden {
 		t.Fatalf("cross-operation hold review proof accepted on DELETE /legal-holds/{id}: %d", r.Code)
 	}
+	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
+		"X-Privileged-Action-Proof": reviewHoldProof.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
+		t.Fatalf("hold review mutation proof read history: %d %s", r.Code, r.Body.String())
+	}
 	nextRev := now.Add(14 * 24 * time.Hour).Format(time.RFC3339)
 	if r := dpo1.do(ctx, http.MethodPost, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", map[string]any{
 		"expected_version": 0, "decision": "continue", "rationale": "Active matter", "next_review_at": nextRev,
@@ -423,12 +452,6 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 		"X-Privileged-Action-Proof": accountReadProof.String(),
 	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
 		t.Fatalf("account list proof read hold review history: %d %s", r.Code, r.Body.String())
-	}
-	reviewReadWrong := dpo1.mintActionProof(privileged.ActionLegalHoldsReview, holdResp.ID)
-	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
-		"X-Privileged-Action-Proof": reviewReadWrong.String(),
-	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
-		t.Fatalf("hold review mutation proof read history: %d %s", r.Code, r.Body.String())
 	}
 	reviewHistoryProof := dpo1.mintActionProof(privileged.ActionLegalHoldsReviewsRead, holdResp.ID)
 	history := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
