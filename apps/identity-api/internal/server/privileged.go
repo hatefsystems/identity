@@ -126,34 +126,40 @@ func (s *Server) registerPrivilegedRoutes(r chi.Router) {
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}, "account", "operation", "response"))
-		r.Post(privilegedPath+"/action-proof/options", s.privilegedRequest(func(w http.ResponseWriter, r *http.Request, input privilegedRequest) error {
-			sid, raw, err := privilegedCookie(r, b.Cookie)
-			if err != nil {
-				return err
-			}
-			scope := privileged.ActionScope{Purpose: string(input.Purpose), Target: input.Target}
-			options, err := h.BeginActionProof(r.Context(), input.Account, sid, raw, scope)
-			if err == nil {
-				writeJSON(w, http.StatusOK, options)
-			}
-			return err
-		}, "account", "purpose", "target"))
-		r.Post(privilegedPath+"/action-proof/verify", s.privilegedRequest(func(w http.ResponseWriter, r *http.Request, input privilegedRequest) error {
-			sid, raw, err := privilegedCookie(r, b.Cookie)
-			if err != nil {
-				return err
-			}
-			scope := privileged.ActionScope{Purpose: string(input.Purpose), Target: input.Target}
-			if err := h.FinishActionProof(r.Context(), input.Account, sid, input.Operation, raw, input.Response, scope); err != nil {
-				return err
-			}
-			w.WriteHeader(http.StatusNoContent)
-			return nil
-		}, "account", "operation", "purpose", "target", "response"))
+		if s.privilegedAdminEnabled() {
+			s.registerPrivilegedActionProofRoutes(r, h, b.Cookie)
+		}
 	}
 	if e := b.PrivilegedEnrollment; e != nil && e.Origin == s.cfg.PortalOrigin {
 		s.registerPrivilegedEnrollmentRoutes(r, e)
 	}
+}
+
+func (s *Server) registerPrivilegedActionProofRoutes(r chi.Router, h *privileged.HardwareLogin, codec *session.CookieCodec) {
+	r.Post(privilegedPath+"/action-proof/options", s.privilegedRequest(func(w http.ResponseWriter, r *http.Request, input privilegedRequest) error {
+		sid, raw, err := privilegedCookie(r, codec)
+		if err != nil {
+			return err
+		}
+		scope := privileged.ActionScope{Purpose: string(input.Purpose), Target: input.Target}
+		options, err := h.BeginActionProof(r.Context(), input.Account, sid, raw, scope)
+		if err == nil {
+			writeJSON(w, http.StatusOK, options)
+		}
+		return err
+	}, "account", "purpose", "target"))
+	r.Post(privilegedPath+"/action-proof/verify", s.privilegedRequest(func(w http.ResponseWriter, r *http.Request, input privilegedRequest) error {
+		sid, raw, err := privilegedCookie(r, codec)
+		if err != nil {
+			return err
+		}
+		scope := privileged.ActionScope{Purpose: string(input.Purpose), Target: input.Target}
+		if err := h.FinishActionProof(r.Context(), input.Account, sid, input.Operation, raw, input.Response, scope); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}, "account", "operation", "purpose", "target", "response"))
 }
 
 func privilegedCookie(r *http.Request, codec *session.CookieCodec) (uuid.UUID, string, error) {

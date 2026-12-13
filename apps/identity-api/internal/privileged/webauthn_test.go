@@ -124,6 +124,20 @@ func TestSignedMetadataVerification(t *testing.T) {
 	if _, err := VerifyMetadata(wire, []*x509.RevocationList{good}, now); err == nil {
 		t.Fatal("the real MDS entry point accepted the synthetic signing root")
 	}
+	bundle, err := json.Marshal(map[string]any{
+		"metadata": string(wire), "revocation_lists": [][]byte{good.Raw},
+		"profiles": map[uuid.UUID]Profile{uuid.New(): {
+			AAGUID: id, Format: "packed", Firmware: 1, Root: sha256.Sum256(other.root.Raw),
+			PackedBatch: sha256.Sum256(other.leaf.Raw), CertificateAlgorithms: []x509.SignatureAlgorithm{x509.ECDSAWithSHA256},
+			StatementAlgorithm: webauthncose.AlgES256, RequiredStatus: string(metadata.FidoCertifiedL2),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeEnrollmentTrust(bundle, now); err == nil {
+		t.Fatal("the runtime enrollment trust bundle accepted the synthetic signing root")
+	}
 	for _, test := range []struct {
 		name  string
 		root  *x509.Certificate

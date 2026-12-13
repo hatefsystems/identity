@@ -174,6 +174,8 @@ func PrivilegedAdminRoleContract() dbprivilege.Contract {
 func privilegedActionGuards() []dbprivilege.Guard {
 	return []dbprivilege.Guard{
 		{Table: "public.role_permissions", Name: "privileged_permission_policy", Function: "privileged_auth.lock_profile_policy()", Type: 62},
+		{Table: "public.role_permissions", Name: "privileged_permission_revision", Function: "privileged_auth.advance_action_policy()", Type: 62},
+		{Table: "privileged_auth.reauthentication", Name: "privileged_action_policy_source", Function: "privileged_auth.pin_action_policy()", Type: 7},
 		{Table: "privileged_auth.reauthentication", Name: "privileged_action_commit", Function: "privileged_auth.check_consumed_action()", Type: 17},
 	}
 }
@@ -182,6 +184,29 @@ func privilegedActionGuards() []dbprivilege.Guard {
 // using a distinct checked login on the same fenced primary.
 func OpenPrivilegedAdminPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
 	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", PrivilegedAdminRoleContract())
+}
+
+// PrivilegedCeremonyRoleContract admits only browser-bound enrollment and
+// replacement procedures. Witness approval and role admission use other logins.
+func PrivilegedCeremonyRoleContract() dbprivilege.Contract {
+	return dbprivilege.Contract{Guards: []dbprivilege.Guard{
+		{Table: "privileged_auth.enrollment", Name: "enrollment_replacement_commit", Function: "privileged_auth.check_replacement_commit()", Type: 17},
+	}, Functions: []string{
+		"privileged_auth.redeem_enrollment_v1(uuid,uuid,bytea,bytea)",
+		"privileged_auth.begin_enrollment_attempt_v1(uuid,uuid,bytea,smallint,text,bytea)",
+		"privileged_auth.reserve_enrollment_attempt_v1(uuid,uuid,bytea,bytea,text,uuid)",
+		"privileged_auth.stage_enrollment_device_v1(uuid,uuid,bytea,uuid,timestamptz,uuid,bytea,bytea,bytea,uuid,uuid,text,bytea,bytea,numeric,bigint,bytea,timestamptz,bigint)",
+		"privileged_auth.stage_enrollment_assertion_v1(uuid,uuid,bytea,uuid,timestamptz,bytea,bytea,bigint)",
+		"privileged_auth.begin_replacement_v1(uuid,uuid,uuid,bytea,bytea)",
+		"privileged_auth.commit_replacement_v1(uuid,uuid,bytea)",
+		"privileged_auth.confirm_replacement_v1(uuid,uuid,bytea)",
+	}}
+}
+
+// OpenPrivilegedCeremonyPrimary checks the restricted ceremony login against
+// the same fenced installation as the issuing and consuming SQL services.
+func OpenPrivilegedCeremonyPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	return openCheckedPrimary(ctx, dsn, id, false, "privileged_auth", PrivilegedCeremonyRoleContract())
 }
 
 // OpenCleanupPrimary admits only the cleanup routine to its distinct role.

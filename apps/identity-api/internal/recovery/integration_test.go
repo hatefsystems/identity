@@ -224,15 +224,13 @@ func TestIntegrationPrivilegedAccountCannotUseConsumerRecoveryCodes(t *testing.T
 	if err := pglock.LockAccount(ctx, tx, account); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `GRANT SELECT (id), UPDATE (privileged_governed) ON public.users TO identity_session_owner;
-		SET LOCAL ROLE identity_session_owner`); err != nil {
+	if _, err := tx.Exec(ctx, "SET LOCAL ROLE identity_session_owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE public.users SET privileged_governed=true WHERE id=$1`, account); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `RESET ROLE;
-		REVOKE SELECT (id), UPDATE (privileged_governed) ON public.users FROM identity_session_owner`); err != nil {
+	if _, err := tx.Exec(ctx, "RESET ROLE"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.New(tx).RemoveRoleFromUser(ctx, db.RemoveRoleFromUserParams{UserID: account, RoleID: "dpo"}); err != nil {

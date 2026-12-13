@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -30,6 +32,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/dbprivilege"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/fixturefault"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
@@ -78,6 +81,10 @@ func enrollmentDatabase(ctx context.Context, t *testing.T) *pgxpool.Pool {
 	})
 	config := control.Config()
 	config.ConnConfig.Database = name
+	// The runtime checks every released connection before deciding authority.
+	// Detect obsolete fixture connections even when the owned restart takes
+	// less than pgxpool's usual idle threshold for pinging.
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
 	driver := stdlib.OpenDB(*config.ConnConfig)
 	if err := migrate.Up(ctx, driver); err != nil {
 		_ = driver.Close()
@@ -151,8 +158,17 @@ func installEnrollmentPolicy(ctx context.Context, t *testing.T, owner *pgxpool.P
 	}
 }
 
-// ExerciseDisposableLifecycle drives the SQL lifecycle and transfers the HTTP probe a signed fixture.
-func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, HardwareLogin, contactproof.Cipher, *pgxpool.Pool, *pgxpool.Pool, uuid.UUID, uuid.UUID, uuid.UUID, int64, string, func([]byte) []byte)) {
+// FixtureProtectedUse carries an authorized request prepared before replacement.
+type FixtureProtectedUse struct {
+	Send    func(context.Context) int
+	Inspect func()
+}
+
+// ExerciseDisposableLifecycle drives the witnessed lifecycle through the browser
+// HTTP routes and separate, restricted witness and operator connections.
+func ExerciseDisposableLifecycle(t *testing.T,
+	enrollmentHTTP func(*testing.T, EnrollmentCeremonies, session.PrimaryDB, contactproof.Cipher) (func(string, any, any, int), string),
+	httpProbe func(*testing.T, HardwareLogin, contactproof.Cipher, *pgxpool.Pool, *pgxpool.Pool, uuid.UUID, uuid.UUID, uuid.UUID, int64, string, func([]byte) []byte) FixtureProtectedUse) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	owner := enrollmentDatabase(ctx, t)
@@ -169,6 +185,9 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		`:"ceremony_login"`, pgx.Identifier{loginName(ceremony)}.Sanitize(),
 		`:"session_login"`, pgx.Identifier{loginName(sessionLogin)}.Sanitize(),
 	).Replace(string(grants)))
+	if err := dbprivilege.Check(ctx, ceremony, session.PrivilegedCeremonyRoleContract()); err != nil {
+		t.Fatalf("effective ceremony grant check: %v", err)
+	}
 	operatorRole := pgx.Identifier{loginName(operator)}.Sanitize()
 	for _, grant := range []string{
 		"SELECT ON public.legal_governance_policies, public.legal_governance_baseline",
@@ -254,11 +273,21 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 				CRLs: []*x509.RevocationList{attester.issue(t, 1, false)}}, nil
 		},
 	}
-	jkt := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	browser := dpop.WithProof(ctx, &dpop.Proof{JKT: jkt})
-	if err := ceremonies.Redeem(browser, scope, token); err != nil {
+	sessionGrants, err := os.ReadFile("../../db/roles/session.sql")
+	if err != nil {
 		t.Fatal(err)
 	}
+	enrollmentExec(ctx, t, owner, strings.NewReplacer(
+		`:"api_role"`, pgx.Identifier{loginName(sessionLogin)}.Sanitize(),
+		`:"cleanup_role"`, pgx.Identifier{loginName(enrollmentLogin(ctx, t, owner))}.Sanitize(),
+	).Replace(string(sessionGrants)))
+	enrollmentExec(ctx, t, owner, `INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES($1,$2,'enqueue')`, loginName(sessionLogin), lane)
+	if err := dbprivilege.Check(ctx, sessionLogin, session.PrivilegedSessionRoleContract()); err != nil {
+		t.Fatalf("effective privileged session grant check: %v", err)
+	}
+	call, jkt := enrollmentHTTP(t, ceremonies, session.PrimaryDB{Pool: sessionLogin}, cipher)
+	browser := dpop.WithProof(ctx, &dpop.Proof{JKT: jkt})
+	call("/enrollment/redeem", map[string]any{"account": scope.Account, "operation": scope.Operation, "authorization": token}, nil, 204)
 	if err := ceremonies.Redeem(browser, scope, token); !errors.Is(err, ErrDenied) {
 		t.Fatal("redeemed invitation remained usable")
 	}
@@ -273,31 +302,32 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 	}
 	performAssertion := func(scope EnrollmentScope, device *webauthnFixture, slot EnrollmentSlot, purpose EnrollmentPurpose) {
 		t.Helper()
-		options, err := ceremonies.Begin(browser, scope, slot, purpose)
-		if err != nil || options.Assertion == nil {
-			t.Fatalf("begin %s: %v", purpose, err)
+		var options EnrollmentOptions
+		call("/enrollment/options", map[string]any{"account": scope.Account, "operation": scope.Operation, "slot": slot, "purpose": purpose}, &options, 200)
+		if options.Assertion == nil {
+			t.Fatalf("missing %s assertion challenge", purpose)
 		}
 		setOptions(device, options.Assertion.Challenge)
 		device.counter++
 		body := device.makeResponse(t, nil, "", device.ceremony.Origin, flags)
-		if err := ceremonies.FinishAssertion(browser, scope, purpose, body); err != nil {
-			t.Fatalf("finish %s: %v", purpose, err)
-		}
+		call("/enrollment/assert", map[string]any{"account": scope.Account, "operation": scope.Operation, "purpose": purpose, "response": json.RawMessage(body)}, nil, 204)
 	}
 	stage := func(scope EnrollmentScope, device *webauthnFixture, slot EnrollmentSlot) WitnessedDevice {
 		t.Helper()
-		creation, err := ceremonies.Begin(browser, scope, slot, EnrollmentRegister)
-		if err != nil || creation.Creation == nil {
-			t.Fatalf("begin registration: %v", err)
+		var creation EnrollmentOptions
+		call("/enrollment/options", map[string]any{"account": scope.Account, "operation": scope.Operation, "slot": slot, "purpose": EnrollmentRegister}, &creation, 200)
+		if creation.Creation == nil {
+			t.Fatal("missing creation challenge")
 		}
 		setOptions(device, creation.Creation.Challenge)
 		body := device.makeResponse(t, &attester, "packed", device.ceremony.Origin, flags)
-		reference, err := ceremonies.FinishRegistration(browser, scope, profileID, body)
-		if err != nil {
-			t.Fatalf("finish registration: %v", err)
+		var staged struct{ Device uuid.UUID }
+		call("/enrollment/register", map[string]any{"account": scope.Account, "operation": scope.Operation, "profile": profileID, "response": json.RawMessage(body)}, &staged, 200)
+		if staged.Device == uuid.Nil {
+			t.Fatal("missing staged device reference")
 		}
 		performAssertion(scope, device, slot, EnrollmentPossess)
-		return WitnessedDevice{Device: reference, Asset: uuid.New(), Custody: uuid.New(), Dependencies: []uuid.UUID{uuid.New()}}
+		return WitnessedDevice{Device: staged.Device, Asset: uuid.New(), Custody: uuid.New(), Dependencies: []uuid.UUID{uuid.New()}}
 	}
 	first, second := stage(scope, &primary, EnrollmentPrimary), stage(scope, &backup, EnrollmentBackup)
 	actions, err := adminaction.New(operator, cipher, lane, time.Hour)
@@ -318,11 +348,38 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		t.Fatal("approval without fresh assertions performed role admission")
 	}
 	performAssertion(scope, &primary, EnrollmentPrimary, EnrollmentGrant)
-	performAssertion(scope, &backup, EnrollmentBackup, EnrollmentGrant)
+	var finalAssertion EnrollmentOptions
+	call("/enrollment/options", map[string]any{"account": scope.Account, "operation": scope.Operation,
+		"slot": EnrollmentBackup, "purpose": EnrollmentGrant}, &finalAssertion, 200)
+	if finalAssertion.Assertion == nil {
+		t.Fatal("missing final backup challenge")
+	}
+	setOptions(&backup, finalAssertion.Assertion.Challenge)
+	backup.counter++
+	checkEnrollmentAdmissionRace(ctx, browser, t, owner, ceremonies, scope, loginName(operator), admit,
+		backup.makeResponse(t, nil, "", backup.ceremony.Origin, flags))
 
+	admissionGate, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admissionGate.Rollback(t.Context()) }()
+	if err := pglock.LockAccount(ctx, admissionGate, scope.Account); err != nil {
+		t.Fatal(err)
+	}
+	var admissionBlocker int32
+	if err := admissionGate.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&admissionBlocker); err != nil {
+		t.Fatal(err)
+	}
 	results := make(chan error, 2)
 	for range 2 {
 		go func() { results <- admit() }()
+	}
+	observeAdmission, stopObservingAdmission := context.WithTimeout(ctx, 2*time.Second)
+	defer stopObservingAdmission()
+	waitForAuthorityWaiters(observeAdmission, t, owner, admissionBlocker, 2, loginName(operator))
+	if err := admissionGate.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	accepted := 0
 	for range 2 {
@@ -349,19 +406,6 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		scope.Operation, first.Device, second.Device, verifier, actor, scope.Account).Scan(&committed); err != nil || !committed {
 		t.Fatalf("enrollment, pair, role, fence, audit and notice were not committed together: %v", err)
 	}
-	sessionGrants, err := os.ReadFile("../../db/roles/session.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	enrollmentExec(ctx, t, owner, strings.NewReplacer(
-		`:"api_role"`, pgx.Identifier{loginName(sessionLogin)}.Sanitize(),
-		`:"cleanup_role"`, pgx.Identifier{loginName(enrollmentLogin(ctx, t, owner))}.Sanitize(),
-	).Replace(string(sessionGrants)))
-	enrollmentExec(ctx, t, owner, `INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES($1,$2,'enqueue')`, loginName(sessionLogin), lane)
-	if err := dbprivilege.Check(ctx, sessionLogin, session.PrivilegedSessionRoleContract()); err != nil {
-		t.Fatalf("effective privileged session grant check: %v", err)
-	}
-
 	l := HardwareLogin{Primary: session.PrimaryDB{Pool: sessionLogin}, RPID: ceremonies.RPID, Origin: ceremonies.Origin,
 		Authority: &session.SQLAuthority{VerifyContact: func(ctx context.Context, q *db.Queries, account uuid.UUID) error {
 			evidence, err := contactproof.Read(ctx, q, cipher, account, contactproof.Email)
@@ -430,7 +474,7 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		t.Fatal(err)
 	}
 
-	httpProbe(t, l, cipher, owner, admin, scope.Account, first.Device, target, lifecycleVersion, lane, func(challenge []byte) []byte {
+	protected := httpProbe(t, l, cipher, owner, admin, scope.Account, first.Device, target, lifecycleVersion, lane, func(challenge []byte) []byte {
 		setOptions(&primary, challenge)
 		primary.counter++
 		return primary.makeResponse(t, nil, "", primary.ceremony.Origin, flags)
@@ -445,41 +489,59 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		t.Fatalf("protected moderation failed to commit its revision and durable intents: %v", err)
 	}
 
+	containment := enrollmentLogin(ctx, t, owner)
+	containmentRole := pgx.Identifier{loginName(containment)}.Sanitize()
+	enrollmentExec(ctx, t, owner, "GRANT USAGE ON SCHEMA privileged_auth TO "+containmentRole)
+	enrollmentExec(ctx, t, owner, "GRANT EXECUTE ON FUNCTION privileged_auth.contain_hardware_v1(uuid,uuid,uuid) TO "+containmentRole)
+	enrollmentExec(ctx, t, owner, `INSERT INTO public.operator_role_notice_binding(login, actor_id, actor_spiffe_id, audit_subject)
+        VALUES($1,$2,$3,$4)`, loginName(containment), uuid.New(), "spiffe://identity.test/operator/incident", lane)
+	containmentDB := session.PrimaryDB{Pool: containment}
+
 	authorizeReplacement := func(replacement EnrollmentScope) EnrollmentSlot {
 		t.Helper()
-		options, err := ceremonies.BeginReplacement(browser, replacement, first.Device)
-		if err != nil {
-			t.Fatalf("begin replacement: %v", err)
-		}
+		var options ReplacementOptions
+		call("/replacement/options", map[string]any{"account": replacement.Account, "operation": replacement.Operation, "device": first.Device}, &options, 200)
 		if _, err := ceremonies.Begin(browser, replacement, options.Slot, EnrollmentRegister); !errors.Is(err, ErrDenied) {
 			t.Fatal("replacement registration began before the survivor proved possession")
 		}
 		setOptions(&primary, options.Assertion.Challenge)
 		primary.counter++
-		if err := ceremonies.FinishAssertion(browser, replacement, ReplacementSurvivor, primary.makeResponse(t, nil, "", primary.ceremony.Origin, flags)); err != nil {
-			t.Fatalf("finish replacement authorization: %v", err)
-		}
+		call("/enrollment/assert", map[string]any{"account": replacement.Account, "operation": replacement.Operation, "purpose": ReplacementSurvivor,
+			"response": json.RawMessage(primary.makeResponse(t, nil, "", primary.ceremony.Origin, flags))}, nil, 204)
 		return options.Slot
 	}
 	interrupted := EnrollmentScope{Operation: uuid.New(), Account: scope.Account}
-	_ = authorizeReplacement(interrupted)
-	if !errors.Is(ceremonies.CommitReplacement(browser, interrupted), ErrDenied) {
-		t.Fatal("interrupted replacement changed the admitted pair")
-	}
+	interruptedSlot := authorizeReplacement(interrupted)
+	call("/replacement/commit", map[string]any{"account": interrupted.Account, "operation": interrupted.Operation}, nil, 403)
+	checkReplacementExpiryAtGuard(ctx, browser, t, owner, ceremonies, interrupted, interruptedSlot)
 	if _, err := l.Parent(browser, scope.Account, parents[0].SID, parents[0].Cookie); err != nil {
 		t.Fatalf("interrupted replacement invalidated the original pair: %v", err)
 	}
+
+	witnessDB := session.PrimaryDB{Pool: witness}
+	late := EnrollmentScope{Operation: uuid.New(), Account: scope.Account}
+	lateSlot := authorizeReplacement(late)
+	lateDevice := newWebAuthnFixture(t, now)
+	lateDevice.id, lateDevice.handle, lateDevice.credential = primary.id, scope.Account[:], []byte("fixture-late-commit")
+	lateWitness := stage(late, &lateDevice, lateSlot)
+	if err := ApproveReplacement(ctx, witnessDB, late, lateWitness); err != nil {
+		t.Fatal(err)
+	}
+	checkReplacementCommitDeadline(ctx, t, owner, ceremony, jkt, late)
 
 	replacement := EnrollmentScope{Operation: uuid.New(), Account: scope.Account}
 	slot := authorizeReplacement(replacement)
 	next := newWebAuthnFixture(t, now)
 	next.id, next.handle, next.credential = primary.id, scope.Account[:], []byte("fixture-new-backup")
 	newWitness := stage(replacement, &next, slot)
-	shared := newWitness
-	shared.Dependencies = first.Dependencies
-	witnessDB := session.PrimaryDB{Pool: witness}
-	if !errors.Is(ApproveReplacement(ctx, witnessDB, replacement, shared), ErrDenied) {
-		t.Fatal("dependent replacement device was approved")
+	for _, shared := range []WitnessedDevice{
+		{Device: newWitness.Device, Asset: first.Asset, Custody: newWitness.Custody, Dependencies: newWitness.Dependencies},
+		{Device: newWitness.Device, Asset: newWitness.Asset, Custody: first.Custody, Dependencies: newWitness.Dependencies},
+		{Device: newWitness.Device, Asset: newWitness.Asset, Custody: newWitness.Custody, Dependencies: first.Dependencies},
+	} {
+		if !errors.Is(ApproveReplacement(ctx, witnessDB, replacement, shared), ErrDenied) {
+			t.Fatal("replacement with shared asset, custody or dependency was approved")
+		}
 	}
 	if err := ApproveReplacement(ctx, witnessDB, replacement, newWitness); err != nil {
 		t.Fatal(err)
@@ -495,7 +557,12 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 	setOptions(&backup, beforeSwap.Assertion.Challenge)
 	backup.counter++
 	proofBeforeSwap := backup.makeResponse(t, nil, "", backup.ceremony.Origin, flags)
-	swapping, err := ceremony.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	faultedSwap, swapFaultObserved, err := fixturefault.CommitPool(ctx, ceremony, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(faultedSwap.Close)
+	swapping, err := faultedSwap.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,9 +583,16 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		issueResult <- err
 	}()
 	go func() { results <- ceremonies.CommitReplacement(browser, replacement) }()
+	adminResult := make(chan int, 1)
+	go func() { adminResult <- protected.Send(ctx) }()
+	removeResult := make(chan error, 1)
+	removalOperation := uuid.New()
+	go func() {
+		removeResult <- ContainHardware(ctx, containmentDB, removalOperation, scope.Account, second.Device)
+	}()
 	observedCtx, cancelWait := context.WithTimeout(ctx, 175*time.Millisecond)
 	defer cancelWait()
-	waitForReplacementWaiters(observedCtx, t, owner, blocker, loginName(ceremony), loginName(sessionLogin))
+	waitForAuthorityWaiters(observedCtx, t, owner, blocker, 4, loginName(ceremony), loginName(sessionLogin), loginName(admin), loginName(containment))
 	browserKey, err := session.DecodeThumbprint(jkt)
 	if err != nil {
 		t.Fatal(err)
@@ -527,8 +601,8 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		replacement.Operation, replacement.Account, browserKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := swapping.Commit(ctx); err != nil {
-		t.Fatal(err)
+	if err := swapping.Commit(ctx); err == nil || !swapFaultObserved() {
+		t.Fatalf("replacement returned known success after losing its commit acknowledgement: %v", err)
 	}
 	if err := <-results; !errors.Is(err, ErrDenied) {
 		t.Fatalf("concurrent request consumed the same replacement authority: %v", err)
@@ -536,9 +610,18 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 	if err := <-issueResult; !errors.Is(err, ErrDenied) {
 		t.Fatalf("blocked old-device assertion completed after replacement: %v", err)
 	}
+	if status := <-adminResult; status != 403 {
+		t.Fatalf("blocked protected use completed after replacement: %d", status)
+	}
+	if err := <-removeResult; !errors.Is(err, ErrDenied) {
+		t.Fatalf("containment duplicated the replacement's committed hardware disposition: %v", err)
+	}
+	protected.Inspect()
 
-	if ok, err := ceremonies.ConfirmReplacement(browser, replacement); err != nil || !ok {
-		t.Fatalf("replacement receipt did not match the original caller: %v", err)
+	var receipt struct{ Committed bool }
+	call("/replacement/receipt", map[string]any{"account": replacement.Account, "operation": replacement.Operation}, &receipt, 200)
+	if !receipt.Committed {
+		t.Fatal("replacement receipt did not match the original caller")
 	}
 	if ok, err := ceremonies.ConfirmReplacement(otherBrowser, replacement); err != nil || ok {
 		t.Fatalf("replacement receipt escaped the original caller binding: %v", err)
@@ -556,7 +639,9 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
         JOIN privileged_auth.hardware old ON old.id=$4 AND old.revoked_at IS NOT NULL
         JOIN public.event_outbox a ON a.id=e.grant_event AND a.admin_action
         WHERE e.operation=$1 AND e.consumed IS NOT NULL
-    )`, replacement.Operation, first.Device, newWitness.Device, second.Device).Scan(&committed); err != nil || !committed {
+    ) AND NOT EXISTS (SELECT FROM privileged_auth.containment_receipt WHERE operation=$5)
+      AND NOT EXISTS (SELECT FROM public.event_outbox WHERE id=$5)`,
+		replacement.Operation, first.Device, newWitness.Device, second.Device, removalOperation).Scan(&committed); err != nil || !committed {
 		t.Fatalf("replacement, generation, revocation, account fence and audit did not commit together: %v", err)
 	}
 
@@ -608,23 +693,67 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 		t.Fatalf("independent factor and hardware completion evidence: %v", err)
 	}
 
-	containment := enrollmentLogin(ctx, t, owner)
-	containmentRole := pgx.Identifier{loginName(containment)}.Sanitize()
-	enrollmentExec(ctx, t, owner, "GRANT USAGE ON SCHEMA privileged_auth TO "+containmentRole)
-	enrollmentExec(ctx, t, owner, "GRANT EXECUTE ON FUNCTION privileged_auth.contain_hardware_v1(uuid,uuid,uuid) TO "+containmentRole)
-	enrollmentExec(ctx, t, owner, `INSERT INTO public.operator_role_notice_binding(login, actor_id, actor_spiffe_id, audit_subject)
-        VALUES($1,$2,$3,$4)`, loginName(containment), uuid.New(), "spiffe://identity.test/operator/incident", lane)
 	contain := func(device uuid.UUID) {
 		t.Helper()
-		if err := ContainHardware(ctx, session.PrimaryDB{Pool: containment}, uuid.New(), scope.Account, device); err != nil {
+		if err := ContainHardware(ctx, containmentDB, uuid.New(), scope.Account, device); err != nil {
 			t.Fatal(err)
 		}
 	}
 	contain(newWitness.Device)
+	if _, err := l.Parent(browser, scope.Account, completed.SID, completed.Cookie); !errors.Is(err, ErrDenied) {
+		t.Fatalf("revoked member preserved the previous privileged parent: %v", err)
+	}
 	loss := EnrollmentScope{Operation: uuid.New(), Account: scope.Account}
 	if _, err := ceremonies.BeginReplacement(browser, loss, newWitness.Device); !errors.Is(err, ErrDenied) {
 		t.Fatalf("revoked hardware began a replacement: %v", err)
 	}
+	uncertain := EnrollmentScope{Operation: uuid.New(), Account: loss.Account}
+	uncertainSlot := authorizeReplacement(uncertain)
+	uncommitted := newWebAuthnFixture(t, now)
+	uncommitted.id, uncommitted.handle, uncommitted.credential = primary.id, scope.Account[:], []byte("fixture-uncommitted-replacement")
+	uncommittedWitness := stage(uncertain, &uncommitted, uncertainSlot)
+	if err := ApproveReplacement(ctx, witnessDB, uncertain, uncommittedWitness); err != nil {
+		t.Fatal(err)
+	}
+	faultedCommit, faultObserved, err := fixturefault.CommitPool(ctx, ceremony, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(faultedCommit.Close)
+	faultedCeremonies := ceremonies
+	faultedCeremonies.Primary = session.PrimaryDB{Pool: faultedCommit}
+	if err := faultedCeremonies.CommitReplacement(browser, uncertain); !errors.Is(err, session.ErrSQLCommitUnknown) || !faultObserved() {
+		t.Fatalf("replacement disclosed the outcome of an unacknowledged commit: %v", err)
+	}
+	call("/replacement/receipt", map[string]any{"account": uncertain.Account, "operation": uncertain.Operation}, &receipt, 200)
+	if receipt.Committed {
+		t.Fatal("the original operation reported a replacement that never committed")
+	}
+	if err := owner.QueryRow(ctx, `SELECT u.auth_version=e.version AND e.consumed IS NULL
+		AND EXISTS (SELECT FROM privileged_auth.pair p WHERE p.account=u.id AND p.generation=e.replaces_generation AND p.ended_at IS NULL)
+		AND NOT EXISTS (SELECT FROM public.event_outbox o WHERE o.id=e.operation)
+		FROM privileged_auth.enrollment e JOIN public.users u ON u.id=e.account WHERE e.operation=$1`,
+		uncertain.Operation).Scan(&committed); err != nil || !committed {
+		t.Fatalf("unacknowledged replacement changed committed authority: %v", err)
+	}
+	repairSlot := authorizeReplacement(loss)
+	afterLoss := newWebAuthnFixture(t, now)
+	afterLoss.id, afterLoss.handle, afterLoss.credential = primary.id, scope.Account[:], []byte("fixture-after-loss")
+	newAfterLoss := stage(loss, &afterLoss, repairSlot)
+	if err := ApproveReplacement(ctx, witnessDB, loss, newAfterLoss); err != nil {
+		t.Fatal(err)
+	}
+	call("/replacement/commit", map[string]any{"account": loss.Account, "operation": loss.Operation}, nil, 204)
+	if err := owner.QueryRow(ctx, `SELECT EXISTS(
+		SELECT FROM privileged_auth.enrollment e
+		JOIN privileged_auth.pair p ON p.account=e.account AND p.generation=e.replaces_generation+1
+			AND p.primary_device=$2 AND p.backup_device=$3 AND p.ended_at IS NULL
+		WHERE e.operation=$1 AND e.consumed IS NOT NULL)`,
+		loss.Operation, first.Device, newAfterLoss.Device).Scan(&committed); err != nil || !committed {
+		t.Fatalf("surviving device did not complete witnessed replacement after loss: %v", err)
+	}
+	contain(newAfterLoss.Device)
+	loss.Operation = uuid.New()
 	_ = authorizeReplacement(loss)
 	contain(first.Device)
 	if _, err := ceremonies.Begin(browser, loss, EnrollmentBackup, EnrollmentRegister); !errors.Is(err, ErrDenied) {
@@ -643,23 +772,145 @@ func ExerciseDisposableLifecycle(t *testing.T, httpProbe func(*testing.T, Hardwa
 
 }
 
-func waitForReplacementWaiters(ctx context.Context, t *testing.T, observer *pgxpool.Pool, blocker int32, logins ...string) {
+func checkReplacementCommitDeadline(ctx context.Context, t *testing.T, owner, ceremony *pgxpool.Pool, jkt string, scope EnrollmentScope) {
+	t.Helper()
+	tx, err := ceremony.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	key, err := session.DecodeThumbprint(jkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deadline time.Time
+	if err := owner.QueryRow(ctx, `UPDATE privileged_auth.enrollment
+		SET deadline=least(deadline,clock_timestamp()+interval '350 milliseconds')
+		WHERE operation=$1 RETURNING deadline`, scope.Operation).Scan(&deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := enrollmentDecision(ctx, tx, "SELECT privileged_auth.commit_replacement_v1($1,$2,$3)",
+		scope.Operation, scope.Account, key); err != nil {
+		t.Fatalf("replacement did not prepare before the fixture deadline: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_sleep_until($1)", deadline); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *pgconn.PgError
+	if err := tx.Commit(ctx); !errors.As(err, &refusal) || refusal.Code != "23514" {
+		t.Fatalf("replacement passed its original commit deadline: %v", err)
+	}
+	var clean bool
+	if err := owner.QueryRow(ctx, `SELECT e.deadline=$2 AND e.consumed IS NULL AND u.auth_version=e.version
+		AND EXISTS (SELECT FROM privileged_auth.pair p WHERE p.account=u.id AND p.generation=e.replaces_generation AND p.ended_at IS NULL)
+		AND NOT EXISTS (SELECT FROM public.event_outbox WHERE id=e.operation)
+		FROM privileged_auth.enrollment e JOIN public.users u ON u.id=e.account
+		WHERE e.operation=$1`, scope.Operation, deadline).Scan(&clean); err != nil || !clean {
+		t.Fatalf("late replacement changed the pair, account or audit after rollback: %v", err)
+	}
+}
+
+func checkEnrollmentAdmissionRace(ctx, browser context.Context, t *testing.T, owner *pgxpool.Pool,
+	ceremonies EnrollmentCeremonies, scope EnrollmentScope, operator string, admit func() error, assertion []byte) {
+	t.Helper()
+	gate, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(t.Context()) }()
+	if err := pglock.LockSessionPolicy(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+	if err := pglock.LockAccount(ctx, gate, scope.Account); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int32
+	if err := gate.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	observe, stop := context.WithTimeout(ctx, 175*time.Millisecond)
+	defer stop()
+	roleResult, ceremonyResult := make(chan error, 1), make(chan error, 1)
+	go func() { roleResult <- admit() }()
+	waitForAuthorityWaiters(observe, t, owner, blocker, 1, operator)
+	go func() { ceremonyResult <- ceremonies.FinishAssertion(browser, scope, EnrollmentGrant, assertion) }()
+	waitForAuthorityWaiters(observe, t, owner, blocker, 2, operator, ceremonies.Primary.Pool.Config().ConnConfig.User)
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-roleResult; !errors.Is(err, rbac.ErrForbidden) {
+		t.Fatalf("role admission won before the final assertion committed: %v", err)
+	}
+	if err := <-ceremonyResult; err != nil {
+		t.Fatalf("final hardware assertion failed after the early role request was denied: %v", err)
+	}
+}
+
+func checkReplacementExpiryAtGuard(ctx, browser context.Context, t *testing.T, owner *pgxpool.Pool,
+	ceremonies EnrollmentCeremonies, scope EnrollmentScope, slot EnrollmentSlot) {
+	t.Helper()
+	gate, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(t.Context()) }()
+	if err := pglock.LockSessionPolicy(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+	if err := pglock.LockAccount(ctx, gate, scope.Account); err != nil {
+		t.Fatal(err)
+	}
+	var deadline time.Time
+	var blocker int32
+	// The owner shortens a separate fixture operation to exercise real expiry
+	// inside the existing decision lock budget.
+	if err := gate.QueryRow(ctx, `UPDATE privileged_auth.enrollment
+		SET deadline=least(deadline,clock_timestamp()+interval '85 milliseconds')
+		WHERE operation=$1 RETURNING deadline,pg_backend_pid()`, scope.Operation).Scan(&deadline, &blocker); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := ceremonies.Begin(browser, scope, slot, EnrollmentRegister)
+		result <- err
+	}()
+	observe, stop := context.WithTimeout(ctx, 160*time.Millisecond)
+	defer stop()
+	waitForAuthorityWaiters(observe, t, owner, blocker, 1, ceremonies.Primary.Pool.Config().ConnConfig.User)
+	if _, err := owner.Exec(observe, "SELECT pg_sleep_until($1)", deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, ErrDenied) {
+		t.Fatalf("replacement options survived expiry during the account lock wait: %v", err)
+	}
+	var clean bool
+	if err := owner.QueryRow(ctx, `SELECT e.deadline=$2 AND e.consumed IS NULL AND NOT EXISTS (
+		SELECT FROM privileged_auth.enrollment_attempt a WHERE a.operation=e.operation AND a.purpose='register')
+		FROM privileged_auth.enrollment e WHERE e.operation=$1`, scope.Operation, deadline).Scan(&clean); err != nil || !clean {
+		t.Fatalf("expired replacement changed the original deadline or staged authority: %v", err)
+	}
+}
+
+func waitForAuthorityWaiters(ctx context.Context, t *testing.T, observer *pgxpool.Pool, blocker int32, expected int, logins ...string) {
 	t.Helper()
 	ticker := time.NewTicker(2 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		var blocked int
-		if err := observer.QueryRow(ctx, `SELECT count(DISTINCT usename) FROM pg_stat_activity
-            WHERE datname=current_database() AND usename=ANY($1::name[]) AND $2=ANY(pg_blocking_pids(pid))`,
-			logins, blocker).Scan(&blocked); err != nil {
-			t.Fatalf("observe blocked replacement and login decisions: %v", err)
+		var blocked, distinctLogins int
+		if err := observer.QueryRow(ctx, `SELECT count(*),count(DISTINCT usename) FROM pg_stat_activity
+			WHERE datname=current_database() AND usename=ANY($1::name[]) AND $2=ANY(pg_blocking_pids(pid))`,
+			logins, blocker).Scan(&blocked, &distinctLogins); err != nil {
+			t.Fatalf("observe blocked privileged decisions: %v", err)
 		}
-		if blocked == len(logins) {
+		if blocked == expected && distinctLogins == len(logins) {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("did not observe both decisions waiting on the account guard")
+			t.Fatal("did not observe the expected privileged decisions waiting on the account guard")
 		case <-ticker.C:
 		}
 	}

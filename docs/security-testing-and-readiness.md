@@ -1424,7 +1424,11 @@ login consumes it in the transaction that authorizes the operation and writes
 the audit intent. A rolled-back operation leaves the proof available while
 its original deadline and parent authority remain live. Successful moderation
 also commits its lifecycle revision and event intent. Reauthentication and
-action proofs retain separate challenge purposes.
+action proofs retain separate challenge purposes. Migration 24 pins each action
+challenge to the permission revision. A later permission change invalidates the
+original action challenge or proof, including after the permission is restored.
+It also rechecks the retained device, replacement evidence and original
+deadline in the deferred replacement commit guard.
 
 The disposable SQL server can mount `GET /api/v1/admin/users/{user_id}` and
 `PATCH /api/v1/admin/users/{user_id}/status` with admin HTTP enabled and the
@@ -1437,7 +1441,48 @@ listener are closed. T42A owns durable code and refresh grants, T42B owns
 interactive authorization and consent, and T42C owns the admitting privileged
 evidence profile and live consumer checks across HTTP and gRPC.
 
-The full recovery and failure inventories, bilingual browser flows, combined
-independent review, and source-bound final CI remain open. The real-hardware
-allowlist stays empty. Operational acceptance still requires independent
-physical-device, accessibility and Persian review.
+The test-mode browser ceremony listener also requires a separate
+`T17A_ENROLLMENT_DB_ROLE`, `T17A_ENROLLMENT_DATABASE_URL` and
+`T17A_ENROLLMENT_TRUST_FILE`. The bundle contains the signed compact FIDO
+metadata BLOB, DER revocation lists and approved packed-profile parameters
+keyed by exact SQL profile UUID. The runtime verifies the pinned metadata
+signer, rejects test signing roots and leaves profile approval and metadata
+publication in the existing operator workflows. The ceremony login can execute
+only the named enrollment and replacement functions. Separate verifier and role
+operator logins hold the approval and role-grant functions.
+The browser route `/privileged` is exposed in the disposable web installation
+with `IDENTITY_T17A_DISPOSABLE_BROWSER=true`.
+
+The browser UI has separate stages for registration, possession, final role
+assertions, fresh reauthentication and replacement. The witness receives
+opaque staged references, and the role operator independently completes
+admission. An uncertain replacement offers only a read-only check of the
+original receipt. The UI clears its local authority on cancellation, loss of
+session evidence, or page exit. The HTTP fixture signs with generated device
+keys and runs admission, witness approval and role grant on separate,
+restricted PostgreSQL connections.
+
+The T17A-specific browser UI probe uses Chromium virtual hardware and an
+isolated HTTP contract fixture. It verifies English desktop and Persian mobile
+flows, signed UP/UV flags, keyboard focus, theme and direction, purpose-specific
+ceremonies, and the read-only replacement receipt check. Component tests
+exercise cancellation and stale results. The signed PostgreSQL fixture runs
+separately from this UI probe.
+
+The [disposable fault runner](../.github/scripts/privileged-database-faults.mjs)
+drives the same signed lifecycle through PostgreSQL shutdown and restart, a
+Redis outage, and mismatched cache evidence. The probe checks private bootstrap
+and the original parent authority on both sides of the restart.
+
+| Consumer recovery boundary | Disposable verification and remaining acceptance |
+| --- | --- |
+| Password reset and independent contact recovery | The browser reset routes are unavailable and SQL-mode mounts no consumer password-reset or standalone contact-recovery API. The planned old-contact proof and repair flow remain under T28C. |
+| ARC and saved backup codes | The existing PostgreSQL recovery fixture denies code generation, status and redemption after governed role removal and verifies the saved-code rows stay intact. Dedicated ARC and MFA backup-family revocation at the deciding boundary remains under T28A. |
+| Alternate enrollment | The witnessed fixture verifies entry requires a one-use authorization, and removing every governed role after total loss cannot restart initial enrollment. A surviving admitted device is required for controlled replacement. |
+| Role removal and reclassification | Denial-only role removal stays available after total loss. PostgreSQL keeps the governed category and denies reclassification to ordinary authority. |
+| Admin and support | The scoped SQL admin contract mounts targeted reads and moderation only. Its moderation query treats pending and former governed accounts as privileged targets. End-to-end support and legal operation acceptance remains open. |
+
+The full recovery and failure inventories, browser acceptance with a live
+authority, combined independent review, and source-bound final CI remain open.
+The real-hardware allowlist stays empty. Operational acceptance still requires
+independent physical-device, accessibility and Persian review.

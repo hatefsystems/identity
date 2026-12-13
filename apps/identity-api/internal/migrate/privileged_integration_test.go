@@ -1,17 +1,13 @@
 package migrate
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"io"
-	"net"
 	"net/url"
 	"os"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +20,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/fixturefault"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -351,28 +348,13 @@ func checkUnknownContainment(ctx context.Context, t *testing.T, database *sql.DB
 	t.Helper()
 	for _, committed := range []bool{false, true} {
 		operation := uuid.New()
-		cfg := pool.Config()
-		var armed atomic.Bool
-		dial := cfg.ConnConfig.DialFunc
-		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &containmentFaultConn{Conn: conn, armed: &armed, deliverCommit: committed}, nil
-		}
-		faulted, err := pgxpool.NewWithConfig(ctx, cfg)
+		faulted, observed, err := fixturefault.CommitPool(ctx, pool, committed)
 		if err != nil {
 			t.Fatal("open fault-injection connection")
 		}
-		if err := faulted.Ping(ctx); err != nil {
-			faulted.Close()
-			t.Fatalf("warm restricted fault-injection connection: %v", err)
-		}
-		armed.Store(true)
 		err = privileged.ContainHardware(ctx, session.PrimaryDB{Pool: faulted}, operation, account, device)
 		faulted.Close()
-		if armed.Load() || !errors.Is(err, session.ErrSQLCommitUnknown) {
+		if !observed() || !errors.Is(err, session.ErrSQLCommitUnknown) {
 			t.Fatalf("containment disclosed a definitive outcome when the commit acknowledgement was lost: %v", err)
 		}
 		got, err := privileged.ConfirmContainment(ctx, session.PrimaryDB{Pool: pool}, operation, account, device)
@@ -392,35 +374,6 @@ func checkUnknownContainment(ctx context.Context, t *testing.T, database *sql.DB
 			t.Fatalf("uncertain containment left partial state: %v", err)
 		}
 	}
-}
-
-// Drop the acknowledgement for exactly one COMMIT on this disposable login.
-// The observer queries PostgreSQL on a different physical connection.
-type containmentFaultConn struct {
-	net.Conn
-	armed         *atomic.Bool
-	deliverCommit bool
-	dropResponse  atomic.Bool
-}
-
-func (c *containmentFaultConn) Write(data []byte) (int, error) {
-	if len(data) > 5 && data[0] == 'Q' && bytes.EqualFold(data[5:], []byte("commit\x00")) && c.armed.CompareAndSwap(true, false) {
-		if !c.deliverCommit {
-			_ = c.Close()
-			return len(data), nil
-		}
-		c.dropResponse.Store(true)
-	}
-	return c.Conn.Write(data)
-}
-
-func (c *containmentFaultConn) Read(out []byte) (int, error) {
-	n, err := c.Conn.Read(out)
-	if n > 0 && c.dropResponse.Load() {
-		_ = c.Close()
-		return 0, io.ErrUnexpectedEOF
-	}
-	return n, err
 }
 
 func checkFixturePair(ctx context.Context, t *testing.T, database *sql.DB, decision db.CheckPrivilegedPairParams, expected bool) {

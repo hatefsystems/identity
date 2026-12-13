@@ -182,6 +182,14 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 			Primary: primary, Authority: auth, RPID: wc.RPID, Origin: cfg.PortalOrigin,
 		}
 	}
+	enrollment, ceremonyPool, err := configurePrivilegedEnrollment(startup, cfg, wc, id, privilegedMode)
+	if err != nil {
+		return err
+	}
+	if enrollment != nil {
+		defer ceremonyPool.Close()
+		b.PrivilegedEnrollment = enrollment
+	}
 	deps := server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder}
 	if cfg.Admin.Enabled {
 		adminID := id

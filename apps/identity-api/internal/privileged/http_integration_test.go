@@ -3,6 +3,7 @@
 package privileged_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -11,8 +12,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/dbprivilege"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
@@ -33,10 +37,81 @@ import (
 )
 
 func TestWitnessedEnrollmentAndInitialRoleAdmission(t *testing.T) {
-	privileged.ExerciseDisposableLifecycle(t, checkPrivilegedHTTP)
+	privileged.ExerciseDisposableLifecycle(t, enrollmentHTTP, checkPrivilegedHTTP)
 }
 
-func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher contactproof.Cipher, owner, admin *pgxpool.Pool, account, device, target uuid.UUID, targetVersion int64, auditLane string, signHardware func([]byte) []byte) {
+func enrollmentHTTP(t *testing.T, ceremonies privileged.EnrollmentCeremonies, primary session.PrimaryDB, cipher contactproof.Cipher) (func(string, any, any, int), string) {
+	t.Helper()
+	admission, err := session.NewSQLAdmission(primary, "browser:"+ceremonies.Origin, bytes.Repeat([]byte{27}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := session.NewCookieCodec(session.CookieConfig{Name: session.DefaultCookieName, Secure: true, TTL: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator, err := dpop.NewAtomicValidator(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := server.New(config.Config{Environment: "test", PortalOrigin: ceremonies.Origin}, nil, server.Deps{
+		DPoPValidator: validator, SQLSessions: &server.SQLSessions{
+			Login: &login.SQLLogin{Admission: admission}, PrivilegedEnrollment: &ceremonies,
+			Cookie: cookie, Ready: primary.Pool.Ping, Cipher: cipher,
+		},
+	})
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "/api/v1/auth/privileged"
+	parsed, err := dpop.ParseProof(browserProof(t, key, ceremonies.Origin+prefix+"/enrollment/options", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subnets := map[uuid.UUID]string{}
+	return func(path string, input, output any, want int) {
+		t.Helper()
+		payload, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scope struct{ Operation uuid.UUID }
+		if err := json.Unmarshal(payload, &scope); err != nil || scope.Operation == uuid.Nil {
+			t.Fatal("missing synthetic HTTP operation scope")
+		}
+		peer := subnets[scope.Operation]
+		if peer == "" {
+			// Give each independent case a synthetic network while preserving
+			// the real budget throughout its ceremony.
+			peer = "10.99." + strconv.Itoa(len(subnets)+1) + ".1:4321"
+			subnets[scope.Operation] = peer
+		}
+		url := ceremonies.Origin + prefix + path
+		send := func(nonce string) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+			request.RemoteAddr = peer
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Origin", ceremonies.Origin)
+			request.Header.Set(dpop.HeaderProof, browserProof(t, key, url, nonce))
+			response := httptest.NewRecorder()
+			svc.Handler().ServeHTTP(response, request)
+			return response
+		}
+		first := send("")
+		nonce := first.Header().Get(dpop.HeaderNonce)
+		requireAdminNonce(t, first, nonce)
+		result := send(nonce)
+		if result.Code != want || len(result.Result().Cookies()) != 0 || result.Header().Get("X-Portal-Session") != "" {
+			t.Fatalf("%s returned %d, expected %d without session authority", path, result.Code, want)
+		}
+		if output != nil && json.Unmarshal(result.Body.Bytes(), output) != nil {
+			t.Fatalf("%s returned invalid ceremony options", path)
+		}
+	}, parsed.JKT
+}
+
+func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher contactproof.Cipher, owner, admin *pgxpool.Pool, account, device, target uuid.UUID, targetVersion int64, auditLane string, signHardware func([]byte) []byte) privileged.FixtureProtectedUse {
 	t.Helper()
 	cookieCodec, err := session.NewCookieCodec(session.CookieConfig{Name: session.DefaultCookieName, Secure: true, TTL: 24 * time.Hour})
 	if err != nil {
@@ -67,6 +142,43 @@ func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher
 		},
 	}
 	svc := server.New(cfg, nil, deps)
+	replicaPrimary, err := pgxpool.NewWithConfig(t.Context(), hardware.Primary.Pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(replicaPrimary.Close)
+	if err := dbprivilege.Check(t.Context(), replicaPrimary, session.PrivilegedSessionRoleContract()); err != nil {
+		t.Fatalf("effective replica session grants: %v", err)
+	}
+	replicaAdmin, err := pgxpool.NewWithConfig(t.Context(), admin.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(replicaAdmin.Close)
+	if err := dbprivilege.Check(t.Context(), replicaAdmin, session.PrivilegedAdminRoleContract()); err != nil {
+		t.Fatalf("effective replica admin grants: %v", err)
+	}
+	replicaHardware := hardware
+	replicaHardware.Primary = session.PrimaryDB{Pool: replicaPrimary}
+	replicaAdmission, err := session.NewSQLAdmission(replicaHardware.Primary, "browser:"+hardware.Origin, bytes.Repeat([]byte{31}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaDeps := deps
+	replicaDeps.DPoPValidator, err = dpop.NewAtomicValidator(observedProofStore{SQLAdmission: replicaAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaDeps.AdminActions, err = adminaction.New(replicaAdmin, cipher, auditLane, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replicaSessions := *deps.SQLSessions
+	replicaSessions.Login = &login.SQLLogin{Admission: replicaAdmission, Authority: hardware.Authority}
+	replicaSessions.PrivilegedLogin = &replicaHardware
+	replicaSessions.Ready = replicaPrimary.Ping
+	replicaDeps.SQLSessions = &replicaSessions
+	replica := server.New(cfg, nil, replicaDeps)
 	cfg.Admin.Enabled = false
 	withoutAdmin := server.New(cfg, nil, deps)
 
@@ -151,6 +263,18 @@ func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher
 		!bytes.Equal(after.Body.Bytes(), private.Body.Bytes()) {
 		t.Fatalf("reauthentication changed original authority times: %d", after.Code)
 	}
+	if socket := os.Getenv("T17A_ACCEPTANCE_FAULT_SOCKET"); socket != "" {
+		t.Run("PrivilegedDatabaseAndCacheFaults", func(t *testing.T) {
+			checkPrivilegedDependencyFaults(t, socket, map[string]string{"cookie": cookies[0].Value, "account": target.String(), "session": uuid.NewString()},
+				hardware.Primary.Pool, private.Body.Bytes(), func() *httptest.ResponseRecorder {
+					return call("/session", map[string]uuid.UUID{"account": account}, cookies[0], sid)
+				}, func() *httptest.ResponseRecorder {
+					return send("/session", map[string]uuid.UUID{"account": account}, cookies[0], sid, "")
+				})
+		})
+		// The remaining cases keep their own production-equivalent subnet budget.
+		peer = "203.0.113.1:4321"
+	}
 
 	purpose := privileged.ActionUserStatusWrite
 	actionOptions := call("/action-proof/options", map[string]any{"account": account, "purpose": purpose, "target": target}, cookies[0], sid)
@@ -210,6 +334,16 @@ func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher
 	if disabled.Code != http.StatusNotFound {
 		t.Fatalf("disabled admin mounted a private route: %d", disabled.Code)
 	}
+	disabledProof := httptest.NewRequest(http.MethodPost, hardware.Origin+path+"/action-proof/options", bytes.NewBufferString("{}"))
+	disabledProof.AddCookie(cookies[0])
+	disabledProof.Header.Set("Origin", hardware.Origin)
+	disabledProof.Header.Set("Content-Type", "application/json")
+	disabledProof.Header.Set("X-Portal-Session", sid)
+	disabled = httptest.NewRecorder()
+	withoutAdmin.Handler().ServeHTTP(disabled, disabledProof)
+	if disabled.Code != http.StatusNotFound {
+		t.Fatalf("disabled admin exposed action proof issuance: %d", disabled.Code)
+	}
 	invoke := func(method, path string, args any, proofID string) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := json.Marshal(args)
@@ -227,7 +361,7 @@ func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher
 			}
 			req.AddCookie(cookies[0])
 			r := httptest.NewRecorder()
-			svc.Handler().ServeHTTP(r, req)
+			replica.Handler().ServeHTTP(r, req)
 			return r
 		}
 		r := request("")
@@ -291,10 +425,71 @@ func checkPrivilegedHTTP(t *testing.T, hardware privileged.HardwareLogin, cipher
 		return req
 	}
 	challenge := httptest.NewRecorder()
-	svc.Handler().ServeHTTP(challenge, request(t.Context(), ""))
+	replica.Handler().ServeHTTP(challenge, request(t.Context(), ""))
 	nonce := challenge.Header().Get(dpop.HeaderNonce)
 	requireAdminNonce(t, challenge, nonce)
-	checkBlockedPolicyWithdrawal(t, owner, admin, svc.Handler(), request(t.Context(), nonce), withdrawal.Attempt)
+	checkBlockedPolicyWithdrawal(t, owner, replicaAdmin, replica.Handler(), request(t.Context(), nonce), withdrawal.Attempt)
+	if _, err := owner.Exec(t.Context(), "INSERT INTO public.role_permissions VALUES('moderator','admin.users.read.pii')"); err != nil {
+		t.Fatal(err)
+	}
+	if restored := invoke(http.MethodGet, adminPath, nil, withdrawal.Attempt.String()); restored.Code != http.StatusForbidden {
+		t.Fatalf("restored permission revived proof from its previous revision: %d", restored.Code)
+	}
+	var invalidated bool
+	if err := owner.QueryRow(t.Context(), `SELECT r.consumed IS NULL AND r.permission_revision<p.revision
+		FROM privileged_auth.reauthentication r CROSS JOIN privileged_auth.action_policy p
+		WHERE r.attempt=$1 AND p.singleton`, withdrawal.Attempt).Scan(&invalidated); err != nil || !invalidated {
+		t.Fatalf("policy restoration changed the original proof state: %v", err)
+	}
+
+	nextOptions := call("/action-proof/options", map[string]any{"account": account, "purpose": purpose, "target": target}, cookies[0], sid)
+	var nextAction privileged.LoginOptions
+	if nextOptions.Code != http.StatusOK || json.Unmarshal(nextOptions.Body.Bytes(), &nextAction) != nil ||
+		len(nextAction.Assertion.Challenge) != 32 {
+		t.Fatalf("replacement contention assertion options returned %d", nextOptions.Code)
+	}
+	if verified := call("/action-proof/verify", map[string]any{
+		"account": account, "operation": nextAction.Attempt,
+		"response": json.RawMessage(signHardware(nextAction.Assertion.Challenge)), "purpose": purpose, "target": target,
+	}, cookies[0], sid); verified.Code != http.StatusNoContent {
+		t.Fatalf("replacement contention assertion verification returned %d", verified.Code)
+	}
+	restore, err := json.Marshal(map[string]string{"status": "active", "reason": "disposable fixture", "expected_revision": strconv.FormatInt(targetVersion+1, 10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeRestore := func(nonce string) *http.Request {
+		url := hardware.Origin + adminPath + "/status"
+		req := httptest.NewRequest(http.MethodPatch, url, bytes.NewReader(restore))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", hardware.Origin)
+		req.Header.Set("X-Portal-Session", sid)
+		req.Header.Set(dpop.HeaderProof, signBrowserProof(t, key, http.MethodPatch, url, nonce))
+		req.Header.Set("X-Privileged-Action-Proof", nextAction.Attempt.String())
+		req.AddCookie(cookies[0])
+		return req
+	}
+	challenge = httptest.NewRecorder()
+	replica.Handler().ServeHTTP(challenge, makeRestore(""))
+	nonce = challenge.Header().Get(dpop.HeaderNonce)
+	requireAdminNonce(t, challenge, nonce)
+	waiting := makeRestore(nonce)
+	return privileged.FixtureProtectedUse{
+		Send: func(ctx context.Context) int {
+			result := httptest.NewRecorder()
+			replica.Handler().ServeHTTP(result, waiting.WithContext(ctx))
+			return result.Code
+		},
+		Inspect: func() {
+			var valid bool
+			if err := owner.QueryRow(t.Context(), `SELECT u.status='suspended' AND u.lifecycle_revision=$2+1
+				AND EXISTS (SELECT FROM privileged_auth.reauthentication WHERE attempt=$3 AND consumed IS NULL)
+				AND NOT EXISTS (SELECT FROM public.event_outbox WHERE lifecycle_user_id=$1 AND lifecycle_revision>$2+1)
+				FROM public.users u WHERE u.id=$1`, target, targetVersion, nextAction.Attempt).Scan(&valid); err != nil || !valid {
+				t.Fatalf("replacement denial committed protected state or consumed the proof: %v", err)
+			}
+		},
+	}
 }
 
 func requireAdminNonce(t *testing.T, r *httptest.ResponseRecorder, nonce string) {
@@ -375,11 +570,6 @@ func checkBlockedPolicyWithdrawal(t *testing.T, owner, admin *pgxpool.Pool, hand
 	if err := policy.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if _, err := owner.Exec(context.WithoutCancel(t.Context()), "INSERT INTO public.role_permissions VALUES('moderator','admin.users.read.pii')"); err != nil {
-			t.Error(err)
-		}
-	})
 	select {
 	case response := <-done:
 		if response.Code != http.StatusForbidden || bytes.Contains(response.Body.Bytes(), []byte("mod-target@fixture.invalid")) {
@@ -410,6 +600,70 @@ func (s observedProofStore) Consume(ctx context.Context, realm string, proof *dp
 		return observe(ctx)
 	}
 	return nil
+}
+
+func checkPrivilegedDependencyFaults(t *testing.T, socket string, fixture map[string]string, primary *pgxpool.Pool,
+	parent []byte, bootstrap, unavailable func() *httptest.ResponseRecorder) {
+	t.Helper()
+	control := func(stage string) {
+		t.Helper()
+		pipe, err := net.DialTimeout("unix", socket, time.Second) // #nosec G704 -- owned test controller Unix socket, a TCP address is not accepted
+		if err != nil {
+			t.Fatal("could not reach the isolated service controller")
+		}
+		defer func() { _ = pipe.Close() }()
+		if err := pipe.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		data := map[string]string{"stage": stage}
+		if stage == "cache-foreign" {
+			for key, value := range fixture {
+				data[key] = value
+			}
+		}
+		if err := json.NewEncoder(pipe).Encode(data); err != nil {
+			t.Fatal("could not stage the owned service fault")
+		}
+		answer, err := bufio.NewReader(pipe).ReadString('\n')
+		if err != nil || answer != "ok\n" {
+			t.Fatalf("owned service fault %s did not complete", stage)
+		}
+	}
+	assertLive := func(stage string) {
+		t.Helper()
+		result := bootstrap()
+		if result.Code != http.StatusOK || !bytes.Equal(result.Body.Bytes(), parent) ||
+			len(result.Result().Cookies()) != 0 {
+			t.Fatalf("%s changed the original privileged parent: %d", stage, result.Code)
+		}
+	}
+	control("cache-foreign")
+	assertLive("foreign cache record")
+	control("cache-down")
+	assertLive("cache outage")
+	control("cache-up")
+	control("cache-foreign")
+	control("database-down")
+	response := unavailable()
+	var refusal map[string]string
+	if response.Code != http.StatusServiceUnavailable || len(response.Result().Cookies()) != 0 ||
+		response.Header().Get("X-Portal-Session") != "" || json.Unmarshal(response.Body.Bytes(), &refusal) != nil ||
+		len(refusal) != 1 || refusal["error"] != "temporarily_unavailable" {
+		t.Fatalf("database outage authorized a private response: %d", response.Code)
+	}
+	control("database-up")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for primary.Ping(ctx) != nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("owned PostgreSQL did not return")
+		case <-ticker.C:
+		}
+	}
+	assertLive("database restart")
 }
 
 func browserProof(t *testing.T, key *ecdsa.PrivateKey, url, nonce string) string {

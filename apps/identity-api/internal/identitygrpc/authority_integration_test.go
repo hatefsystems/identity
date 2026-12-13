@@ -513,15 +513,13 @@ func TestTokenAuthorityRoleCategoryWithAdminHTTPAbsentIntegration(t *testing.T) 
 	if err := pglock.LockAccount(f.ctx, tx, f.userID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(f.ctx, `GRANT SELECT (id), UPDATE (privileged_governed) ON public.users TO identity_session_owner;
-		SET LOCAL ROLE identity_session_owner`); err != nil {
+	if _, err := tx.Exec(f.ctx, "SET LOCAL ROLE identity_session_owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(f.ctx, `UPDATE public.users SET privileged_governed=true WHERE id=$1`, f.userID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(f.ctx, `RESET ROLE;
-		REVOKE SELECT (id), UPDATE (privileged_governed) ON public.users FROM identity_session_owner`); err != nil {
+	if _, err := tx.Exec(f.ctx, "RESET ROLE"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(f.ctx); err != nil {

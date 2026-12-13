@@ -28,10 +28,15 @@ type privilegedAdminActor struct {
 	version  int64
 }
 
-func (s *Server) registerPrivilegedAdminRoutes() {
+func (s *Server) privilegedAdminEnabled() bool {
 	b := s.deps.SQLSessions
-	if s.cfg.Environment != "test" || !s.cfg.Admin.Enabled || b.PrivilegedLogin == nil ||
-		b.PrivilegedLogin.Origin != s.cfg.PortalOrigin || s.deps.AdminActions == nil || s.deps.AdminLimiter == nil {
+	return s.cfg.Environment == "test" && s.cfg.Admin.Enabled && !s.cfg.Admin.WorkflowEnabled &&
+		b != nil && b.PrivilegedLogin != nil && b.PrivilegedLogin.Origin == s.cfg.PortalOrigin &&
+		s.deps.AdminActions != nil && s.deps.AdminLimiter != nil
+}
+
+func (s *Server) registerPrivilegedAdminRoutes() {
+	if !s.privilegedAdminEnabled() {
 		return
 	}
 	s.router.Route("/api/v1/admin", func(r chi.Router) {

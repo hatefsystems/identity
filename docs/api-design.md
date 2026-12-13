@@ -1125,8 +1125,10 @@ session listing, owner-scoped revocation and logout. Successful direct login
 returns 204, a host-only Strict Secure HttpOnly cookie and single canonical UUID
 headers `X-Portal-Subject` and `X-Portal-Session`. An MFA-required primary
 returns the existing bounded preauthentication response. Public MFA completion
-requires the T21A adapter and explicitly provisioned shared replay keys. Human OAuth, administration, repair, contact-code
-issuance and unintegrated protected operations are closed in this mode.
+requires the T21A adapter and explicitly provisioned shared replay keys. Human
+OAuth, repair, contact-code issuance and unintegrated protected operations
+remain closed in this mode. T17A adds scoped administration on explicitly
+configured disposable installations.
 
 A warm browser sends the original key, the public SID in `X-Portal-Session`
 and `X-Portal-Bootstrap: 1` on its first GET of `/api/v1/users/me`. A cold
@@ -1160,3 +1162,30 @@ A conclusive wrong code may release only its own claim. After a reserved match,
 an unavailable/failed final decision or unknown commit returns `outcome_unknown`
 without cookie or binding headers. No retry or reconciliation endpoint issues
 replacement authority. Other SQL TOTP consumers remain closed.
+
+### T17A disposable privileged SQL APIs
+
+All ceremony endpoints are POSTs under `/api/v1/auth/privileged`. Each
+request requires the admitted origin and a fresh browser DPoP proof. A
+pre-handler nonce challenge permits one retry of that request. Enrollment and
+replacement use the operation's original browser key and never deliver a
+session cookie.
+
+| Endpoints | Binding and response |
+| --- | --- |
+| `/enrollment/redeem` | Exact `account`, `operation` and one-use `authorization`. Returns 204 after spending the invitation. |
+| `/enrollment/options`, `/enrollment/register`, `/enrollment/assert` | Options bind the operation, slot and purpose. Creation verifies the requested profile and signed registration and returns an opaque staged device reference. Assertions verify the exact challenge under `possess`, `grant` or `survivor`. An independently authenticated verifier approves the staged evidence. The role operator decides initial admission in the T17 transaction. |
+| `/replacement/options`, `/replacement/commit`, `/replacement/receipt` | The options request names the surviving device. Commit requires signed survivor verification and witnessed replacement. The receipt reports only whether the original operation committed, under the same account and browser key. |
+| `/login/options`, `/login/verify`, `/session` | The login pins the exact account and asserted device. The other pair member must remain independently admitted. The SQL completion returns the normal strict cookie and binding headers once all required factors succeed. Bootstrap checks that cookie, SID, browser key and live authority and returns the original authentication time and expiry. |
+| `/reauthentication/options`, `/reauthentication/verify` | A fresh hardware assertion adds freshness to the exact parent and leaves its original deadlines intact. Returns 204 without a new cookie. |
+| `/action-proof/options`, `/action-proof/verify` | Available with scoped admin HTTP enabled. The exact parent, browser key, purpose, target and permission revision bind the challenge. Verification returns 204 and the original attempt identifies the verified proof. |
+
+The disposable admin consumer receives the original attempt in
+`X-Privileged-Action-Proof`. The scoped status change uses
+`PATCH /api/v1/admin/users/{user_id}/status` with purpose
+`admin.users.status.write`. Sensitive disclosure uses
+`GET /api/v1/admin/users/{user_id}` with purpose `admin.users.read.pii`.
+PostgreSQL consumes the proof with the protected operation and its audit
+intent. An unavailable or uncertain decision withholds private response data.
+The [T17A readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
+identifies the runtime flags, downstream ownership and open acceptance.
