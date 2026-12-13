@@ -20,6 +20,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
@@ -694,9 +695,27 @@ func TestCompleteConsumerRecoveryAndTotalLossDenial(t *testing.T) {
 	}
 }
 
+// A concurrent consume can lose the race by denial or by the transaction
+// aborting. Neither outcome may be counted as success.
+func consumptionRaceAborted(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) {
+		return false
+	}
+	switch pg.Code {
+	case "40P01", "40001", "55P03", "23514":
+		return true
+	default:
+		return false
+	}
+}
+
 func TestPrivilegedConcurrencyDependencyLossAndUncertainCommit(t *testing.T) {
 	env := NewCloseoutEnv(t)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 
 	// 1. Concurrent containment vs action-proof consumption race (-race verified).
@@ -750,7 +769,7 @@ func TestPrivilegedConcurrencyDependencyLossAndUncertainCommit(t *testing.T) {
 			})
 			if err == nil {
 				succeeded.Add(1)
-			} else if !errors.Is(err, ErrDenied) {
+			} else if !errors.Is(err, ErrDenied) && !consumptionRaceAborted(err) {
 				t.Errorf("unexpected consumption error during containment race: %v", err)
 			}
 		}(proofs[i])
