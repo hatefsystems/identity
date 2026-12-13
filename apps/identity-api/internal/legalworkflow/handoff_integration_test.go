@@ -24,7 +24,7 @@ func TestHoldReviewReadHandoffAndExpiryIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, op := f.op(t, 2)
-	never, err := f.service.GetHoldReviews(ctx, f.actors[2], id)
+	never, err := f.service.GetHoldReviews(ctx, f.actors[2], id, nil)
 	if err != nil || never.Version != 0 || never.NextReviewAt == nil || !never.NextReviewAt.Equal(original.ReviewAt) || len(never.History) != 0 || never.HistoryTruncated {
 		t.Fatalf("unreviewed state=%+v err=%v", never, err)
 	}
@@ -37,7 +37,7 @@ func TestHoldReviewReadHandoffAndExpiryIntegration(t *testing.T) {
 	}
 	commit(ctx, t, op)
 	ctx, op = f.op(t, 1)
-	first, err := f.service.GetHoldReviews(ctx, f.actors[1], id)
+	first, err := f.service.GetHoldReviews(ctx, f.actors[1], id, nil)
 	if err != nil || first.Version != 1 || first.NextReviewAt == nil || !first.NextReviewAt.Equal(future) || len(first.History) != 1 || first.History[0].Actor != f.actors[0].ID {
 		t.Fatalf("future handoff=%+v err=%v", first, err)
 	}
@@ -49,7 +49,7 @@ func TestHoldReviewReadHandoffAndExpiryIntegration(t *testing.T) {
 	}
 	commit(ctx, t, op)
 	ctx, op = f.op(t, 2)
-	second, err := f.service.GetHoldReviews(ctx, f.actors[2], id)
+	second, err := f.service.GetHoldReviews(ctx, f.actors[2], id, nil)
 	if err != nil || second.Version != 2 || second.NextReviewAt != nil || len(second.History) != 2 || second.History[0].Actor != f.actors[1].ID || second.History[1].Actor != f.actors[0].ID {
 		t.Fatalf("null schedule handoff=%+v err=%v", second, err)
 	}
@@ -63,7 +63,7 @@ func TestHoldReviewReadHandoffAndExpiryIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, op = f.op(t, 2)
-	if _, err = f.service.GetHoldReviews(ctx, f.actors[2], id); !errors.Is(err, rbac.ErrForbidden) {
+	if _, err = f.service.GetHoldReviews(ctx, f.actors[2], id, nil); !errors.Is(err, rbac.ErrForbidden) {
 		t.Fatalf("revoked read=%v", err)
 	}
 	_ = op.Rollback(ctx)
@@ -79,13 +79,13 @@ func TestHoldReviewReadHandoffAndExpiryIntegration(t *testing.T) {
 	cutoff := released.Add(f.policy.ReleasedHoldRetention())
 	f.service.now = func() time.Time { return cutoff.Add(-time.Microsecond) }
 	ctx, op = f.op(t, 0)
-	if _, err = f.service.GetHoldReviews(ctx, f.actors[0], id); err != nil {
+	if _, err = f.service.GetHoldReviews(ctx, f.actors[0], id, nil); err != nil {
 		t.Fatalf("before expiry=%v", err)
 	}
 	commit(ctx, t, op)
 	f.service.now = func() time.Time { return cutoff }
 	ctx, op = f.op(t, 0)
-	if _, err = f.service.GetHoldReviews(ctx, f.actors[0], id); !errors.Is(err, ErrExpired) {
+	if _, err = f.service.GetHoldReviews(ctx, f.actors[0], id, nil); !errors.Is(err, ErrExpired) {
 		t.Fatalf("equality expiry=%v", err)
 	}
 	_ = op.Rollback(ctx)
@@ -96,7 +96,7 @@ func TestHoldReviewReadHandoffAndExpiryIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, op = f.op(t, 0)
-	if _, err = f.service.GetHoldReviews(ctx, f.actors[0], id); !errors.Is(err, ErrErased) {
+	if _, err = f.service.GetHoldReviews(ctx, f.actors[0], id, nil); !errors.Is(err, ErrErased) {
 		t.Fatalf("erased history impersonated never-created state: %v", err)
 	}
 	_ = op.Rollback(ctx)
@@ -136,7 +136,7 @@ func TestHoldReviewHistoryCapsAndUnavailableIntegration(t *testing.T) {
 			}
 			commit(ctx, t, op)
 			ctx, op = f.op(t, 1)
-			result, err := f.service.GetHoldReviews(ctx, f.actors[1], id)
+			result, err := f.service.GetHoldReviews(ctx, f.actors[1], id, nil)
 			if err != nil || !result.HistoryTruncated || len(result.History) != tc.want || result.Version != int64(tc.events) {
 				t.Fatalf("bounded history len=%d truncated=%v version=%d err=%v", len(result.History), result.HistoryTruncated, result.Version, err)
 			}
@@ -145,7 +145,7 @@ func TestHoldReviewHistoryCapsAndUnavailableIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx, op = f.op(t, 1)
-			if _, err = f.service.GetHoldReviews(ctx, f.actors[1], id); !errors.Is(err, ErrUnavailable) {
+			if _, err = f.service.GetHoldReviews(ctx, f.actors[1], id, nil); !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("missing aggregate impersonated never-reviewed state=%v", err)
 			}
 			_ = op.Rollback(ctx)

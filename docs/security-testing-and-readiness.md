@@ -1573,9 +1573,46 @@ and versions and returns a null payload. Regression coverage is
 `TestProtectedAdminAndLegalOperationsHTTPMatrix`. Enrollment, replacement,
 recovery exclusion, ordinary SQL authority, browser binding, required
 independent MFA, and the empty real-hardware allowlist stay in force. A
-follow-up review of the remediation confirmed those three defects are closed
-and found no new confirmed defect. The automatic workflow on the remediation
-head remains the executable check for that correction.
+follow-up review confirmed the three response-boundary fixes. The final review
+below found a hold-history authorization ordering defect and a concurrency
+coverage gap.
+
+##### Final six-commit T17A security review
+
+Reviewed `fbd413b30614723913c0ea9fe78d68edf05ead52..aa8fb64fc13f5f0a42c2b52acb6f4118565c9e00`
+against CP03 D1–D6 approved at `38ffb3a34a3ee043e8efa4007e092c7eb49eba7d`.
+
+| Commit | Verdict |
+| --- | --- |
+| `6ae7f1d` | Migration 26 preserves earlier proof purposes and adds live `legal.holds.read` and exact hold binding for `legal.holds.reviews.read`. Account-filtered hold details and metadata-only transparency review close the earlier response defects. Hold-history proof consumption occurred after decrypting the history. The follow-up moves that decision ahead of decryption under the existing actor/account locks. |
+| `1184ab2` | Advances explicit migration-head and inventory expectations to 26, including the Goose sentinel count of 27. The read-only, failure atomicity, restricted migrator, concurrency, and forward-only checks remain in force. Reusing an unspent mutation proof preserves the distinct-purpose denial. Its added fixture reauthentication was later superseded. |
+| `0bf13ac` | Preserves the account-list proof denial on history followed by success for the exact account. The same verified proof also remains unspent after the cross-account denial. |
+| `d9d28a0` | Fixture-only reauthentication goes through the dedicated hardware assertion and issues no renewed parent. The reauthentication workaround was superseded by the subnet correction. The existing HTTP and SQL tests still check original authority times, dedicated freshness, and scoped-proof exclusion. |
+| `1d8f42b` | Changes only the disclosure fixture's source subnet, retaining the operator, browser key, cookie, and session. SQL still charges 30 per WebAuthn subnet before nonce allocation. The dedicated subnet test checks the shared quota across routes and the independent subnet. The canonical login-identifier and admin actor limits stay in force. |
+| `aa8fb64` | The broad SQL error allowance and unread success counter left the race inconclusive. The replacement observes both real blocking orders and requires the exact committed proof inventory, revocation, account revision and epoch fence, containment receipt, and audit. Deadlock, timeout, serialization, and constraint errors fail the ordered checks. The earlier failed job identified the race test but suppressed the underlying error, so this review does not attribute it to a runtime deadlock. |
+
+[Workflow 49123376708](https://github.com/hatefsystems/identity/actions/runs/49123376708)
+passed 34 applicable jobs for the reviewed head. Its tested merge was
+`a9952766b81c171c0cadea237dc1a4d5dd2c229b`. Its integration aggregate recorded
+eight suites and 14,358 tests with zero failures or skips and completed teardown.
+Publication was skipped. The green run preceded the corrections below.
+
+The disposable regression reproduced the history defect with an exact-purpose
+proof for a different hold. The response was denied but the sealed history was
+opened. The corrected flow checks and stages consumption before decrypting,
+under the same transaction as the permission check and audit intent. An
+undelivered commit withholds the response and leaves the proof and success audit
+uncommitted. One correct request commits one proof and one redacted success
+audit. Replay and cross-hold requests cannot decrypt the history. Pressure on
+the account guard exercises both containment orders and checks the original
+six-proof inventory from a separate connection. The forward-only lineage is
+exactly `0..26`, including the Goose sentinel. Production deadlines, SQL
+grants, and admission limits remain unchanged.
+
+Technical merge readiness for [PR #26](https://github.com/hatefsystems/identity/pull/26)
+requires the correction's final source-bound hosted gates and completed owned
+teardown. T17A-C01, the independent observations, production restrictions,
+and separate owner authority for merge and T18 remain in force.
 
 #### Approved limited T18 dormant-foundation handoff
 

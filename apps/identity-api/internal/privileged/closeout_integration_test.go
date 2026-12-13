@@ -12,7 +12,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
@@ -695,35 +693,17 @@ func TestCompleteConsumerRecoveryAndTotalLossDenial(t *testing.T) {
 	}
 }
 
-// A concurrent consume can lose the race by denial or by the transaction
-// aborting. Neither outcome may be counted as success.
-func consumptionRaceAborted(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) {
-		return false
-	}
-	switch pg.Code {
-	case "40P01", "40001", "55P03", "23514":
-		return true
-	default:
-		return false
-	}
-}
-
-func TestPrivilegedConcurrencyDependencyLossAndUncertainCommit(t *testing.T) {
-	env := NewCloseoutEnv(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-
-	// 1. Concurrent containment vs action-proof consumption race (-race verified).
-	mod := env.EnrollOperator(t, "moderator", "race-contain-mod@fixture.invalid")
+func assertContainmentSerializesProofs(ctx context.Context, t *testing.T, env *CloseoutEnv, jkt string, containmentFirst bool) {
+	t.Helper()
+	mod := env.EnrollOperator(t, "moderator", "race-"+uuid.NewString()+"@fixture.invalid")
 	target := uuid.New()
-	enrollmentExec(ctx, t, env.Owner, `INSERT INTO public.users(id,email,status) VALUES ($1,$2,'active')`, target, "race-target@fixture.invalid")
+	enrollmentExec(ctx, t, env.Owner, `INSERT INTO public.users(id,email,status) VALUES ($1,$2,'active')`, target, target.String()+"@fixture.invalid")
+	var originalVersion, originalEpoch int64
+	if err := env.Owner.QueryRow(ctx, `SELECT auth_version,auth_epoch FROM public.users WHERE id=$1`, mod.Account).
+		Scan(&originalVersion, &originalEpoch); err != nil {
+		t.Fatal(err)
+	}
 
-	jkt := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{13}, 32))
 	bound := dpop.WithProof(audit.WithSecurityIntentSubject(ctx, env.AuditLane), &dpop.Proof{JKT: jkt, JTI: uuid.NewString()})
 	loginOpt, err := env.Hardware.Begin(bound, mod.Account, mod.PrimaryDevice)
 	if err != nil {
@@ -734,10 +714,9 @@ func TestPrivilegedConcurrencyDependencyLossAndUncertainCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const workers = 6
-	proofs := make([]uuid.UUID, workers)
+	proofs := make([]uuid.UUID, 6)
 	scope := ActionScope{Purpose: ActionUserStatusWrite, Target: target}
-	for i := range workers {
+	for i := range proofs {
 		opt, err := env.Hardware.BeginActionProof(bound, mod.Account, delivery.SID, delivery.Cookie, scope)
 		if err != nil {
 			t.Fatal(err)
@@ -748,45 +727,126 @@ func TestPrivilegedConcurrencyDependencyLossAndUncertainCommit(t *testing.T) {
 		proofs[i] = opt.Attempt
 	}
 
-	var start sync.WaitGroup
-	start.Add(1)
-	var wg sync.WaitGroup
-	var succeeded atomic.Int32
-	containErr := make(chan error, 1)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		start.Wait()
-		containErr <- ContainHardware(ctx, session.PrimaryDB{Pool: env.Containment}, uuid.New(), mod.Account, mod.PrimaryDevice)
-	}()
-	for i := range workers {
-		wg.Add(1)
-		go func(proofID uuid.UUID) {
-			defer wg.Done()
-			start.Wait()
-			err := (session.PrimaryDB{Pool: env.Admin}).Transaction(bound, func(ctx context.Context, tx pgx.Tx) error {
-				return env.Hardware.ConsumeActionProofTx(ctx, tx, mod.Account, delivery.SID, proofID, delivery.Cookie, scope)
-			})
-			if err == nil {
-				succeeded.Add(1)
-			} else if !errors.Is(err, ErrDenied) && !consumptionRaceAborted(err) {
-				t.Errorf("unexpected consumption error during containment race: %v", err)
-			}
-		}(proofs[i])
+	containmentID := uuid.New()
+	admin := session.PrimaryDB{Pool: env.Admin}
+	containment := session.PrimaryDB{Pool: env.Containment}
+	consume := func(ctx context.Context, tx pgx.Tx, proof uuid.UUID) error {
+		return env.Hardware.ConsumeActionProofTx(ctx, tx, mod.Account, delivery.SID, proof, delivery.Cookie, scope)
 	}
-	start.Done()
-	wg.Wait()
-	if err := <-containErr; err != nil {
-		t.Fatalf("ContainHardware failed during race: %v", err)
+	runConsume := func(proof uuid.UUID) error {
+		return admin.Transaction(bound, func(ctx context.Context, tx pgx.Tx) error {
+			return consume(ctx, tx, proof)
+		})
+	}
+	runContainment := func() error {
+		return ContainHardware(ctx, containment, containmentID, mod.Account, mod.PrimaryDevice)
+	}
+
+	// Stage the first real SQL decision in its restricted transaction so the
+	// other decision must wait on its locks. Release it only after PostgreSQL
+	// reports the blocking relationship.
+	first, second := env.Admin, env.Containment
+	applyFirst := func(tx pgx.Tx) error { return consume(bound, tx, proofs[0]) }
+	applySecond := runContainment
+	var expectedSecond error
+	expectedConsumed := 1
+	if containmentFirst {
+		first, second = second, first
+		applyFirst = func(tx pgx.Tx) error {
+			ok, err := db.New(tx).ContainPrivilegedHardware(ctx, db.ContainPrivilegedHardwareParams{
+				OperationID: containmentID, Account: mod.Account, Device: mod.PrimaryDevice,
+			})
+			if err == nil && !ok {
+				return ErrDenied
+			}
+			return err
+		}
+		applySecond = func() error { return runConsume(proofs[0]) }
+		expectedSecond = ErrDenied
+		expectedConsumed = 0
+	}
+	tx, err := first.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	var blocker int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFirst(tx); err != nil {
+		t.Fatalf("stage first decision: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- applySecond() }()
+	observe, stop := context.WithTimeout(ctx, 160*time.Millisecond)
+	defer stop()
+	waitForAuthorityWaiters(observe, t, env.Owner, blocker, 1, second.Config().ConnConfig.User)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit first decision: %v", err)
+	}
+	if err := <-done; !errors.Is(err, expectedSecond) {
+		t.Fatalf("second decision returned %v, want %v", err, expectedSecond)
+	}
+
+	// Every original proof remains fenced after containment, including the
+	// already-spent proof in the consume-first order.
+	for _, proof := range proofs {
+		if err := runConsume(proof); !errors.Is(err, ErrDenied) {
+			t.Fatalf("post-containment proof use returned %v, want denial", err)
+		}
+	}
+	var total, consumed, firstConsumed, outsideRevocation int
+	if err := env.Owner.QueryRow(ctx, `SELECT count(*),count(r.consumed),
+		count(r.consumed) FILTER (WHERE r.attempt=$5),
+		count(r.consumed) FILTER (WHERE h.revoked_at IS NULL OR r.consumed>=h.revoked_at)
+		FROM privileged_auth.reauthentication r
+		JOIN privileged_auth.hardware h ON h.id=$4
+		WHERE r.attempt=ANY($1::uuid[]) AND r.sid=$2 AND r.target=$3
+		  AND r.purpose='admin.users.status.write' AND r.verified IS NOT NULL`,
+		proofs, delivery.SID, target, mod.PrimaryDevice, proofs[0]).
+		Scan(&total, &consumed, &firstConsumed, &outsideRevocation); err != nil ||
+		total != len(proofs) || consumed != expectedConsumed || firstConsumed != expectedConsumed || outsideRevocation != 0 {
+		t.Fatalf("committed proof inventory: total=%d consumed=%d ordered=%d after revocation=%d err=%v",
+			total, consumed, firstConsumed, outsideRevocation, err)
+	}
+	var committed bool
+	if err := env.Owner.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM public.users u
+		JOIN privileged_auth.hardware h ON h.account=u.id AND h.id=$2
+		JOIN privileged_auth.hardware backup ON backup.account=u.id AND backup.id=$3
+		JOIN privileged_auth.containment_receipt r ON r.account=u.id AND r.device=h.id AND r.operation=$4
+		JOIN public.event_outbox e ON e.id=r.operation AND e.admin_action
+		WHERE u.id=$1 AND u.auth_version=$5 AND u.auth_epoch>$6
+		  AND h.revoked_at=r.committed_at AND backup.revoked_at IS NULL
+		  AND e.payload::json->>'event_type'='admin.privileged.hardware.revoked'
+		  AND e.payload::json->>'subject_id'=u.id::text
+		  AND e.payload::json->>'action_status'='success')`,
+		mod.Account, mod.PrimaryDevice, mod.BackupDevice, containmentID, originalVersion+1, originalEpoch).
+		Scan(&committed); err != nil || !committed {
+		t.Fatalf("containment did not commit revocation, authority fences, receipt and audit together: %v", err)
 	}
 	if _, err := env.Hardware.Begin(bound, mod.Account, mod.PrimaryDevice); !errors.Is(err, ErrDenied) {
-		t.Fatalf("contained primary device still accepted login after race: %v", err)
+		t.Fatalf("contained primary device still accepted login: %v", err)
 	}
 	if err := env.Hardware.Primary.Transaction(bound, func(ctx context.Context, tx pgx.Tx) error {
 		return env.Hardware.AuthorizeParentTx(ctx, tx, mod.Account, delivery.SID, delivery.Cookie)
 	}); !errors.Is(err, ErrDenied) {
-		t.Fatalf("contained parent still authorized after race: %v", err)
+		t.Fatalf("contained parent still authorized: %v", err)
 	}
+}
+
+func TestPrivilegedConcurrencyDependencyLossAndUncertainCommit(t *testing.T) {
+	env := NewCloseoutEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	jkt := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{13}, 32))
+	t.Run("consume-first", func(t *testing.T) {
+		assertContainmentSerializesProofs(ctx, t, env, jkt, false)
+	})
+	t.Run("containment-first", func(t *testing.T) {
+		assertContainmentSerializesProofs(ctx, t, env, jkt, true)
+	})
 
 	// 2. Uncertain commit outcome via fixturefault on HardwareLogin.Finish:
 	//    complete_login_v1 commits in PostgreSQL, the connection drops the

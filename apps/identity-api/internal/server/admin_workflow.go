@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalreport"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalworkflow"
@@ -159,12 +160,15 @@ func (s *Server) handleGetHoldReviews() http.HandlerFunc {
 		if !s.requirePrivilegedActionHeader(w, r) {
 			return
 		}
-		result, err := s.deps.LegalWorkflow.GetHoldReviews(r.Context(), actor, id)
+		var authorizeDisclosure func(*adminaction.Operation) error
+		if hardware, ok := s.privilegedActor(r); ok {
+			authorizeDisclosure = func(op *adminaction.Operation) error {
+				return hardware.consume(r, op, id, privileged.ActionLegalHoldsReviewsRead)
+			}
+		}
+		result, err := s.deps.LegalWorkflow.GetHoldReviews(r.Context(), actor, id, authorizeDisclosure)
 		if err != nil {
 			s.writeWorkflowError(w, err)
-			return
-		}
-		if !s.consumeSQLAdminAction(w, r, id, privileged.ActionLegalHoldsReviewsRead) {
 			return
 		}
 		s.writeAdminJSON(w, http.StatusOK, result)
@@ -390,7 +394,8 @@ func (s *Server) handleLegalReport(action string) http.HandlerFunc {
 
 func (s *Server) writeWorkflowError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, rbac.ErrForbidden):
+	case errors.Is(err, rbac.ErrForbidden), errors.Is(err, privileged.ErrDenied),
+		errors.Is(err, session.ErrAccountIneligible), errors.Is(err, session.ErrNoSession):
 		s.writeAdminError(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, legalworkflow.ErrInvalidRequest), errors.Is(err, legalreport.ErrInvalidRequest):
 		s.writeAdminError(w, http.StatusBadRequest, "invalid_request")

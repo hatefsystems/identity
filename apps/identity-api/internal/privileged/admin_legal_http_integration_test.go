@@ -40,6 +40,16 @@ type toggleAdminLimiter struct {
 	fail atomic.Bool
 }
 
+type observedWorkflowCipher struct {
+	legalworkflow.Encryptor
+	opens atomic.Int32
+}
+
+func (c *observedWorkflowCipher) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
+	c.opens.Add(1)
+	return c.Encryptor.Decrypt(ctx, ciphertext)
+}
+
 func (l *toggleAdminLimiter) Allow(context.Context, string, int, time.Duration) (bool, error) {
 	if l.fail.Load() {
 		return false, errors.New("redis unavailable")
@@ -226,7 +236,8 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workflow, err := legalworkflow.New(env.Cipher, legalworkflow.Config{Enabled: true, PolicyID: env.PolicyID, Environment: "test"})
+	workflowCipher := &observedWorkflowCipher{Encryptor: env.Cipher}
+	workflow, err := legalworkflow.New(workflowCipher, legalworkflow.Config{Enabled: true, PolicyID: env.PolicyID, Environment: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +273,35 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	}
 	srv := server.New(cfg, nil, deps)
 	handler := srv.Handler()
+
+	t.Run("privileged WebAuthn subnet limit", func(t *testing.T) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := func(path, remote string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, env.Hardware.Origin+"/api/v1/auth/privileged"+path, strings.NewReader(`{}`)).WithContext(ctx)
+			req.RemoteAddr = remote
+			req.Header.Set("Origin", env.Hardware.Origin)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(dpop.HeaderProof, signBrowserProof(t, key, req.Method, req.URL.String(), ""))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec
+		}
+		for range 30 {
+			if rec := request("/action-proof/options", "198.18.10.20:4321"); rec.Code != http.StatusUnauthorized || rec.Header().Get(dpop.HeaderNonce) == "" {
+				t.Fatalf("subnet budget rejected a request before 30 charges: %d", rec.Code)
+			}
+		}
+		if rec := request("/reauthentication/options", "198.18.10.21:4321"); rec.Code != http.StatusTooManyRequests ||
+			rec.Header().Get("Retry-After") != "60" || rec.Header().Get(dpop.HeaderNonce) != "" {
+			t.Fatalf("shared SQL WebAuthn subnet budget did not deny before allocating a nonce: %d", rec.Code)
+		}
+		if rec := request("/reauthentication/options", "198.18.11.20:4321"); rec.Code != http.StatusUnauthorized || rec.Header().Get(dpop.HeaderNonce) == "" {
+			t.Fatalf("independent subnet did not have its own budget: %d", rec.Code)
+		}
+	})
 
 	support := loginOperatorHTTP(t, env.Hardware.Origin, handler, supportOp, "192.0.2.20:4321")
 	mod := loginOperatorHTTP(t, env.Hardware.Origin, handler, modOp, "198.51.100.20:4321")
@@ -432,18 +472,66 @@ func TestProtectedAdminAndLegalOperationsHTTPMatrix(t *testing.T) {
 	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, nil); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
 		t.Fatalf("hold review history without proof disclosed rationale: %d %s", r.Code, r.Body.String())
 	}
+	historyPath := "/api/v1/admin/legal-holds/" + holdResp.ID.String() + "/reviews"
+	wrongHistoryProof := dpo1.mintActionProof(privileged.ActionLegalHoldsReviewsRead, uuid.New())
+	opensBefore := workflowCipher.opens.Load()
+	if r := dpo1.do(ctx, http.MethodGet, historyPath, nil, map[string]string{
+		"X-Privileged-Action-Proof": wrongHistoryProof.String(),
+	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") || workflowCipher.opens.Load() != opensBefore {
+		t.Fatalf("cross-hold history proof reached sealed history or returned an unexpected result: %d", r.Code)
+	}
 	reviewHistoryProof := dpo1.mintActionProof(privileged.ActionLegalHoldsReviewsRead, holdResp.ID)
-	history := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
+	historyHeaders := map[string]string{
 		"X-Privileged-Action-Proof": reviewHistoryProof.String(),
-	})
+	}
+	assertHistoryDecision := func(expectedConsumed bool, expectedAudits int) {
+		t.Helper()
+		var proofs, consumed, audits, privateAudits int
+		if err := env.Owner.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM privileged_auth.reauthentication WHERE attempt IN ($1,$2) AND verified IS NOT NULL),
+			(SELECT count(*) FROM privileged_auth.reauthentication WHERE attempt=$1 AND consumed IS NOT NULL),
+			(SELECT count(*) FROM public.event_outbox WHERE admin_action AND payload::json->>'event_type'='legal.review.hold_read'
+			   AND payload::json->>'action_status'='success' AND payload::json->>'actor_id'=$3),
+			(SELECT count(*) FROM public.event_outbox WHERE admin_action AND payload::json->>'event_type'='legal.review.hold_read'
+			   AND (payload LIKE '%Active matter%' OR payload LIKE '%response_digest%' OR payload LIKE '%' || $1::uuid::text || '%' OR payload LIKE '%' || $2::uuid::text || '%'))`,
+			reviewHistoryProof, wrongHistoryProof, dpo1Op.Account.String()).Scan(&proofs, &consumed, &audits, &privateAudits); err != nil ||
+			proofs != 2 || (consumed == 1) != expectedConsumed || audits != expectedAudits || privateAudits != 0 {
+			t.Fatalf("history decision state: proofs=%d consumed=%d audits=%d private=%d err=%v", proofs, consumed, audits, privateAudits, err)
+		}
+		var wrongConsumed bool
+		if err := env.Owner.QueryRow(ctx, `SELECT consumed IS NOT NULL FROM privileged_auth.reauthentication WHERE attempt=$1`, wrongHistoryProof).
+			Scan(&wrongConsumed); err != nil || wrongConsumed {
+			t.Fatalf("cross-hold denial changed the unrelated proof: %v", err)
+		}
+	}
+	assertHistoryDecision(false, 0)
+	historyFaultPool, historyFaultFired, err := fixturefault.CommitPool(ctx, env.Admin, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer historyFaultPool.Close()
+	historyFaultDeps := deps
+	historyFaultDeps.AdminActions, err = adminaction.New(historyFaultPool, env.Cipher, env.AuditLane, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyFault := server.New(cfg, nil, historyFaultDeps).Handler()
+	if r := dpo1.doWithRetryHandler(ctx, http.MethodGet, historyPath, nil, historyHeaders, historyFault); r.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(r.Body.String(), "audit_unavailable") || strings.Contains(r.Body.String(), "Active matter") || !historyFaultFired() {
+		t.Fatalf("hold review history released after an undelivered commit: %d", r.Code)
+	}
+	assertHistoryDecision(false, 0)
+
+	history := dpo1.do(ctx, http.MethodGet, historyPath, nil, historyHeaders)
 	if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), "Active matter") {
 		t.Fatalf("get hold reviews failed: %d %s", history.Code, history.Body.String())
 	}
-	if r := dpo1.do(ctx, http.MethodGet, "/api/v1/admin/legal-holds/"+holdResp.ID.String()+"/reviews", nil, map[string]string{
-		"X-Privileged-Action-Proof": reviewHistoryProof.String(),
-	}); r.Code != http.StatusForbidden || strings.Contains(r.Body.String(), "Active matter") {
+	opensBefore = workflowCipher.opens.Load()
+	if r := dpo1.do(ctx, http.MethodGet, historyPath, nil, historyHeaders); r.Code != http.StatusForbidden ||
+		strings.Contains(r.Body.String(), "Active matter") || workflowCipher.opens.Load() != opensBefore {
 		t.Fatalf("hold review history proof replay disclosed rationale: %d %s", r.Code, r.Body.String())
 	}
+	assertHistoryDecision(true, 1)
 	dpo1.remote = disclosureRemote
 
 	// Preservation request using the previously minted preservation proof!
