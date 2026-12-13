@@ -387,6 +387,7 @@ jobs:
           - { package: './internal/passwordmanager', artifact: passwordmanager }
           - { package: './internal/webauthn', artifact: webauthn }
           - { package: './internal/contactmanager', artifact: contactmanager }
+          - { package: './internal/privileged', artifact: privileged }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -677,6 +678,16 @@ jobs:
         env:
           PORTAL_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/portal-browser-evidence
         run: npm exec -- nx run web:test-sql-session-browser --skipNxCache
+
+      - name: Verify privileged PostgreSQL and Redis fault handling
+        env:
+          CGO_ENABLED: '1'
+        run: npm exec -- nx run identity-api:test-privileged-faults --skipNxCache
+
+      - name: Verify bilingual privileged browser sessions and protected operations
+        env:
+          PORTAL_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/portal-browser-evidence
+        run: npm exec -- nx run web:test-privileged-browser --skipNxCache
 
       - name: Upload sanitized portal evidence
         if: always()

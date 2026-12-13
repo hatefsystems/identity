@@ -1091,11 +1091,14 @@ acceptance is observed. Production activation, real privileged provisioning
 and merge require separate authority.
 
 The [T17A implementation record](../../docs/security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
-tracks the positive disposable enrollment, role admission, replacement,
-privileged browser-session API and scoped account administration alongside
-the earlier trust and containment foundations. The full recovery and failure
-inventories, remaining consumer boundaries, and T17A-specific browser
-acceptance remain open.
+tracks disposable enrollment, role admission, replacement, privileged
+browser sessions, protected account and legal operations, consumer denial, and
+containment. Mandatory technical evidence includes the PostgreSQL race suite,
+database and Redis faults, and bilingual virtual-authenticator browser
+acceptance. Independent physical-device, native accessibility and qualified
+Persian review remain open under T17A-C01. The
+[proposed T18 dormant-foundation handoff](../../docs/security-testing-and-readiness.md#proposed-t18-dormant-foundation-handoff)
+requires owner approval.
 
 ### T18
 

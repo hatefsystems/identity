@@ -1,9 +1,11 @@
 package privileged
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -353,5 +355,139 @@ func TestCredentialKeyDigestUsesPublicKeyIdentity(t *testing.T) {
 	other, otherOK := credentialKeyDigest(newWebAuthnFixture(t, time.Now()).coseKey)
 	if !firstOK || !sameOK || !otherOK || first != same || first == other {
 		t.Fatal("key identity must be invariant across COSE metadata and distinct for different public keys")
+	}
+}
+
+func TestSecurityReviewHardening(t *testing.T) {
+	now := time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC)
+	metadataSigner := newCertificateFixture(t, now)
+	attestationSigner := newCertificateFixture(t, now)
+	f := newWebAuthnFixture(t, now)
+	entry := metadataEntry(f.id, attestationSigner.root)
+	blob := signMetadata(t, metadataSigner, now, entry)
+	snapshot, err := verifyMetadata(blob, metadataSigner.root, []*x509.RevocationList{metadataSigner.issue(t, 1, false)}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := Profile{
+		AAGUID: f.id, Format: "packed", Root: sha256.Sum256(attestationSigner.root.Raw), PackedBatch: sha256.Sum256(attestationSigner.leaf.Raw),
+		Firmware: 1, RequiredStatus: "FIDO_CERTIFIED_L2", StatementAlgorithm: webauthncose.AlgES256,
+		CertificateAlgorithms: []x509.SignatureAlgorithm{x509.ECDSAWithSHA256},
+	}
+	flags := protocol.FlagUserPresent | protocol.FlagUserVerified
+	lists := []*x509.RevocationList{attestationSigner.issue(t, 1, false)}
+
+	// Cross-origin and topOrigin clientDataJSON must be rejected on both registration and assertion.
+	for _, tc := range []struct {
+		name       string
+		clientData string
+	}{
+		{"crossOrigin true", `{"type":"webauthn.get","challenge":"` + f.ceremony.Challenge + `","origin":"` + f.ceremony.Origin + `","crossOrigin":true}`},
+		{"topOrigin set", `{"type":"webauthn.get","challenge":"` + f.ceremony.Challenge + `","origin":"` + f.ceremony.Origin + `","topOrigin":"https://top.fixture.invalid"}`},
+		{"duplicate clientData key", `{"type":"webauthn.get","challenge":"` + f.ceremony.Challenge + `","origin":"https://evil.fixture.invalid","origin":"` + f.ceremony.Origin + `"}`},
+	} {
+		t.Run("assertion_"+tc.name, func(t *testing.T) {
+			client := []byte(tc.clientData)
+			rpHash := sha256.Sum256([]byte(f.ceremony.RPID))
+			var auth []byte
+			auth = append(auth, rpHash[:]...)
+			auth = append(auth, byte(flags), 0, 0, 0, 1)
+			clientHash := sha256.Sum256(client)
+			digest := sha256.Sum256(append(append([]byte(nil), auth...), clientHash[:]...))
+			sig, err := ecdsa.SignASN1(rand.Reader, f.credentialKey, digest[:])
+			if err != nil {
+				t.Fatal(err)
+			}
+			enc := base64.RawURLEncoding.EncodeToString
+			id := enc(f.credential)
+			body := jsonBytes(t, map[string]any{
+				"id": id, "rawId": id, "type": "public-key",
+				"response": map[string]any{
+					"clientDataJSON": enc(client), "authenticatorData": enc(auth),
+					"signature": enc(sig), "userHandle": enc(f.handle),
+				},
+			})
+			if _, err := VerifyAssertion(body, f.ceremony, f.credential, f.coseKey, f.handle, now); err == nil {
+				t.Fatalf("expected %s assertion to be denied", tc.name)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		clientData string
+	}{
+		{"crossOrigin true", `{"type":"webauthn.create","challenge":"` + f.ceremony.Challenge + `","origin":"` + f.ceremony.Origin + `","crossOrigin":true}`},
+		{"duplicate clientData key", `{"type":"webauthn.create","challenge":"` + f.ceremony.Challenge + `","origin":"https://evil.fixture.invalid","origin":"` + f.ceremony.Origin + `"}`},
+	} {
+		t.Run("registration_"+tc.name, func(t *testing.T) {
+			raw := f.makeResponse(t, &attestationSigner, "packed", f.ceremony.Origin, flags)
+			var parsed map[string]any
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			resp := parsed["response"].(map[string]any)
+			resp["clientDataJSON"] = base64.RawURLEncoding.EncodeToString([]byte(tc.clientData))
+			if _, err := VerifyRegistration(jsonBytes(t, parsed), f.ceremony, snapshot, profile, lists, now); err == nil {
+				t.Fatalf("expected %s registration to be denied", tc.name)
+			}
+		})
+	}
+
+	// Weak RSA (<2048-bit) MDS leaf signing certificates must be rejected.
+	weakRootKey := keyForTest(t)
+	weakRootTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(98), Subject: pkix.Name{CommonName: "weak-rsa-root"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(7 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, IsCA: true, BasicConstraintsValid: true,
+	}
+	weakRoot := signCertificate(t, weakRootTmpl, weakRootTmpl, &weakRootKey.PublicKey, weakRootKey)
+	weakRSA, err := rsa.GenerateKey(rand.Reader, 1024) // #nosec G403 -- rejected signer fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakLeafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(99), Subject: pkix.Name{CommonName: "weak-rsa-mds"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true,
+	}
+	weakDER, err := x509.CreateCertificate(rand.Reader, weakLeafTemplate, weakRoot, &weakRSA.PublicKey, weakRootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakCRLRaw, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(24 * time.Hour),
+	}, weakRoot, weakRootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakCRL, err := x509.ParseRevocationList(weakCRLRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := jsonBytes(t, map[string]any{
+		"alg": "RS256", "typ": "JWT",
+		"x5c": []string{base64.StdEncoding.EncodeToString(weakDER), base64.StdEncoding.EncodeToString(weakRoot.Raw)},
+	})
+	payload := jsonBytes(t, map[string]any{"no": 1, "nextUpdate": now.Add(24 * time.Hour).Format(time.DateOnly), "entries": []metadata.EntryJSON{entry}})
+	enc := base64.RawURLEncoding.EncodeToString
+	signingInput := enc(header) + "." + enc(payload)
+	sigHash := sha256.Sum256([]byte(signingInput))
+	rsaSig, err := rsa.SignPKCS1v15(rand.Reader, weakRSA, crypto.SHA256, sigHash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	weakBlob := []byte(signingInput + "." + enc(rsaSig))
+	if _, err := verifyMetadata(weakBlob, weakRoot, []*x509.RevocationList{weakCRL}, now); err == nil {
+		t.Fatal("weak 1024-bit RSA MDS signer was accepted")
+	}
+
+	// LookupTarget must be deterministic, non-nil, and purpose-isolated.
+	a := LookupTarget(ActionUserLookupPII, "alice@example.com")
+	b := LookupTarget(ActionUserLookupPII, "alice@example.com")
+	c := LookupTarget(ActionLegalInquiryLookup, "alice@example.com")
+	d := LookupTarget(ActionUserLookupPII, "bob@example.com")
+	if a == uuid.Nil || a != b || a == c || a == d {
+		t.Fatalf("unexpected lookup target derivation: %s %s %s %s", a, b, c, d)
 	}
 }

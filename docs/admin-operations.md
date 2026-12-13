@@ -151,6 +151,19 @@ implementation task, never these production/governance/manual authorizations.
       and administrative bypass for privileged accounts; total loss stays blocked until
       a separately approved higher-assurance procedure exists.
 
+## Disposable CP03 administration
+
+The test-only SQL listener can serve account administration, audit and ledger
+verification, legal holds and preservation, and configured legal workflows.
+Each request requires a current privileged parent and permission. Sensitive
+reads and protected writes also require the
+[exact action proof](api-design.md#t17a-disposable-privileged-sql-apis).
+Redis failure blocks rate-limited administration. PostgreSQL failure blocks
+the privileged decision and its audit intent. Containment uses a separate
+operator login and commits device revocation, account invalidation and the
+audit receipt together. After total loss, the governed account remains
+ineligible for consumer recovery, ordinary sign-in and administrative override.
+
 ## Operator role provisioning
 
 Use `npm exec -- nx run identity-api:admin-roles -- --user-id=<uuid> --role=<role>`; add `--revoke` for revocation. Roles are `super_admin`, `moderator`, `support`, `dpo`. The command first loads the installed baseline (optionally pinned by `ADMIN_GOVERNANCE_POLICY_ID`), validates `APP_ENV`/fixture policy and derives context retention from it. Explicit `ADMIN_CONTEXT_RETENTION` or `ADMIN_LEGAL_RELEASED_RETENTION` mismatch, or absent policy, refuses before role/context/outbox changes. Provisioning rechecks the baseline and context retention in the transaction. Install policy separately first; no pre-baseline unaudited provisioning exception exists. A grant requires an active account with an enrolled passkey or enabled MFA. Revocation works for inactive targets too. Changes serialize with moderation and commit encrypted target reference plus durable audit intent; retries are audited no-ops, and old context expiries are never rewritten.

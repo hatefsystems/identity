@@ -16,6 +16,7 @@ const toolchain = { schema: 1, profile: raceToolchainProfile,
 
 test('first passkey enrollment retains a separate required WebAuthn race cell', () => {
   assert.equal(racePackages.filter((name) => name === './internal/webauthn').length, 1);
+  assert.equal(racePackages.filter((name) => name === './internal/privileged').length, 1);
   const cells = reports('race');
   const index = cells.findIndex((cell) => cell.results[0].target === 'identity-api:./internal/webauthn');
   const wrong = structuredClone(cells);

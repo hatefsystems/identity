@@ -186,13 +186,30 @@ func (s *Service) queries(ctx context.Context) (Store, pgx.Tx, error) {
 	return s.store, nil, nil // narrow fake stores are permitted for unit tests only
 }
 
+type actorVersionKey struct{}
+
+type actorVersion struct {
+	actor   uuid.UUID
+	version int64
+}
+
+// WithActorVersion carries the captured privileged actor authorization version
+// into legal-hold transactions when Redis session state is not used.
+func WithActorVersion(ctx context.Context, actor uuid.UUID, version int64) context.Context {
+	return context.WithValue(ctx, actorVersionKey{}, actorVersion{actor: actor, version: version})
+}
+
 func lock(ctx context.Context, tx pgx.Tx, actor, account uuid.UUID) error {
 	if tx != nil {
-		sess, ok := session.FromContext(ctx)
-		if !ok || !sess.AuthVersionSet || sess.UserID != actor.String() {
+		var version int64
+		if av, ok := ctx.Value(actorVersionKey{}).(actorVersion); ok && av.actor == actor {
+			version = av.version
+		} else if sess, ok := session.FromContext(ctx); ok && sess.AuthVersionSet && sess.UserID == actor.String() {
+			version = sess.AuthVersion
+		} else {
 			return rbac.ErrForbidden
 		}
-		if err := rbac.LockAuthorized(ctx, tx, actor, []uuid.UUID{account}, "legal.holds.write", sess.AuthVersion); err != nil {
+		if err := rbac.LockAuthorized(ctx, tx, actor, []uuid.UUID{account}, "legal.holds.write", version); err != nil {
 			if errors.Is(err, rbac.ErrForbidden) {
 				return rbac.ErrForbidden
 			}

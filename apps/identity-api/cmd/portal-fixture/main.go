@@ -53,6 +53,7 @@ import (
 var runIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 type request struct {
+	DeviceID    string `json:"device_id,omitempty"`
 	Credentials int    `json:"credentials,omitempty"`
 	TOTP        bool   `json:"totp,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
@@ -97,6 +98,7 @@ func run(args []string) error {
 	switch args[0] {
 	case "tls", "migrate", "seed", "login-policy", "login-seed", "login-session-state", "totp-code", "expire-session", "consume-code", "notifier-role", "deletion-state", "reclaim-totp-code", "reclaim-totp-only", "email-absent", "private-geography", "protect-management":
 	case "admin-policy", "admin-worker-roles", "admin-seed", "admin-audit", "admin-delivery", "admin-grant", "admin-revoke", "admin-state", "admin-audit-failure", "admin-tamper", "admin-chain-state", "admin-revision":
+	case "privileged-seed", "privileged-contain":
 	case "admin-legal-probe", "admin-legal-seed", "admin-legal-state", "admin-legal-append", "admin-legal-cleanup":
 	default:
 		return errors.New("unsupported fixture action")
@@ -109,7 +111,7 @@ func run(args []string) error {
 	if os.Getenv("PORTAL_FIXTURE_ALLOW") != "1" || !runIDPattern.MatchString(runID) || (environment != "development" && environment != "test") {
 		return errors.New("explicit disposable-fixture configuration is required")
 	}
-	if strings.HasPrefix(args[0], "admin-") && (os.Getenv("PORTAL_FIXTURE_ADMIN") != "1" || environment != "test") {
+	if (strings.HasPrefix(args[0], "admin-") || strings.HasPrefix(args[0], "privileged-")) && (os.Getenv("PORTAL_FIXTURE_ADMIN") != "1" || environment != "test") {
 		return errors.New("explicit test-only administrative fixture mode is required")
 	}
 	var input request
@@ -180,6 +182,13 @@ func run(args []string) error {
 		return errors.New("cannot open disposable PostgreSQL")
 	}
 	defer pool.Close()
+	if strings.HasPrefix(args[0], "privileged-") {
+		output, err := privilegedFixture(ctx, pool, runID, args[0], input)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(output)
+	}
 	if args[0] == "login-policy" || args[0] == "login-seed" {
 		output, err := loginFixture(ctx, pool, runID, args[0], input)
 		if err != nil {

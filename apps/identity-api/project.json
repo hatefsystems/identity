@@ -160,6 +160,15 @@
       "outputs": ["{projectRoot}/bin/portal-fixture"],
       "cache": true
     },
+    "test-privileged-faults": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node .github/scripts/privileged-database-faults.mjs"
+      },
+      "dependsOn": ["sqlc-generate"],
+      "cache": false,
+      "parallelism": false
+    },
     "test-portal-fixture": {
       "executor": "nx:run-commands",
       "options": {

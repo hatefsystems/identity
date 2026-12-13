@@ -3,9 +3,12 @@ package server
 import (
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 )
 
 type adminCapabilities struct {
@@ -35,14 +38,6 @@ type adminCapabilitiesResponse struct {
 
 func (s *Server) handleAdminCapabilities(available adminCapabilities) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		current, actor, ok := profileSession(w, r)
-		if !ok {
-			return
-		}
-		if !current.Evidence.AdminEligible() {
-			s.writeAdminError(w, http.StatusForbidden, "forbidden")
-			return
-		}
 		if !validAdminQuery(r) {
 			s.writeAdminError(w, http.StatusBadRequest, "invalid_request")
 			return
@@ -51,6 +46,41 @@ func (s *Server) handleAdminCapabilities(available adminCapabilities) http.Handl
 		if !ok || op.Queries == nil {
 			s.writeAdminError(w, http.StatusServiceUnavailable, "audit_unavailable")
 			return
+		}
+		var actor uuid.UUID
+		if hardware, ok := s.privilegedActor(r); ok {
+			if !s.rejectUnexpectedPrivilegedActionHeader(w, r) {
+				return
+			}
+			if err := pglock.LockAccount(r.Context(), op.Tx, hardware.account); err != nil {
+				s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+				return
+			}
+			var active bool
+			if err := op.Tx.QueryRow(r.Context(),
+				`SELECT status = 'active' AND deleted_at IS NULL AND privileged_governed AND auth_version = $2 FROM public.users WHERE id = $1`,
+				hardware.account, hardware.version).Scan(&active); err != nil {
+				s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+				return
+			}
+			if !active {
+				s.writeAdminError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			if !s.finalizeSQLAdminParent(w, r) {
+				return
+			}
+			actor = hardware.account
+		} else {
+			current, id, ok := profileSession(w, r)
+			if !ok {
+				return
+			}
+			if !current.Evidence.AdminEligible() {
+				s.writeAdminError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			actor = id
 		}
 		// Resolve a fixed set on the primary transaction, never a cache or role
 		// label. This is presentation metadata, not authority for later requests.

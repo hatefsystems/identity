@@ -77,7 +77,10 @@ func VerifyRegistration(body []byte, ceremony Ceremony, snapshot Snapshot, profi
 		return Registration{}, ErrDenied
 	}
 	response, err := protocol.ParseCredentialCreationResponseBytes(body)
-	if err != nil || response.Response.CollectedClientData.Origin != ceremony.Origin {
+	if err != nil || response.Response.CollectedClientData.Origin != ceremony.Origin ||
+		response.Response.CollectedClientData.CrossOrigin ||
+		response.Response.CollectedClientData.TopOrigin != "" ||
+		!uniqueJSON(response.Raw.AttestationResponse.ClientDataJSON) {
 		return Registration{}, ErrDenied
 	}
 	object := response.Response.AttestationObject
@@ -245,6 +248,9 @@ func VerifyAssertion(body []byte, ceremony Ceremony, credential, key, handle []b
 	}
 	response, err := protocol.ParseCredentialRequestResponseBytes(body)
 	if err != nil || response.Response.CollectedClientData.Origin != ceremony.Origin ||
+		response.Response.CollectedClientData.CrossOrigin ||
+		response.Response.CollectedClientData.TopOrigin != "" ||
+		!uniqueJSON(response.Raw.AssertionResponse.ClientDataJSON) ||
 		!deviceFlags(response.Response.AuthenticatorData.Flags) ||
 		!matchesID(response.ID, response.RawID, credential) ||
 		(len(response.Response.UserHandle) != 0 && !bytes.Equal(response.Response.UserHandle, handle)) {

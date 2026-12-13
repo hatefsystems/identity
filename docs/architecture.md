@@ -139,8 +139,13 @@ The [approved T17A CP03 specification](t17a-cp03-hardware-admission-review.md#re
 defines privileged hardware provenance, independent backup, live SQL authority
 and loss handling. The owner approved D1–D6 at
 `38ffb3a34a3ee043e8efa4007e092c7eb49eba7d` and separately authorized disposable
-runtime verification on `t17a`. Real profiles and activation retain their own
-owner and evidence gates.
+runtime verification on `t17a`. The disposable runtime keeps enrollment,
+independent witness approval, containment, session issuance, and protected
+administration on distinct PostgreSQL roles. Redis supplies administrative
+rate limiting. The primary alone decides privileged browser-session validity,
+same-session freshness, and one-use action proofs. Protected mutations and
+disclosures consume their proof alongside the audit intent in one transaction.
+Real profiles and activation retain their own owner and evidence gates.
 
 ```mermaid
 flowchart LR

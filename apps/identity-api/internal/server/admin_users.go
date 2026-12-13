@@ -55,9 +55,8 @@ func (s *Server) handleAdminListUsers() http.HandlerFunc {
 			}
 			status = &raw[0]
 		}
-		includePII, err := s.callerHasPII(r, actor)
-		if err != nil {
-			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+		includePII, ok := s.authorizeSQLAdminUserAccess(w, r, nil, actor, privileged.ActionUserListPII)
+		if !ok {
 			return
 		}
 		op, _ := adminaction.FromContext(r.Context())
@@ -108,15 +107,6 @@ func (s *Server) handleAdminLookupUser() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		includePII, err := s.callerHasPII(r, actor)
-		if err != nil {
-			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
-			return
-		}
-		if !includePII {
-			s.writeAdminError(w, http.StatusForbidden, "forbidden")
-			return
-		}
 		var req struct {
 			Email string `json:"email"`
 		}
@@ -132,6 +122,22 @@ func (s *Server) handleAdminLookupUser() http.HandlerFunc {
 		if err != nil {
 			s.writeAdminError(w, http.StatusBadRequest, "invalid_request")
 			return
+		}
+		if _, isPrivileged := s.privilegedActor(r); isPrivileged {
+			if !s.authorizeSQLAdminScopedRead(w, r, nil, permAdminUsersReadPII,
+				privileged.LookupTarget(privileged.ActionUserLookupPII, email), privileged.ActionUserLookupPII) {
+				return
+			}
+		} else {
+			includePII, err := s.callerHasPII(r, actor)
+			if err != nil {
+				s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
+				return
+			}
+			if !includePII {
+				s.writeAdminError(w, http.StatusForbidden, "forbidden")
+				return
+			}
 		}
 		user, err := s.adminStore(r).GetUserByEmailForAdmin(r.Context(), email)
 		items := []adminUserResponse{}
@@ -152,8 +158,7 @@ func (s *Server) handleAdminLookupUser() http.HandlerFunc {
 
 func (s *Server) handleAdminGetUser() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := s.adminActor(w, r)
-		if !ok {
+		if _, ok := s.adminActor(w, r); !ok {
 			return
 		}
 		if !validAdminQuery(r) {
@@ -164,12 +169,8 @@ func (s *Server) handleAdminGetUser() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		includePII, err := s.callerHasPII(r, actor)
-		if err != nil {
-			s.writeAdminError(w, http.StatusServiceUnavailable, "service_unavailable")
-			return
-		}
-		if !s.authorizeSQLAdminRead(w, r, userID, includePII) {
+		includePII, ok := s.authorizeSQLAdminUserAccess(w, r, []uuid.UUID{userID}, userID, privileged.ActionUserReadPII)
+		if !ok {
 			return
 		}
 		user, err := s.adminStore(r).GetUserByIDForAdmin(r.Context(), userID)

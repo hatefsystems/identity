@@ -1430,16 +1430,13 @@ original action challenge or proof, including after the permission is restored.
 It also rechecks the retained device, replacement evidence and original
 deadline in the deferred replacement commit guard.
 
-The disposable SQL server can mount `GET /api/v1/admin/users/{user_id}` and
-`PATCH /api/v1/admin/users/{user_id}/status` with admin HTTP enabled and the
-legal workflow routes disabled. Startup requires the separate
-`T17A_ADMIN_DB_ROLE` and `T17A_ADMIN_DATABASE_URL`, the same primary fence
-and installation identity, an installed disposable governance baseline, and
-the existing rate-limit and audit configuration. Ordinary and admin-disabled
-SQL mode stay available. The remaining administration routes and SQL gRPC
-listener are closed. T42A owns durable code and refresh grants, T42B owns
-interactive authorization and consent, and T42C owns the admitting privileged
-evidence profile and live consumer checks across HTTP and gRPC.
+Migration 25 extends scoped proofs to the remaining administration and legal
+operations. The disposable SQL server uses the separate `T17A_ADMIN_DB_ROLE`
+and `T17A_ADMIN_DATABASE_URL` on the same fenced primary. The installed
+disposable governance baseline, rate limiter and durable audit configuration
+are required. The SQL gRPC listener stays closed. T42A owns durable grants,
+T42B owns interactive authorization and consent, and T42C owns privileged
+consumer admission and live authority checks.
 
 The test-mode browser ceremony listener also requires a separate
 `T17A_ENROLLMENT_DB_ROLE`, `T17A_ENROLLMENT_DATABASE_URL` and
@@ -1462,12 +1459,17 @@ session evidence, or page exit. The HTTP fixture signs with generated device
 keys and runs admission, witness approval and role grant on separate,
 restricted PostgreSQL connections.
 
-The T17A-specific browser UI probe uses Chromium virtual hardware and an
-isolated HTTP contract fixture. It verifies English desktop and Persian mobile
-flows, signed UP/UV flags, keyboard focus, theme and direction, purpose-specific
-ceremonies, and the read-only replacement receipt check. Component tests
-exercise cancellation and stale results. The signed PostgreSQL fixture runs
-separately from this UI probe.
+The mandatory browser target uses Chromium virtual authenticators, two Go API
+replicas, real PostgreSQL authority, the production Next.js standalone server,
+and separate English desktop light and Persian mobile dark journeys. It checks
+cookie and browser-key binding, cross-replica bootstrap, same-session hardware
+verification, a committed scoped legal hold and replay denial, admin audit
+verification, Redis loss, PostgreSQL failure and recovery, and live containment.
+Separate browser contract checks exercise enrollment, replacement and the
+read-only uncertain-outcome receipt UI. The signed PostgreSQL integration
+tests exercise witnessed enrollment and replacement with generated trust
+material. Physical hardware admission and accessibility observations require
+independent evidence.
 
 The [disposable fault runner](../.github/scripts/privileged-database-faults.mjs)
 drives the same signed lifecycle through PostgreSQL shutdown and restart, a
@@ -1480,9 +1482,22 @@ and the original parent authority on both sides of the restart.
 | ARC and saved backup codes | The existing PostgreSQL recovery fixture denies code generation, status and redemption after governed role removal and verifies the saved-code rows stay intact. Dedicated ARC and MFA backup-family revocation at the deciding boundary remains under T28A. |
 | Alternate enrollment | The witnessed fixture verifies entry requires a one-use authorization, and removing every governed role after total loss cannot restart initial enrollment. A surviving admitted device is required for controlled replacement. |
 | Role removal and reclassification | Denial-only role removal stays available after total loss. PostgreSQL keeps the governed category and denies reclassification to ordinary authority. |
-| Admin and support | The scoped SQL admin contract mounts targeted reads and moderation only. Its moderation query treats pending and former governed accounts as privileged targets. End-to-end support and legal operation acceptance remains open. |
+| Admin and support | The disposable SQL admin contract mounts scoped account and legal operations. Moderation treats pending and former governed accounts as privileged targets. Support and administrative access provide no total-loss override. |
 
-The full recovery and failure inventories, browser acceptance with a live
-authority, combined independent review, and source-bound final CI remain open.
+T17A-C01 remains open for criterion-level final-source evidence and independent
+physical-device, native accessibility, qualified Persian security and legal,
+and deployed-ingress review. The real-hardware allowlist stays empty.
+T41A-C01, T16A-C01 and T17-C01 remain open. T27 stays enforced and T41C stays
+blocked.
+
+#### Proposed T18 dormant-foundation handoff
+
+Owner approval is required to use the verified ordinary SQL password and
+hardware-denial boundaries for T18 development in owned test installations.
+The handoff would keep the ordinary password route dormant, require original
+browser binding and independent MFA where policy requires it, and leave
+privileged or former governed accounts ineligible. T18 implementation,
+activation and closure of the upstream criteria require their own evidence
+and authority.
 The real-hardware allowlist stays empty. Operational acceptance still requires
 independent physical-device, accessibility and Persian review.

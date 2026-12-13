@@ -263,6 +263,17 @@ func (s *Service) Status(ctx context.Context, userID uuid.UUID) (*StatusResult, 
 	if _, err := s.loadUser(ctx, userID); err != nil {
 		return nil, err
 	}
+	if checker, ok := s.store.(interface {
+		UserHasPrivilegedRole(context.Context, uuid.UUID) (bool, error)
+	}); ok {
+		privileged, err := checker.UserHasPrivilegedRole(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("recovery: check privileged role: %w", err)
+		}
+		if privileged {
+			return nil, ErrAccountNotActive
+		}
+	}
 
 	count, err := s.store.CountActiveRecoveryCodes(ctx, userID)
 	if err != nil {

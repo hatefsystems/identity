@@ -1181,11 +1181,22 @@ session cookie.
 | `/action-proof/options`, `/action-proof/verify` | Available with scoped admin HTTP enabled. The exact parent, browser key, purpose, target and permission revision bind the challenge. Verification returns 204 and the original attempt identifies the verified proof. |
 
 The disposable admin consumer receives the original attempt in
-`X-Privileged-Action-Proof`. The scoped status change uses
-`PATCH /api/v1/admin/users/{user_id}/status` with purpose
-`admin.users.status.write`. Sensitive disclosure uses
-`GET /api/v1/admin/users/{user_id}` with purpose `admin.users.read.pii`.
-PostgreSQL consumes the proof with the protected operation and its audit
-intent. An unavailable or uncertain decision withholds private response data.
-The [T17A readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
-identifies the runtime flags, downstream ownership and open acceptance.
+`X-Privileged-Action-Proof`. Migration 25 binds proof consumption to the
+specific operation below. The proof remains bound to its original session,
+browser key, and permission revision.
+
+| Protected operation | Purpose and target |
+| --- | --- |
+| Account status | `admin.users.status.write` and the account UUID |
+| Account PII detail, list, or exact lookup | `admin.users.read.pii`, `admin.users.list.pii`, or `admin.users.lookup.pii` with the account, actor, or canonical lookup reference respectively |
+| Legal hold apply, list, release, or review | `legal.holds.apply`, `legal.holds.read`, `legal.holds.release`, or `legal.holds.review` with the account, filtered account or actor, or hold UUID |
+| Preservation and legal attribution inquiry | `legal.preservation.create` and the account UUID, or `legal.inquiry.lookup` and the canonical inquiry reference |
+| Legal cases and responses | Separate create, read, revise, review, close, response preparation, response approval, and delivery purposes. Creation binds the idempotency UUID. Other operations bind the applicable case or actor UUID. |
+| Legal transparency | Separate prepare, approve, and download purposes. Preparation binds the idempotency UUID. Approval and download bind the report UUID. |
+
+PostgreSQL consumes the proof with the protected operation and its audit intent.
+An unavailable or uncertain decision withholds private response data. Read-only
+operations with no scoped proof still require current parent freshness and
+the operation's role and permission checks. See the
+[T17A readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
+for the disposable configuration and open acceptance.

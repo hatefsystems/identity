@@ -1,3 +1,5 @@
+//go:build integration
+
 package migrate
 
 import (
@@ -5,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -21,6 +24,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/fixturefault"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -448,6 +452,57 @@ func TestPrivilegedMetadataWaitsForDecisionGuard(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+func TestPrivilegedAdminLegalActionPolicy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	defer cancel()
+	database := openTestDB(ctx, t)
+	if err := Up(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+
+	// Disposable authority must be fenced even when the caller has DPO permission.
+	var hasConstraint bool
+	if err := database.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT FROM pg_catalog.pg_constraint
+		WHERE conrelid = 'privileged_auth.reauthentication'::regclass
+		  AND conname = 'reauthentication_purpose_check')`).Scan(&hasConstraint); err != nil || !hasConstraint {
+		t.Fatalf("migration 25 named purpose constraint missing: %v %v", hasConstraint, err)
+	}
+	dpo := uuid.New()
+	execFixture(ctx, t, database, `INSERT INTO public.users(id,email,status) VALUES ($1,$2,'active')`, dpo, "dpo-m25@example.test")
+	execFixture(ctx, t, database, `INSERT INTO public.user_roles(user_id,role_id) VALUES ($1,'dpo')`, dpo)
+	target := uuid.New()
+	var allowed bool
+	if err := database.QueryRowContext(ctx, `SELECT privileged_auth.action_allowed($1,'legal.holds.apply',$2)`, dpo, target).Scan(&allowed); err != nil || allowed {
+		t.Fatalf("action permission opened without disposable policy: allowed=%v err=%v", allowed, err)
+	}
+	policyID := uuid.New()
+	artifact, err := json.Marshal(legalpolicy.Policy{
+		ID: policyID, ApprovalReference: "migration-25-fixture", Fixture: true,
+		ContextRetentionSeconds: 3600, ReleasedHoldRetentionSeconds: 3600,
+		ContextClock: legalpolicy.ClockCreatedAt, ReleasedHoldClock: legalpolicy.ClockReleasedAt,
+		HoldTombstoneFields: legalpolicy.HoldTombstoneFields(), HoldTombstoneLifetime: legalpolicy.LifetimeNoExpiry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execFixture(ctx, t, database, `INSERT INTO public.legal_governance_policies
+		(id,artifact,installed_by,operator_identity,action_id,installed_environment)
+		VALUES ($1,$2::jsonb,$3,'spiffe://identity.test/migration-fixture',$4,'test')`, policyID, string(artifact), uuid.New(), uuid.New())
+	execFixture(ctx, t, database, `INSERT INTO public.legal_governance_baseline(singleton,policy_id) VALUES (true,$1)`, policyID)
+	var nilTargetAllowed, statusWriteAllowed bool
+	if err := database.QueryRowContext(ctx, `SELECT
+		privileged_auth.action_allowed($1,'legal.holds.apply',$2),
+		privileged_auth.action_allowed($1,'legal.holds.apply',$3),
+		privileged_auth.action_allowed($1,'admin.users.status.write',$2)`,
+		dpo, target, uuid.Nil).Scan(&allowed, &nilTargetAllowed, &statusWriteAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if !allowed || nilTargetAllowed || statusWriteAllowed {
+		t.Fatalf("unexpected action matrix: legal=%v nil=%v status=%v", allowed, nilTargetAllowed, statusWriteAllowed)
 	}
 }
 

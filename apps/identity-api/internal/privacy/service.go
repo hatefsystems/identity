@@ -378,7 +378,7 @@ func (s *Service) RequestDeletion(ctx context.Context, userID uuid.UUID, expecte
 			result = DeletionResult{AlreadyPending: true, NotificationQueued: true, ExpiresAt: existing.ExpiresAt.Time}
 			return nil
 		}
-		if locked.Status != "active" || locked.DeletedAt.Valid || locked.AuthVersion != expectedAuthVersion {
+		if locked.Status != "active" || locked.DeletedAt.Valid || locked.PrivilegedGoverned || locked.AuthVersion != expectedAuthVersion {
 			return ErrStaleAuthority
 		}
 		recipients, err := s.deletionRecipients(ctx, locked)
@@ -624,7 +624,7 @@ func (s *Service) resolveReclaim(ctx context.Context, token, clientIP string) (d
 		}
 		return db.DeletionRequest{}, db.User{}, fmt.Errorf("privacy: load user: %w", err)
 	}
-	if !liveDeletionRequest(user, request, s.now(), s.gracePeriod, s.reclaimMaxAttempts) {
+	if user.PrivilegedGoverned || !liveDeletionRequest(user, request, s.now(), s.gracePeriod, s.reclaimMaxAttempts) {
 		return db.DeletionRequest{}, db.User{}, ErrInvalidToken
 	}
 	return request, user, nil

@@ -134,7 +134,7 @@ func (s *Service) Password(ctx context.Context, name, secret, jkt, ip string) (R
 	if lookupErr != nil && !errors.Is(lookupErr, username.ErrNotFound) && !errors.Is(lookupErr, pgx.ErrNoRows) && !errors.Is(lookupErr, username.ErrInvalidUsername) {
 		return Result{}, ErrUnavailable
 	}
-	if !matched || user.ID == uuid.Nil || user.Status != "active" || user.DeletedAt.Valid {
+	if !matched || user.ID == uuid.Nil || user.Status != "active" || user.DeletedAt.Valid || user.PrivilegedGoverned {
 		return Result{}, ErrInvalidCredentials
 	}
 	return s.Prepare(ctx, session.IssueParams{UserID: user.ID.String(), AuthVersion: user.AuthVersion, AuthVersionSet: true, DPoPJKT: jkt,
@@ -160,7 +160,7 @@ func (s *Service) Prepare(ctx context.Context, p session.IssueParams, sourceDead
 	if err != nil {
 		return Result{}, ErrUnavailable
 	}
-	if user.Status != "active" || user.DeletedAt.Valid || user.AuthVersion != p.AuthVersion {
+	if user.Status != "active" || user.DeletedAt.Valid || user.PrivilegedGoverned || user.AuthVersion != p.AuthVersion {
 		return Result{}, ErrInvalidCredentials
 	}
 	if !sourceDeadline.IsZero() && !s.now().Before(sourceDeadline) {

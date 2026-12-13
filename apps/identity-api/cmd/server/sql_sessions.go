@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hatefsystems/identity/apps/identity-api/internal/adminaction"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -26,7 +25,6 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
@@ -40,7 +38,7 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if privilegedMode != "" && (privilegedMode != "true" || cfg.Environment != "test") {
 		return errors.New("main: privileged hardware login requires a disposable test installation")
 	}
-	if cfg.Admin.Enabled && (privilegedMode != "true" || cfg.Admin.WorkflowEnabled) {
+	if cfg.Admin.Enabled && privilegedMode != "true" {
 		return errors.New("main: SQL admin mode requires the disposable CP03 account operations configuration")
 	}
 	if len(wc.RPOrigins) != 1 || wc.RPOrigins[0] != cfg.PortalOrigin || wc.ChallengeTTL != 5*time.Minute {
@@ -202,40 +200,32 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 			return err
 		}
 		defer adminPool.Close()
+		baselineID, err := uuid.Parse(cfg.Admin.GovernancePolicyID)
+		if err != nil || baselineID == uuid.Nil {
+			return errors.New("main: CP03 admin requires the disposable governance baseline ID")
+		}
+		baseline, err := legalpolicy.LoadBaseline(startup, adminPool, baselineID, cfg.Environment)
+		if err != nil || !baseline.Fixture {
+			return errors.New("main: CP03 admin requires the installed disposable governance baseline")
+		}
 		redisClient, err := buildRedisClient(cfg.Environment, logger)
 		if err != nil {
 			return err
 		}
 		defer func() { runErr = errors.Join(runErr, redisClient.Close()) }()
-		deps.AdminLimiter, err = ratelimit.NewRedisLimiter(redisClient)
+		adminDeps, err := buildAdminServices(cfg.Admin, cfg.Environment, adminPool, redisClient)
 		if err != nil {
 			return err
 		}
-		auditCfg, err := config.LoadAudit(cfg.Environment)
-		if err != nil || !auditCfg.HasNATS() {
-			return errors.New("main: CP03 admin durable audit delivery requires NATS configuration")
-		}
-		deps.AdminActions, err = adminaction.New(adminPool, cipher, auditCfg.Subject, cfg.Admin.ContextRetention)
-		if err != nil {
-			return err
-		}
-		baselineID, err := uuid.Parse(cfg.Admin.GovernancePolicyID)
-		if err != nil || baselineID == uuid.Nil {
-			return errors.New("main: CP03 admin requires the disposable governance baseline ID")
-		}
-		deps.AdminReady = func(ctx context.Context) error {
-			baseline, err := legalpolicy.LoadBaseline(ctx, adminPool, baselineID, cfg.Environment)
-			if err != nil || !baseline.Fixture {
-				return errors.New("main: CP03 admin requires the installed disposable governance baseline")
-			}
-			if err := legalpolicy.ValidateBaseline(baseline, cfg.Admin.ContextRetention, cfg.Admin.LegalReleasedRetention, cfg.Environment); err != nil {
-				return err
-			}
-			return redisClient.Ping(ctx).Err()
-		}
-		if err := deps.AdminReady(startup); err != nil {
-			return err
-		}
+		deps.AdminActions = adminDeps.AdminActions
+		deps.AdminStore = adminDeps.AdminStore
+		deps.RBAC = adminDeps.RBAC
+		deps.LegalHold = adminDeps.LegalHold
+		deps.LegalWorkflow = adminDeps.LegalWorkflow
+		deps.LegalReports = adminDeps.LegalReports
+		deps.AdminLimiter = adminDeps.AdminLimiter
+		deps.AdminReady = adminDeps.AdminReady
+		deps.LedgerProofDB = adminPool
 	}
 	srv := server.New(cfg, logger, deps)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

@@ -59,7 +59,7 @@ func (s *Service) beginRegistration(ctx context.Context, userID uuid.UUID, sessi
 		}
 		return nil, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if !isLoginEligible(user.Status) {
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned {
 		return nil, ErrAccountNotActive
 	}
 	if err := s.checkSessionVersion(ctx, user); err != nil {
@@ -175,7 +175,7 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 		}
 		return db.WebauthnCredential{}, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if !isLoginEligible(user.Status) || user.AuthVersion != pending.AuthVersion {
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion {
 		return db.WebauthnCredential{}, ErrAccountNotActive
 	}
 
@@ -199,7 +199,7 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 
 	var row db.WebauthnCredential
 	err = s.runRegistrationPolicyTx(ctx, user.ID, true, false, func(users UserStore, creds CredentialStore, tx pgx.Tx, locked db.User, state accountpolicy.ManagementState, _ string) error {
-		if !isLoginEligible(locked.Status) || locked.AuthVersion != pending.AuthVersion {
+		if !isLoginEligible(locked.Status) || locked.PrivilegedGoverned || locked.AuthVersion != pending.AuthVersion {
 			return ErrAccountNotActive
 		}
 		user = locked
@@ -370,7 +370,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 
 	// A suspended or pending-deletion account must not be able to start a real
 	// ceremony, but must not be distinguishable from a healthy one either.
-	if !isLoginEligible(user.Status) || user.Email == nil || *user.Email != email || s.bindEmail == nil {
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned || user.Email == nil || *user.Email != email || s.bindEmail == nil {
 		return s.beginMockLogin(ctx, email)
 	}
 	binding, err := s.bindEmail(ctx, s.users, user)
@@ -571,7 +571,7 @@ func (s *Service) finishNamedLogin(
 		}
 		return LoginResult{}, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if user.AuthVersion != pending.AuthVersion || pending.EmailBinding == "" || s.bindEmail == nil {
+	if user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion || pending.EmailBinding == "" || s.bindEmail == nil {
 		return LoginResult{}, ErrAccountNotActive
 	}
 	// Defensive: the account's handle must still be the one the challenge was
@@ -692,8 +692,8 @@ func (s *Service) resolveDiscoverableUser(ctx context.Context, userHandle []byte
 
 	// Checked here as well as in BeginLogin because the discoverable flow never
 	// names an account up front: this is the first and only opportunity to
-	// refuse a suspended or pending-deletion account.
-	if !isLoginEligible(user.Status) {
+	// refuse a suspended, pending-deletion, or privileged-governed account.
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned {
 		return db.User{}, ErrAccountNotActive
 	}
 	return user, nil
@@ -713,8 +713,9 @@ func (s *Service) completeLogin(
 		return LoginResult{}, ErrCredentialCloned
 	}
 	// Re-checked after verification: the named flow validated status at Begin,
-	// but the account may have been suspended while the ceremony was in flight.
-	if !isLoginEligible(user.Status) {
+	// but the account may have been suspended or placed under privileged
+	// governance while the ceremony was in flight.
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned {
 		return LoginResult{}, ErrAccountNotActive
 	}
 
@@ -751,7 +752,7 @@ func (s *Service) commitSignCountWithEmail(ctx context.Context, cred *gowebauthn
 			if err != nil {
 				return err
 			}
-			if !isLoginEligible(current.Status) || current.AuthVersion != authenticated.AuthVersion {
+			if !isLoginEligible(current.Status) || current.PrivilegedGoverned || current.AuthVersion != authenticated.AuthVersion {
 				return ErrAccountNotActive
 			}
 			if emailBinding != "" {
@@ -1044,7 +1045,7 @@ func (s *Service) BeginStepUp(ctx context.Context, userID uuid.UUID, sessionID s
 		}
 		return nil, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if !isLoginEligible(user.Status) {
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned {
 		return nil, ErrAccountNotActive
 	}
 	if err := s.checkSessionVersion(ctx, user); err != nil {
@@ -1157,7 +1158,7 @@ func (s *Service) FinishStepUp(ctx context.Context, userID uuid.UUID, sessionID 
 	}
 	// Re-checked after verification: the account may have been suspended while
 	// the ceremony was in flight.
-	if !isLoginEligible(user.Status) || user.AuthVersion != pending.AuthVersion {
+	if !isLoginEligible(user.Status) || user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion {
 		return ErrAccountNotActive
 	}
 
@@ -1192,7 +1193,7 @@ func (s *Service) RenameCredential(ctx context.Context, userID uuid.UUID, creden
 		if err != nil {
 			return fmt.Errorf("webauthn: lock credential owner: %w", err)
 		}
-		if !isLoginEligible(user.Status) {
+		if !isLoginEligible(user.Status) || user.PrivilegedGoverned {
 			return ErrAccountNotActive
 		}
 		if err := s.checkSessionVersion(ctx, user); err != nil {

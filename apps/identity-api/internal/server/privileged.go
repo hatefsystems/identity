@@ -51,6 +51,10 @@ func (s *Server) privilegedRequest(handler privilegedHandler, required ...string
 				return
 			}
 			var input privilegedRequest
+			if !privileged.UniqueJSON(body) {
+				writeJSON(w, http.StatusBadRequest, sessionErrorResponse{Error: "invalid_request"})
+				return
+			}
 			if _, ok := exactObject(body, required, nil); !ok || json.Unmarshal(body, &input) != nil || input.Account == uuid.Nil {
 				writeJSON(w, http.StatusBadRequest, sessionErrorResponse{Error: "invalid_request"})
 				return

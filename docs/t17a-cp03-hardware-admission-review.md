@@ -278,3 +278,16 @@ T17-C01 stay open. T27 remains enforced and T41C remains blocked. Production
 activation, real privileged provisioning and merge need separate owner
 authorization. [CP03 and shared gate definitions](../.github/tasks/registration-single-contract-tasks.md#per-record-delivery-rules)
 · [Readiness matrix](security-testing-and-readiness.md#required-test-matrix)
+
+
+## Technical closeout scope
+
+The disposable implementation covers scoped administrative and legal action
+proofs, protected consumer denial, and live virtual-authenticator browser
+checks. Its [readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
+tracks the evidence boundaries. The hardware allowlist remains empty.
+Independent physical-device, native accessibility, Persian security and legal,
+and deployed-ingress review remain open under T17A-C01.
+
+The [proposed T18 dormant-foundation handoff](security-testing-and-readiness.md#proposed-t18-dormant-foundation-handoff)
+is pending owner approval.

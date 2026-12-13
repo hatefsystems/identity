@@ -34,6 +34,9 @@ func (s *Server) handleAdminListAuditLogs() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !s.authorizeSQLAdminReadOnly(w, r, permAdminAuditLogsRead) {
+			return
+		}
 		if !validAdminQuery(r, "start_time", "end_time", "event_type", "limit", "before_seq") {
 			s.writeAdminError(w, http.StatusBadRequest, "invalid_request")
 			return
@@ -261,6 +264,9 @@ const (
 func (s *Server) runChainVerification(w http.ResponseWriter, r *http.Request, chain ledgerproof.Chain, verify chainVerifier) {
 	actor, ok := s.adminActor(w, r)
 	if !ok {
+		return
+	}
+	if !s.authorizeSQLAdminReadOnly(w, r, permAdminAuditLogsVerify) {
 		return
 	}
 	p, err := s.parseChainVerifyParams(r)

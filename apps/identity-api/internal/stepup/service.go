@@ -254,7 +254,7 @@ func (s *Service) loadActiveUser(ctx context.Context, userID uuid.UUID) (db.User
 		}
 		return db.User{}, fmt.Errorf("stepup: load user: %w", err)
 	}
-	if user.Status != statusActive {
+	if user.Status != statusActive || user.PrivilegedGoverned {
 		return db.User{}, ErrAccountNotActive
 	}
 	return user, nil

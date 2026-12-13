@@ -65,7 +65,7 @@ export function PrivilegedAccess() {
   const t = useTranslations('privileged');
   const [hydrated, setHydrated] = useState(false);
   const [step, setStep] = useState<Step>({ stage: 'home' });
-  const [status, setStatus] = useState<Status>();
+  const [status, setStatus] = useState<{ key: Status }>();
   const [staged, setStaged] = useState<Partial<Record<HardwareSlot, string>>>({});
   const [busy, setBusy] = useState(false);
   const client = useRef(new PrivilegedCeremonyClient());
@@ -85,7 +85,7 @@ export function PrivilegedAccess() {
     setBusy(false);
     setStep({ stage: 'home' });
     setStaged({});
-    setStatus(message);
+    setStatus(message ? { key: message } : undefined);
     clearSensitiveViews();
   }
 
@@ -125,7 +125,7 @@ export function PrivilegedAccess() {
     const { signal } = controller;
     active.current = controller;
     setBusy(true);
-    setStatus('working');
+    setStatus({ key: 'working' });
     const flow = client.current;
     let next: Step = step;
     let message: Status | undefined;
@@ -219,7 +219,7 @@ export function PrivilegedAccess() {
     }
     if (!signal.aborted) {
       setStep(next);
-      setStatus(message);
+      setStatus(message ? { key: message } : undefined);
       if (next.stage === 'home') setStaged({});
     }
   }
@@ -289,7 +289,7 @@ export function PrivilegedAccess() {
               active.current = null;
               setBusy(false);
               setStep({ ...step, stage: 'receipt' });
-              setStatus('unconfirmed');
+              setStatus({ key: 'unconfirmed' });
             } else clear(busy ? 'cancelled' : undefined);
           }}>
             {t(stage === 'lost' ? 'back' : 'cancel')}
@@ -297,7 +297,7 @@ export function PrivilegedAccess() {
         </>
       )}
       <p role="status" aria-live="polite" aria-atomic="true" className="text-sm text-muted-foreground">
-        {status ? t(status) : ''}
+          {status ? t(status.key) : ''}
       </p>
     </div>
   );

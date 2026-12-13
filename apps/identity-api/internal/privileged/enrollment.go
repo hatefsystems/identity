@@ -197,7 +197,7 @@ func (e EnrollmentCeremonies) reserve(ctx context.Context, scope EnrollmentScope
 // witness. The subject still has to prove possession under another challenge.
 func (e EnrollmentCeremonies) FinishRegistration(ctx context.Context, scope EnrollmentScope, profileID uuid.UUID, body []byte) (uuid.UUID, error) {
 	key, err := e.browserKey(ctx, scope)
-	if err != nil || len(body) > maxResponseBytes || e.Trust == nil {
+	if err != nil || len(body) > maxResponseBytes || !uniqueJSON(body) || e.Trust == nil {
 		return uuid.Nil, ErrDenied
 	}
 	response, err := protocol.ParseCredentialCreationResponseBytes(body)
@@ -237,7 +237,7 @@ func (e EnrollmentCeremonies) FinishRegistration(ctx context.Context, scope Enro
 // FinishAssertion consumes the reserved challenge for the expected device and purpose.
 func (e EnrollmentCeremonies) FinishAssertion(ctx context.Context, scope EnrollmentScope, purpose EnrollmentPurpose, body []byte) error {
 	key, err := e.browserKey(ctx, scope)
-	if err != nil || len(body) > maxResponseBytes || (purpose != EnrollmentPossess && purpose != EnrollmentGrant && purpose != ReplacementSurvivor) {
+	if err != nil || len(body) > maxResponseBytes || !uniqueJSON(body) || (purpose != EnrollmentPossess && purpose != EnrollmentGrant && purpose != ReplacementSurvivor) {
 		return ErrDenied
 	}
 	response, err := protocol.ParseCredentialRequestResponseBytes(body)

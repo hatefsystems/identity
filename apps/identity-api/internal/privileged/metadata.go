@@ -4,6 +4,7 @@ package privileged
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -91,6 +92,9 @@ func verifyMetadata(blob []byte, root *x509.Certificate, lists []*x509.Revocatio
 	}
 	chainUntil := verifyChain(certs, []*x509.Certificate{root}, lists, now, nil)
 	if certs[0].IsCA || certs[0].KeyUsage&x509.KeyUsageDigitalSignature == 0 || chainUntil.IsZero() {
+		return Snapshot{}, ErrDenied
+	}
+	if rsaKey, ok := certs[0].PublicKey.(*rsa.PublicKey); ok && (rsaKey.N == nil || rsaKey.N.BitLen() < 2048) {
 		return Snapshot{}, ErrDenied
 	}
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{"ES256", "RS256"}), jwt.WithStrictDecoding(), jwt.WithTimeFunc(func() time.Time { return now }))
@@ -224,8 +228,12 @@ func certificateCurrent(cert, issuer *x509.Certificate, lists []*x509.Revocation
 	return newest.NextUpdate
 }
 
-// Check every nested object because encoding/json otherwise accepts duplicate
-// or case-aliased control fields. Depth and overall input size are bounded.
+// UniqueJSON rejects malformed JSON, trailing data, and duplicate or
+// case-aliased object keys at any nesting depth.
+func UniqueJSON(data []byte) bool {
+	return uniqueJSON(data)
+}
+
 func uniqueJSON(data []byte) bool {
 	if !utf8.Valid(data) {
 		return false
