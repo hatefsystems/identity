@@ -239,7 +239,7 @@ async function explicitPasskey(browser, harness, locale, account) {
     await page.waitForFunction(() => globalThis.__t18PromptStarted === true);
     await page.getByRole('button', { name: localizedText('Cancel sign in'), exact: true }).press('Enter');
     await page.getByRole('status').filter({
-      hasText: localizedText('Sign-in cancelled here before passkey verification was sent.'),
+      hasText: localizedText('Sign-in cancelled here before passkey verification was sent. Start again when you are ready.'),
     }).waitFor();
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'passkey-login');
     assert(requested.every((path) => path === passkeyOptions), 'Cancellation attempted verification or fallback');
