@@ -1792,6 +1792,28 @@ func TestFinishLoginRejectsForeignSignature(t *testing.T) {
 	}
 }
 
+func TestFinishLoginRejectsInconsistentCredentialID(t *testing.T) {
+	fx := newFixture(t)
+	fx.register(t, fx.auth)
+	fx.auth.signCount = 1
+	options, err := fx.svc.BeginDiscoverableLogin(fx.ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assertion protocol.CredentialAssertionResponse
+	if err := json.Unmarshal(fx.auth.assertion(challengeOf(options.Response.Challenge), fx.handle(t)), &assertion); err != nil {
+		t.Fatal(err)
+	}
+	assertion.ID = base64.RawURLEncoding.EncodeToString([]byte("different fixture credential"))
+	body, err := json.Marshal(assertion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := fx.svc.FinishLogin(fx.ctx(), body); id != uuid.Nil || !errors.Is(err, ErrVerification) {
+		t.Fatalf("inconsistent credential ID earned login: %v", err)
+	}
+}
+
 // TestFinishLoginRejectsHandleMismatch proves the defensive check that the
 // account's handle still matches the one the challenge was issued for.
 func TestFinishLoginRejectsHandleMismatch(t *testing.T) {

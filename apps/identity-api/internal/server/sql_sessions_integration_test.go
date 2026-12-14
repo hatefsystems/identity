@@ -615,6 +615,7 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	unsupported := f.account(t, "password_only", false)
 	former := f.account(t, "password_only", false)
 	inactive := f.account(t, "password_only", false)
+	policyAccount := f.account(t, "password_only", false)
 	secret := "  e\u0301 فارسی fixture password  "
 	hash, err := password.HashContext(f.ctx, secret)
 	if err != nil {
@@ -626,12 +627,21 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	}{
 		{"UPDATE users SET password_hash=$2 WHERE id=$1", []any{active.user.ID, hash}},
 		{"UPDATE users SET password_hash=$2 WHERE id=$1", []any{unsupported.user.ID, "$argon2id$v=16$m=65536,t=3,p=4$unused$unused"}},
-		{"UPDATE users SET privileged_governed=true WHERE id=$1", []any{former.user.ID}},
 		{"UPDATE users SET status='suspended' WHERE id=$1", []any{inactive.user.ID}},
 	} {
 		if _, err := f.pool.Exec(f.ctx, update.sql, update.args...); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var governedWithoutRole bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT privileged_auth.enter_governance(id,auth_version)>auth_version
+		AND NOT EXISTS(SELECT FROM user_roles WHERE user_id=users.id) FROM users WHERE id=$1`,
+		former.user.ID).Scan(&governedWithoutRole); err != nil || !governedWithoutRole {
+		t.Fatalf("former-governed fixture failed to enter governance without membership: %v", err)
+	}
+	const unassigned = "ناشناخته"
+	if _, err := f.names.Lookup(f.ctx, unassigned); !errors.Is(err, username.ErrNotFound) {
+		t.Fatalf("expected a valid unassigned username: %v", err)
 	}
 	dsn, _, id := sessionRoleFixture(t, f)
 	pool, err := session.OpenSessionPrimary(f.ctx, dsn, id)
@@ -640,18 +650,18 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	api := sqlReplica(t, f, pool, nil)
-	attempt := func(name, supplied string) *httptest.ResponseRecorder {
-		return sqlRequest(t, api, f.browser, "POST", "/api/v1/auth/login",
+	attempt := func(replica *Server, name, supplied string) *httptest.ResponseRecorder {
+		return sqlRequest(t, replica, f.browser, "POST", "/api/v1/auth/login",
 			[]byte(loginHTTPBody(t, map[string]string{"username": name, "password": supplied})), nil, "", false)
 	}
 	for _, vector := range []struct{ name, supplied string }{
-		{"unknown", secret}, {active.name, strings.TrimSpace(secret)},
+		{"unknown", secret}, {unassigned, secret}, {active.name, strings.TrimSpace(secret)},
 		{active.name, strings.Replace(secret, "e\u0301", "é", 1)},
 		{active.name, strings.ToUpper(secret)}, {*active.user.Email, secret},
 		{missing.name, missing.secret}, {unsupported.name, unsupported.secret},
 		{former.name, former.secret}, {inactive.name, inactive.secret},
 	} {
-		r := attempt(vector.name, vector.supplied)
+		r := attempt(api, vector.name, vector.supplied)
 		requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
 		if strings.TrimSpace(r.Body.String()) != `{"error":"invalid_credentials"}` ||
 			r.Header().Get(portalSessionHeader) != "" || r.Header().Get("X-Portal-Subject") != "" {
@@ -660,7 +670,8 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	}
 	// T04A lookup accepts the canonical equivalent Arabic Yeh without touching
 	// the decomposed, mixed-script, space-delimited password.
-	r := attempt(strings.ReplaceAll(active.name, "ی", "ي"), secret)
+	alias := strings.ReplaceAll(active.name, "ی", "ي")
+	r := attempt(api, alias, secret)
 	if r.Code != http.StatusNoContent || r.Header().Get("X-Portal-Subject") != active.user.ID.String() || len(r.Result().Cookies()) != 1 {
 		t.Fatalf("exact-byte password failed canonical username lookup: %d", r.Code)
 	}
@@ -669,11 +680,22 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 		WHERE p.account=$1 AND p.method='password' AND NOT p.uv AND p.version=p.credential_generation`, active.user.ID).Scan(&issued); err != nil || issued != 1 {
 		t.Fatalf("wrong committed password evidence: %d, %v", issued, err)
 	}
-	if _, err := f.pool.Exec(f.ctx, "UPDATE session_auth.policy SET revision=revision+1"); err != nil {
+	replicaPool, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	requireLoginHTTPDenial(t, attempt(active.name, secret), http.StatusServiceUnavailable)
-	if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", active.user.ID).Scan(&issued); err != nil || issued != 1 {
+	t.Cleanup(replicaPool.Close)
+	replica := sqlReplica(t, f, replicaPool, nil)
+	for range 6 {
+		requireLoginHTTPDenial(t, attempt(api, active.name, "wrong fixture password"), http.StatusUnauthorized)
+	}
+	requireLoginHTTPDenial(t, attempt(replica, alias, secret), http.StatusTooManyRequests)
+	unknownPolicyDigest := sha256.Sum256([]byte("disposable unrecognized session policy"))
+	if _, err := f.pool.Exec(f.ctx, "UPDATE session_auth.policy SET revision=revision+1,rules_hash=$1", unknownPolicyDigest[:]); err != nil {
+		t.Fatal(err)
+	}
+	requireLoginHTTPDenial(t, attempt(replica, policyAccount.name, policyAccount.secret), http.StatusServiceUnavailable)
+	if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account IN ($1,$2)", active.user.ID, policyAccount.user.ID).Scan(&issued); err != nil || issued != 1 {
 		t.Fatalf("unrecognized policy issued authority: %d, %v", issued, err)
 	}
 }
