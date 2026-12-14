@@ -140,12 +140,13 @@ func (s *Server) sqlPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deliverSQLLogin(w http.ResponseWriter, r *http.Request, d session.SQLDelivery, method string) {
-	if d.Pending != "" && d.Cookie == "" && time.Now().Before(d.Expires) {
+	now := time.Now()
+	if d.Pending != "" && d.Cookie == "" && now.Before(d.Expires) && now.Before(d.DecisionUntil) {
 		s.finishLogin(w, r, login.Result{Preauthentication: d.Pending, ExpiresAt: d.Expires})
 		return
 	}
-	remaining := time.Until(d.Expires).Truncate(time.Second)
-	if d.Cookie == "" || d.Pending != "" || d.Subject == uuid.Nil || d.SID == uuid.Nil || remaining < time.Second || !time.Now().Before(d.DecisionUntil) {
+	remaining := d.Expires.Sub(now).Truncate(time.Second)
+	if d.Cookie == "" || d.Pending != "" || d.Subject == uuid.Nil || d.SID == uuid.Nil || remaining < time.Second || !now.Before(d.DecisionUntil) {
 		s.writeLoginError(w, login.ErrOutcomeUnknown)
 		return
 	}

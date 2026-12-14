@@ -40,7 +40,18 @@ export function PasskeyLogin({
 
   useEffect(() => {
     setHydrated(true);
+    const leave = () => {
+      const operation = active.current;
+      if (!operation) return;
+      operation.controller.abort();
+      active.current = null;
+      setPending(false);
+      setError('');
+      setStatus({ key: operation.verificationStarted ? 'auth.passkey.unconfirmed' : 'auth.passkey.cancelled' });
+    };
+    window.addEventListener('pagehide', leave);
     return () => {
+      window.removeEventListener('pagehide', leave);
       active.current?.controller.abort();
       active.current = null;
       mfaLifetime.current?.dispose();

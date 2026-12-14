@@ -3,8 +3,10 @@ package webauthn
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -312,7 +314,7 @@ func (s *Service) BeginDiscoverableLogin(ctx context.Context) (*protocol.Credent
 			return nil, err
 		}
 	}
-	assertion, session, err := s.wa.BeginDiscoverableLogin()
+	assertion, session, err := s.wa.BeginDiscoverableLogin(gowebauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin discoverable login: %w", err)
 	}
@@ -391,6 +393,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 
 	assertion, session, err := s.wa.BeginLogin(
 		newUserAdapter(user, user.WebauthnUserHandle, dbToCredentials(rows)),
+		gowebauthn.WithUserVerification(protocol.VerificationRequired),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin login: %w", err)
@@ -422,7 +425,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 func (s *Service) beginMockLogin(ctx context.Context, email string) (*protocol.CredentialAssertion, error) {
 	adapter := newMockUserAdapter(s.mockKey, email)
 
-	assertion, session, err := s.wa.BeginLogin(adapter)
+	assertion, session, err := s.wa.BeginLogin(adapter, gowebauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin mock login: %w", err)
 	}
@@ -532,13 +535,27 @@ func (s *Service) FinishLoginVersioned(ctx context.Context, body []byte) (LoginR
 type loginVerifierResult func(context.Context, db.User, *gowebauthn.Credential, string) (LoginResult, error)
 
 func (s *Service) verifyReservedLogin(ctx context.Context, pending PendingChallenge, parsed *protocol.ParsedCredentialAssertionData, finish loginVerifierResult) (LoginResult, error) {
+	// The library compares normalized origins. Login requires the exact
+	// configured origin string in the signed client data.
+	if !slices.Contains(s.wa.Config.RPOrigins, parsed.Response.CollectedClientData.Origin) ||
+		len(parsed.RawID) == 0 || parsed.ID != base64.RawURLEncoding.EncodeToString(parsed.RawID) {
+		return LoginResult{}, ErrVerification
+	}
+	verified := func(ctx context.Context, user db.User, credential *gowebauthn.Credential, binding string) (LoginResult, error) {
+		// These are the assertion flags returned after signature verification,
+		// independently of the options and the flags stored at enrollment.
+		if !credential.Flags.UserPresent || !credential.Flags.UserVerified {
+			return LoginResult{}, ErrVerification
+		}
+		return finish(ctx, user, credential, binding)
+	}
 	var login LoginResult
 	var err error
 	switch pending.Flow {
 	case FlowLoginNamed:
-		login, err = s.finishNamedLogin(ctx, pending, parsed, finish)
+		login, err = s.finishNamedLogin(ctx, pending, parsed, verified)
 	case FlowLoginDiscoverable:
-		login, err = s.finishDiscoverableLogin(ctx, pending, parsed, finish)
+		login, err = s.finishDiscoverableLogin(ctx, pending, parsed, verified)
 	case FlowLoginMock:
 		// The caller completed a decoy. No signature over a credential that
 		// does not exist can verify, so this is simply "invalid credentials",

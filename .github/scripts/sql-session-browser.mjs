@@ -31,6 +31,8 @@ import {
 
 const sessionRoute = '/api/v1/users/me';
 const loginRoute = '/api/v1/auth/login';
+const passkeyOptions = '/api/v1/auth/webauthn/login/generate-options';
+const passkeyVerify = '/api/v1/auth/webauthn/login/verify';
 const ready = async (page) => {
   try {
     await page.getByTestId('portal-ready').waitFor();
@@ -202,6 +204,62 @@ async function passkeyMFA(browser, harness, locale, account) {
   }
 }
 
+async function explicitPasskey(browser, harness, locale, account) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const get = navigator.credentials.get.bind(navigator.credentials);
+      navigator.credentials.get = (options) => {
+        globalThis.__t18PromptStarted = Boolean(options.publicKey);
+        return get(options);
+      };
+    });
+    const small = locale === 'fa-IR';
+    await page.setViewportSize(small ? { width: 390, height: 844 } : { width: 1280, height: 800 });
+    const { cdp, authenticatorId } = await addAuthenticator(page, account.credentials[0]);
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false });
+    const requested = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/api/v1/auth/')) requested.push(path);
+    });
+    await visit(page, harness.origin, '/login/webauthn');
+    await setBrowserTheme(page, small ? 'dark' : 'light');
+    assert.equal(await page.locator('html').getAttribute('dir'), small ? 'rtl' : 'ltr');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    const button = page.getByRole('button', { name: localizedText('Use a passkey'), exact: true });
+    await button.waitFor();
+    assert.deepEqual(requested, [], 'Passkey authentication started without an explicit action');
+    const options = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === passkeyOptions && response.status() === 200);
+    await button.press('Enter');
+    await options;
+    await page.waitForFunction(() => globalThis.__t18PromptStarted === true);
+    await page.getByRole('button', { name: localizedText('Cancel sign in'), exact: true }).press('Enter');
+    await page.getByRole('status').filter({
+      hasText: localizedText('Sign-in cancelled here before passkey verification was sent.'),
+    }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'passkey-login');
+    assert(requested.every((path) => path === passkeyOptions), 'Cancellation attempted verification or fallback');
+    assert(!(await context.cookies(harness.origin)).some((cookie) => cookie.name === '__Host-session'));
+
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true });
+    const completed = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === passkeyVerify && response.status() === 204);
+    await button.press('Enter');
+    const response = await completed;
+    assert.equal((await response.allHeaders())['x-portal-subject'], account.user_id);
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+    await clean(page, observed);
+    return { locale, cancelledWithoutFallback: true, actualUV: true, normalSession: true };
+  } finally {
+    await context.close();
+  }
+}
+
 async function watchPrivateMount(page) {
   await page.addInitScript(() => {
     const selector = '[data-testid="portal-ready"]';
@@ -236,8 +294,21 @@ async function login(page, harness, account, expectPrivate = true) {
     browserLocale(),
     'Login document locale'
   );
-  await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
-  await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
+  const username = page.getByLabel(localizedText('Username'), { exact: true });
+  const password = page.getByLabel(localizedText('Password'), { exact: true });
+  assert.equal(await username.getAttribute('autocomplete'), 'username');
+  assert.equal(await password.getAttribute('autocomplete'), 'current-password');
+  await username.fill(account.username);
+  await page.keyboard.press('Tab');
+  assert(await password.evaluate((field) => field === document.activeElement));
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: harness.origin });
+  await page.evaluate((value) => navigator.clipboard.writeText(value), account.password);
+  try {
+    await password.press('ControlOrMeta+V');
+    assert(await password.inputValue() === account.password, 'Password paste changed the input');
+  } finally {
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+  }
   const completed = page.waitForResponse(
     (r) =>
       new URL(r.url()).pathname === loginRoute &&
@@ -543,6 +614,7 @@ try {
     locale,
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
+    passkey: harness.fixture('login-seed', { scenario: 'passkey-only', totp: false, role: 'ordinary' }),
     passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
     mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
     uncertainMFA: harness.fixture('login-seed', {
@@ -552,7 +624,9 @@ try {
     }),
   }));
   const locales = [];
+  const primaryPasskey = [];
   for (const test of cases) {
+    primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
     await passkeyMFA(browser, harness, test.locale, test.passkeyMFA);
     await mfaCompletion(
@@ -579,6 +653,7 @@ try {
   const evidence = {
     identity,
     locales,
+    primaryPasskey,
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

@@ -43,6 +43,13 @@ lost-factor repair.
 
 ## Stable Invariants
 
+The [T18 ordinary sign-in contract](api-design.md#12-authentication-flow-frontend-api)
+uses these invariants in the staged CP02 installation. An eligible primary
+can establish an original, browser-bound preauthentication when independent
+MFA is required. Only full-policy completion can issue normal authority.
+T18A owns explicit email identification and named-passkey enumeration
+remediation. The staged contract carries no production activation approval.
+
 | ID    | Requirement                                                                                                                                                                                                                                                                                                                                                                                                       | Primary Owners                                    |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | SEC01 | Every production human owns one mandatory immutable username and at least one verified contact. New assignment applies the owner-approved NFC length limits in the [registration contract](registration-contract.md#username-namespace). Email identification is intentional and requires the current verified uniquely associated primary email. No fabricated mailbox, empty-email digest or implicit fallback. | T01, T03/T04A/T04B, T13/T14, T18A, T27A, T31      |

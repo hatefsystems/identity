@@ -261,6 +261,22 @@ describe.each(['en', 'fa-IR'] as const)('passkey interruption feedback in %s', (
       expect(api.loginVerify).toHaveBeenCalledTimes(2);
     }
   );
+
+  it('discards verification that settles after pagehide', async () => {
+    const pending = deferred<void>();
+    api.loginVerify.mockReturnValueOnce(pending.promise);
+    render(<PasskeyLogin />, { locale });
+    fireEvent.click(screen.getByRole('button', { name: labels[locale].use }));
+    await waitFor(() => expect(api.loginVerify).toHaveBeenCalledTimes(1));
+    const signal = api.loginVerify.mock.calls[0][1] as AbortSignal;
+    fireEvent(window, new Event('pagehide'));
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve());
+    expect(screen.getByRole('status').textContent).toContain(labels[locale].unconfirmed);
+    expect(api.loginOptions).toHaveBeenCalledTimes(1);
+    expect(api.bootstrap).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
 });
 
 it('renders an actual NotAllowedError through the unchanged WebAuthn cancelled contract as neutral incompletion', async () => {

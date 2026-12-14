@@ -186,11 +186,9 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		if cred.Authenticator.CloneWarning {
 			return LoginResult{}, ErrCredentialCloned
 		}
-		if !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
-			return LoginResult{}, ErrVerification
-		}
 		p := session.PrimaryDecision{Source: source, Reservation: owner, Subject: u.ID, Key: key, Version: u.AuthVersion, Method: session.MethodPasskey, RequiresMFA: u.IsMfaEnabled, Verified: verified,
-			SourceBinding: sourceBinding, UV: true, CredentialID: cred.ID, PublicKey: cred.PublicKey, Counter: cred.Authenticator.SignCount, Metadata: meta}
+			SourceBinding: sourceBinding, UV: cred.Flags.UserVerified, CredentialID: cred.ID, PublicKey: cred.PublicKey,
+			UserHandle: u.WebauthnUserHandle, BackupEligible: cred.Flags.BackupEligible, Counter: cred.Authenticator.SignCount, Metadata: meta}
 		// Verify the exact named contact binding under the same account lock.
 		authority := *a
 		if emailBinding != "" {
@@ -230,7 +228,9 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 			err = ErrAccountNotActive
 		}
 		if isDomainError(err) || errors.Is(err, ErrCredentialCloned) || errors.Is(err, ErrMockChallenge) {
-			err = errors.Join(err, session.RejectSQLSource(ctx, store.Admission.Primary, account, source, owner))
+			if rejectErr := session.RejectSQLSource(ctx, store.Admission.Primary, account, source, owner); rejectErr != nil {
+				return session.SQLDelivery{}, rejectErr
+			}
 		}
 		return session.SQLDelivery{}, err
 	}

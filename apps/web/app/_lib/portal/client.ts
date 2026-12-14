@@ -71,8 +71,10 @@ type TabBinding = { generation: number; pin?: SessionBinding; requireLogin?: boo
 const tabBinding: TabBinding = { generation: 0 };
 const passkeyOptionsPath = '/api/v1/auth/webauthn/login/generate-options';
 const passkeyVerifyPath = '/api/v1/auth/webauthn/login/verify';
+const passwordLoginPath = '/api/v1/auth/login';
+const loginMfaPath = '/api/v1/auth/login/mfa';
 const normalLoginPaths = new Set([
-  '/api/v1/auth/login', '/api/v1/auth/login/mfa', passkeyVerifyPath,
+  passwordLoginPath, loginMfaPath, passkeyVerifyPath,
 ]);
 
 export class PortalClient {
@@ -82,6 +84,7 @@ export class PortalClient {
   #lifetime = new AbortController();
   #profile?: Profile;
   #passkeyLoginKeyID?: string;
+  #preauthKeyID?: string;
   #securityRequests = new Set<{
     sent: boolean;
     preserved: boolean;
@@ -145,6 +148,7 @@ export class PortalClient {
   dispose(): void {
     this.clearFirstPasskey();
     this.#passkeyLoginKeyID = undefined;
+    this.#preauthKeyID = undefined;
     this.#profile = undefined;
     this.#pendingSessionLoss = undefined;
     this.#lifetime.abort();
@@ -197,6 +201,8 @@ export class PortalClient {
     const login = this.#binding && method === 'POST' && normalLoginPaths.has(path);
     const passkeyOptions = this.#binding && method === 'POST' && path === passkeyOptionsPath;
     const passkeyVerify = this.#binding && method === 'POST' && path === passkeyVerifyPath;
+    const loginMfa = login && path === loginMfaPath;
+    const primaryLogin = login && !loginMfa;
     const mutation = method !== 'GET' && method !== 'HEAD';
     const legalLookup = method === 'POST' && path === '/api/v1/admin/legal-inquiry/lookup';
     const legalCreate =
@@ -355,6 +361,7 @@ export class PortalClient {
       let originalKeyID: string | undefined;
       const ceremonyKeyID = this.#passkeyLoginKeyID;
       if (passkeyOptions || passkeyVerify) this.#passkeyLoginKeyID = undefined;
+      if (passkeyOptions || primaryLogin) this.#preauthKeyID = undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         throwIfAborted(this.#lifetime.signal);
         if (this.#binding) this.#checkGeneration();
@@ -362,6 +369,7 @@ export class PortalClient {
         const keyID = this.firstPasskeyKeyID(key);
         if (this.#binding && ((originalKeyID && keyID !== originalKeyID) ||
             (passkeyVerify && keyID !== ceremonyKeyID) ||
+            (loginMfa && keyID !== this.#preauthKeyID) ||
             (!login && !passkeyOptions && this.#binding.pin && keyID !== this.#binding.pin.keyID)))
           throw new PortalError('key_unavailable');
         originalKeyID = keyID;
@@ -427,7 +435,8 @@ export class PortalClient {
           if (!receivesPin && (method === 'HEAD' || (login &&
               (response.headers.has('X-Portal-Subject') || response.headers.has('X-Portal-Session')))))
             throw new PortalError('invalid_response');
-          if (receivesPin || (bootstrap && method === 'GET')) {
+          const receivesPreauth = primaryLogin && response.status === 200;
+          if (receivesPin || receivesPreauth || (bootstrap && method === 'GET')) {
             const liveKey = await this.getKey();
             throwIfAborted(controller.signal);
             this.#checkGeneration();
@@ -437,6 +446,8 @@ export class PortalClient {
           }
           const result = decode(value, response.status);
           if (receivesPin) this.#capturePin(response, key);
+          if (receivesPreauth) this.#preauthKeyID = keyID;
+          if (receivesPin && loginMfa) this.#preauthKeyID = undefined;
           if (passkeyOptions) this.#passkeyLoginKeyID = keyID;
           if (securityTarget && (
             securityTarget === 'passkeyAdded' || securityTarget === 'passkeyRemoved' ||

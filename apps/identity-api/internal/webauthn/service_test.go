@@ -836,12 +836,28 @@ func TestLoginResultRecordsActualAssertionUVNotEnrollment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := fx.auth.assertionPresenceOnly(challengeOf(options.Response.Challenge), fx.handle(t))
+			if options.Response.UserVerification != protocol.VerificationRequired {
+				t.Fatal("login options did not request UV")
+			}
+			challenge := challengeOf(options.Response.Challenge)
+			body := fx.auth.assertionPresenceOnly(challenge, fx.handle(t))
 			if verified {
-				body = fx.auth.assertion(challengeOf(options.Response.Challenge), fx.handle(t))
+				body = fx.auth.assertion(challenge, fx.handle(t))
+			} else {
+				// Exercise the assertion flag check independently of the options.
+				pending := fx.challenges.byChallenge[challenge]
+				pending.Session.UserVerification = protocol.VerificationPreferred
+				fx.challenges.byChallenge[challenge] = pending
 			}
 			result, err := fx.svc.FinishLoginVersioned(fx.ctx(), body)
-			if err != nil || result.UserVerified != verified || result.AuthenticatedAt != fx.svc.now().UTC() {
+			if !verified {
+				if !errors.Is(err, ErrVerification) || result.ID != uuid.Nil ||
+					fx.creds.byUser[row.UserID][0].SignCount != row.SignCount {
+					t.Fatal("UP-only assertion earned login or changed credential state")
+				}
+				continue
+			}
+			if err != nil || !result.UserVerified || result.AuthenticatedAt != fx.svc.now().UTC() {
 				t.Fatalf("actual assertion UV discoverable=%t verified=%t: %+v %v", discoverable, verified, result, err)
 			}
 		}
@@ -1719,6 +1735,10 @@ func TestFinishLoginRejectsForgedCeremony(t *testing.T) {
 		{
 			name:   "wrong origin",
 			mutate: func(a *softAuthenticator) { a.origin = "https://identity.hatef.ir.evil.example" },
+		},
+		{
+			name:   "origin with path",
+			mutate: func(a *softAuthenticator) { a.origin += "/login" },
 		},
 		{
 			name:   "wrong rp id",

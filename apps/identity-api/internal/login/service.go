@@ -122,12 +122,11 @@ func (s *Service) Password(ctx context.Context, name, secret, jkt, ip string) (R
 	} else {
 		lookupErr = err
 	}
-	matched := false
-	if lookupErr == nil && user.PasswordHash != nil {
-		matched, err = password.VerifyContext(ctx, secret, *user.PasswordHash)
-	} else {
-		err = password.DummyVerifyContext(ctx, secret)
+	var stored *string
+	if lookupErr == nil && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned {
+		stored = user.PasswordHash
 	}
+	matched, err := verifyLoginPassword(ctx, secret, stored)
 	if err != nil {
 		return Result{}, ErrUnavailable
 	}
@@ -139,6 +138,18 @@ func (s *Service) Password(ctx context.Context, name, secret, jkt, ip string) (R
 	}
 	return s.Prepare(ctx, session.IssueParams{UserID: user.ID.String(), AuthVersion: user.AuthVersion, AuthVersionSet: true, DPoPJKT: jkt,
 		Evidence: session.PrimaryEvidence(session.MethodPassword, session.UVNotApplicable, "password", s.now())}, time.Time{})
+}
+
+// Unsupported stored credentials take the same bounded verifier path as a
+// missing credential. Verification uses the supplied password bytes unchanged.
+func verifyLoginPassword(ctx context.Context, secret string, stored *string) (bool, error) {
+	if stored != nil {
+		matched, err := password.VerifyContext(ctx, secret, *stored)
+		if !errors.Is(err, password.ErrInvalidHash) && !errors.Is(err, password.ErrIncompatibleVariant) && !errors.Is(err, password.ErrIncompatibleVersion) {
+			return matched, err
+		}
+	}
+	return false, password.DummyVerifyContext(ctx, secret)
 }
 
 func opaque() (string, error) {
