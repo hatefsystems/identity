@@ -1,6 +1,7 @@
 package webauthn
 
 import (
+	"encoding/base64"
 	"errors"
 	"sync"
 	"testing"
@@ -10,6 +11,16 @@ import (
 
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 )
+
+func TestSQLChallengeDigestRejectsNoncanonicalEncoding(t *testing.T) {
+	canonical := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	if _, err := challengeDigest(canonical); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := challengeDigest(canonical[:8] + "\n" + canonical[8:]); !errors.Is(err, ErrInvalidChallenge) {
+		t.Fatalf("noncanonical challenge returned %v", err)
+	}
+}
 
 // newFixedChallengeStore builds a MemoryChallengeStore whose clock is pinned to
 // *now, so expiry can be triggered by advancing the variable rather than

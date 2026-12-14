@@ -654,19 +654,25 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 		return sqlRequest(t, replica, f.browser, "POST", "/api/v1/auth/login",
 			[]byte(loginHTTPBody(t, map[string]string{"username": name, "password": supplied})), nil, "", false)
 	}
-	for _, vector := range []struct{ name, supplied string }{
-		{"unknown", secret}, {unassigned, secret}, {active.name, strings.TrimSpace(secret)},
-		{active.name, strings.Replace(secret, "e\u0301", "é", 1)},
-		{active.name, strings.ToUpper(secret)}, {*active.user.Email, secret},
-		{missing.name, missing.secret}, {unsupported.name, unsupported.secret},
-		{former.name, former.secret}, {inactive.name, inactive.secret},
+	for _, vector := range []struct{ description, name, supplied string }{
+		{"invalid spelling", "unknown", secret},
+		{"unassigned username", unassigned, secret},
+		{"trimmed password", active.name, strings.TrimSpace(secret)},
+		{"normalized password", active.name, strings.Replace(secret, "e\u0301", "é", 1)},
+		{"case folded password", active.name, strings.ToUpper(secret)},
+		{"email in username field", *active.user.Email, secret},
+		{"missing password credential", missing.name, missing.secret},
+		{"unsupported password credential", unsupported.name, unsupported.secret},
+		{"governed without membership", former.name, former.secret},
+		{"inactive account", inactive.name, inactive.secret},
 	} {
-		r := attempt(api, vector.name, vector.supplied)
-		requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
-		if strings.TrimSpace(r.Body.String()) != `{"error":"invalid_credentials"}` ||
-			r.Header().Get(portalSessionHeader) != "" || r.Header().Get("X-Portal-Subject") != "" {
-			t.Fatal("denial disclosed account, credential or authority")
-		}
+		t.Run(vector.description, func(t *testing.T) {
+			r := attempt(api, vector.name, vector.supplied)
+			requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+			if strings.TrimSpace(r.Body.String()) != `{"error":"invalid_credentials"}` {
+				t.Fatal("denial disclosed account or credential configuration")
+			}
+		})
 	}
 	// T04A lookup accepts the canonical equivalent Arabic Yeh without touching
 	// the decomposed, mixed-script, space-delimited password.

@@ -28,7 +28,7 @@ type SQLChallenges struct {
 
 func challengeDigest(challenge string) ([]byte, error) {
 	b, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
-	if err != nil || len(b) < 16 || len(b) > maxChallengeKeyBytes {
+	if err != nil || len(b) < 16 || len(b) > maxChallengeKeyBytes || base64.RawURLEncoding.EncodeToString(b) != challenge {
 		return nil, ErrInvalidChallenge
 	}
 	h := sha256.Sum256(b)

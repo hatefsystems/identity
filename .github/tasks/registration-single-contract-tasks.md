@@ -1106,7 +1106,7 @@ It does not start T18 implementation.
 
 | Section                         | Requirement                                                                                                                                                                                             |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T18 - Authenticate an Eligible Primary. Status: Planned.                                                                                                                                                |
+| ID/title                        | T18 - Authenticate an Eligible Primary. Staged implementation; T18-C01 remains open.                                                                                                                    |
 | Objective                       | Preserve intentional username/password login and require actual UV for every passkey authentication.                                                                                                    |
 | Scope                           | Existing login/session/browser-proof infrastructure, eligible exact-byte password or passkey assertion, bounded preauth for required independent MFA.                                                   |
 | Explicit out of scope           | Contact-only normal login, mobile identifier, implicit fallback, assertion UP acceptance or automatic session by recovery.                                                                              |
@@ -1129,7 +1129,14 @@ independent MFA. Privileged and former governed accounts stay ineligible. The
 real-hardware allowlist stays empty. T17A-C01, T17-C01, T16A-C01 and T41A-C01
 stay open. T27 stays enforced and T41C stays blocked. Production activation
 restrictions and outstanding dependency-security findings remain in force.
-This approval does not start T18 implementation.
+The owner separately authorized T18 implementation and verification after the
+verified PR #26 merge and successful post-merge `main` workflow. The staged
+[API contract](../../docs/api-design.md#12-authentication-flow-frontend-api)
+and [browser continuation](../../docs/client-integration.md#finish-sign-in-with-the-enrolled-authenticator)
+describe normal and preauthentication dispositions. Native platform, qualified
+accessibility and Persian review, and deployed acceptance require their own
+observations. T18A requires separate owner authorization and its dependency
+requirements still apply.
 
 ### T18A
 
