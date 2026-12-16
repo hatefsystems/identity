@@ -2399,3 +2399,188 @@ func verifiedFixtureEmail(_ context.Context, _ contactproof.EvidenceReader, user
 	}
 	return *user.Email, nil
 }
+
+func TestLoginProtocolVerificationMatrix(t *testing.T) {
+	enc := base64.RawURLEncoding.EncodeToString
+	signCustom := func(t *testing.T, auth *softAuthenticator, challenge string, handle []byte, mutate func(cd map[string]any, rpidHash *[]byte, flags *byte, counter *uint32, wireID *string, rawID *[]byte, signKey **ecdsa.PrivateKey)) []byte {
+		t.Helper()
+		rp := sha256.Sum256([]byte(auth.rpID))
+		rpidHash := append([]byte(nil), rp[:]...)
+		flags := byte(flagUserPresent | flagUserVerified)
+		counter := auth.signCount
+		wireID := enc(auth.credID)
+		rawID := append([]byte(nil), auth.credID...)
+		signKey := auth.key
+		cd := map[string]any{
+			"type":        string(protocol.AssertCeremony),
+			"challenge":   challenge,
+			"origin":      auth.origin,
+			"crossOrigin": false,
+		}
+		if mutate != nil {
+			mutate(cd, &rpidHash, &flags, &counter, &wireID, &rawID, &signKey)
+		}
+		clientData, err := json.Marshal(cd)
+		if err != nil {
+			t.Fatalf("marshal clientData: %v", err)
+		}
+		var authData bytes.Buffer
+		authData.Write(rpidHash)
+		authData.WriteByte(flags)
+		var countBuf [4]byte
+		binary.BigEndian.PutUint32(countBuf[:], counter)
+		authData.Write(countBuf[:])
+		clientHash := sha256.Sum256(clientData)
+		signed := append(bytes.Clone(authData.Bytes()), clientHash[:]...)
+		digest := sha256.Sum256(signed)
+		sig, err := ecdsa.SignASN1(rand.Reader, signKey, digest[:])
+		if err != nil {
+			t.Fatalf("sign assertion: %v", err)
+		}
+		body, err := json.Marshal(map[string]any{
+			"id":    wireID,
+			"rawId": enc(rawID),
+			"type":  "public-key",
+			"response": map[string]any{
+				"clientDataJSON":    enc(clientData),
+				"authenticatorData": enc(authData.Bytes()),
+				"signature":         enc(sig),
+				"userHandle":        enc(handle),
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal assertion: %v", err)
+		}
+		return body
+	}
+
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(cd map[string]any, rpidHash *[]byte, flags *byte, counter *uint32, wireID *string, rawID *[]byte, signKey **ecdsa.PrivateKey)
+	}{
+		{"all_zero_rpid_hash", func(_ map[string]any, rpidHash *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			*rpidHash = make([]byte, 32)
+		}},
+		{"wrong_rpid_hash", func(_ map[string]any, rpidHash *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			h := sha256.Sum256([]byte("phishing.example"))
+			*rpidHash = h[:]
+		}},
+		{"wrong_origin", func(cd map[string]any, _ *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			cd["origin"] = "https://phishing.example"
+		}},
+		{"noncanonical_origin_slash", func(cd map[string]any, _ *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			cd["origin"] = "http://localhost:8080/"
+		}},
+		{"cross_origin_true", func(cd map[string]any, _ *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			cd["crossOrigin"] = true
+		}},
+		{"top_origin_present", func(cd map[string]any, _ *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			cd["topOrigin"] = "https://embedder.example"
+		}},
+		{"wrong_ceremony_type", func(cd map[string]any, _ *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			cd["type"] = string(protocol.CreateCeremony)
+		}},
+		{"up_only_flag", func(_ map[string]any, _ *[]byte, flags *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			*flags = flagUserPresent
+		}},
+		{"uv_without_up_flag", func(_ map[string]any, _ *[]byte, flags *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			*flags = flagUserVerified
+		}},
+		{"backup_state_without_eligibility", func(_ map[string]any, _ *[]byte, flags *byte, _ *uint32, _ *string, _ *[]byte, _ **ecdsa.PrivateKey) {
+			*flags = flagUserPresent | flagUserVerified | 0x10
+		}},
+		{"noncanonical_wire_id", func(_ map[string]any, _ *[]byte, _ *byte, _ *uint32, wireID *string, rawID *[]byte, _ **ecdsa.PrivateKey) {
+			*wireID = enc(append(bytes.Clone(*rawID), 0x01))
+		}},
+		{"wrong_signing_key", func(_ map[string]any, _ *[]byte, _ *byte, _ *uint32, _ *string, _ *[]byte, signKey **ecdsa.PrivateKey) {
+			*signKey = otherKey
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFixture(t)
+			row := fx.register(t, fx.auth)
+			fx.auth.signCount = 1
+			options, err := fx.svc.BeginDiscoverableLogin(fx.ctx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := signCustom(t, fx.auth, challengeOf(options.Response.Challenge), fx.handle(t), tc.mutate)
+			res, err := fx.svc.FinishLoginVersioned(fx.ctx(), body)
+			if !errors.Is(err, ErrVerification) || res.ID != uuid.Nil {
+				t.Fatalf("%s: got (%+v, %v), want ErrVerification", tc.name, res, err)
+			}
+			if fx.creds.byUser[row.UserID][0].SignCount != row.SignCount {
+				t.Fatalf("%s mutated sign_count on rejection", tc.name)
+			}
+		})
+	}
+
+	t.Run("forged_uv_flag_rejected", func(t *testing.T) {
+		fx := newFixture(t)
+		fx.register(t, fx.auth)
+		fx.auth.signCount = 1
+		options, err := fx.svc.BeginDiscoverableLogin(fx.ctx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := fx.auth.assertionWithForgedUVFlag(challengeOf(options.Response.Challenge), fx.handle(t))
+		if _, err := fx.svc.FinishLoginVersioned(fx.ctx(), body); !errors.Is(err, ErrVerification) {
+			t.Fatalf("forged UV flag: got %v, want ErrVerification", err)
+		}
+	})
+
+	t.Run("zero_to_zero_counter_allowed_and_regression_rejected", func(t *testing.T) {
+		fx := newFixture(t)
+		fx.auth.signCount = 0
+		fx.register(t, fx.auth)
+		if _, err := fx.discoverableLogin(t, fx.auth, fx.handle(t)); err != nil {
+			t.Fatalf("zero-to-zero counter rejected: %v", err)
+		}
+		fx.auth.signCount = 5
+		if _, err := fx.discoverableLogin(t, fx.auth, fx.handle(t)); err != nil {
+			t.Fatalf("increasing counter rejected: %v", err)
+		}
+		fx.auth.signCount = 5
+		if _, err := fx.discoverableLogin(t, fx.auth, fx.handle(t)); !errors.Is(err, ErrCredentialCloned) {
+			t.Fatalf("equal non-zero counter: got %v, want ErrCredentialCloned", err)
+		}
+		fx.auth.signCount = 4
+		if _, err := fx.discoverableLogin(t, fx.auth, fx.handle(t)); !errors.Is(err, ErrCredentialCloned) {
+			t.Fatalf("regressed counter: got %v, want ErrCredentialCloned", err)
+		}
+	})
+
+	t.Run("privileged_governed_and_deleted_accounts_rejected", func(t *testing.T) {
+		for _, mode := range []string{"governed", "deleted"} {
+			fx := newFixture(t)
+			fx.register(t, fx.auth)
+			u := fx.users.mustGet(t, fx.user.ID)
+			if mode == "governed" {
+				u.PrivilegedGoverned = true
+			} else {
+				u.DeletedAt = pgtype.Timestamptz{Time: *fx.clock, Valid: true}
+			}
+			fx.users.byID[u.ID] = u
+			fx.auth.signCount = 1
+			if _, err := fx.discoverableLogin(t, fx.auth, fx.handle(t)); !errors.Is(err, ErrVerification) {
+				t.Fatalf("%s discoverable login: got %v, want ErrVerification", mode, err)
+			}
+			options, err := fx.svc.BeginLogin(fx.ctx(), *u.Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending, err := fx.challenges.Take(fx.ctx(), challengeOf(options.Response.Challenge), ChallengeBinding{
+				Flows: []Flow{FlowLoginMock}, DPoPJKT: testBrowserJKT,
+			})
+			if err != nil || pending.Flow != FlowLoginMock {
+				t.Fatalf("%s named login did not fall back to mock decoy: %v", mode, err)
+			}
+		}
+	})
+}

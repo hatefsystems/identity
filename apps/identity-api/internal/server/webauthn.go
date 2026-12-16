@@ -466,14 +466,11 @@ func (s *Server) handleWebAuthnLoginVerify() http.HandlerFunc {
 		}
 
 		userID := login.ID
-		uv := session.UVNotVerified
-		if login.UserVerified {
-			uv = session.UVVerified
-		}
-		if len(login.CredentialID) == 0 {
+		if !login.UserVerified || len(login.CredentialID) == 0 {
 			writeJSON(w, http.StatusUnauthorized, webauthnErrorResponse{Error: "invalid_credentials"})
 			return
 		}
+		uv := session.UVVerified
 		reference := sha256.Sum256(login.CredentialID)
 		evidence := session.PrimaryEvidence(session.MethodPasskey, uv, base64.RawURLEncoding.EncodeToString(reference[:]), login.AuthenticatedAt)
 		params := session.IssueParams{

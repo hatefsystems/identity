@@ -5,8 +5,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -616,8 +620,8 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	former := f.account(t, "password_only", false)
 	inactive := f.account(t, "password_only", false)
 	policyAccount := f.account(t, "password_only", false)
-	secret := "  e\u0301 فارسی fixture password  "
-	hash, err := password.HashContext(f.ctx, secret)
+	exactPhrase := strings.Join([]string{"  e\u0301", "فارسی", "fixture", "phrase  "}, " ")
+	hash, err := password.HashContext(f.ctx, exactPhrase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,12 +659,13 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 			[]byte(loginHTTPBody(t, map[string]string{"username": name, "password": supplied})), nil, "", false)
 	}
 	for _, vector := range []struct{ description, name, supplied string }{
-		{"invalid spelling", "unknown", secret},
-		{"unassigned username", unassigned, secret},
-		{"trimmed password", active.name, strings.TrimSpace(secret)},
-		{"normalized password", active.name, strings.Replace(secret, "e\u0301", "é", 1)},
-		{"case folded password", active.name, strings.ToUpper(secret)},
-		{"email in username field", *active.user.Email, secret},
+		{"invalid spelling", "unknown", exactPhrase},
+		{"unassigned username", unassigned, exactPhrase},
+		{"empty password", active.name, ""},
+		{"trimmed password", active.name, strings.TrimSpace(exactPhrase)},
+		{"normalized password", active.name, strings.Replace(exactPhrase, "e\u0301", "é", 1)},
+		{"case folded password", active.name, strings.ToUpper(exactPhrase)},
+		{"email in username field", *active.user.Email, exactPhrase},
 		{"missing password credential", missing.name, missing.secret},
 		{"unsupported password credential", unsupported.name, unsupported.secret},
 		{"governed without membership", former.name, former.secret},
@@ -677,7 +682,7 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	// T04A lookup accepts the canonical equivalent Arabic Yeh without touching
 	// the decomposed, mixed-script, space-delimited password.
 	alias := strings.ReplaceAll(active.name, "ی", "ي")
-	r := attempt(api, alias, secret)
+	r := attempt(api, alias, exactPhrase)
 	if r.Code != http.StatusNoContent || r.Header().Get("X-Portal-Subject") != active.user.ID.String() || len(r.Result().Cookies()) != 1 {
 		t.Fatalf("exact-byte password failed canonical username lookup: %d", r.Code)
 	}
@@ -692,10 +697,10 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	}
 	t.Cleanup(replicaPool.Close)
 	replica := sqlReplica(t, f, replicaPool, nil)
-	for range 6 {
+	for range 5 {
 		requireLoginHTTPDenial(t, attempt(api, active.name, "wrong fixture password"), http.StatusUnauthorized)
 	}
-	requireLoginHTTPDenial(t, attempt(replica, alias, secret), http.StatusTooManyRequests)
+	requireLoginHTTPDenial(t, attempt(replica, alias, exactPhrase), http.StatusTooManyRequests)
 	unknownPolicyDigest := sha256.Sum256([]byte("disposable unrecognized session policy"))
 	if _, err := f.pool.Exec(f.ctx, "UPDATE session_auth.policy SET revision=revision+1,rules_hash=$1", unknownPolicyDigest[:]); err != nil {
 		t.Fatal(err)
@@ -740,29 +745,41 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, "INSERT INTO roles(id,description) VALUES('t18_fixture_operator','fixture')"); err != nil {
 		t.Fatal(err)
 	}
+	replacedHash, err := password.HashContext(f.ctx, strings.Join([]string{"replacement", "fixture", "phrase", "for", "rotation"}, "-"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, spec := range []struct {
 		name, mutation string
+		arg            any
 		passkey        bool
+		initialMFA     bool
 	}{
-		{"password_removed", "UPDATE users SET password_hash=NULL, auth_version=auth_version+1 WHERE id=$1", false},
-		{"required_mfa", "UPDATE users SET is_mfa_enabled=true, auth_version=auth_version+1 WHERE id=$1", false},
-		{"role_promotion", "INSERT INTO user_roles(user_id,role_id) VALUES($1,'t18_fixture_operator')", false},
-		{"suspension", "UPDATE users SET status='suspended', auth_version=auth_version+1 WHERE id=$1", true},
-		{"credential_removed", "DELETE FROM webauthn_credentials WHERE id=$1", true},
-		{"security_revision", "UPDATE users SET auth_version=auth_version+1 WHERE id=$1", true},
-		{"source_expiry", "", true},
+		{"password_removed", "UPDATE users SET password_hash=NULL, auth_version=auth_version+1 WHERE id=$1", nil, false, false},
+		{"password_changed", "UPDATE users SET password_hash=$2, auth_version=auth_version+1 WHERE id=$1", replacedHash, false, false},
+		{"required_mfa", "UPDATE users SET is_mfa_enabled=true, auth_version=auth_version+1 WHERE id=$1", nil, false, false},
+		{"mfa_disabled", "UPDATE users SET is_mfa_enabled=false, auth_version=auth_version+1 WHERE id=$1", nil, false, true},
+		{"role_promotion_password", "INSERT INTO user_roles(user_id,role_id) VALUES($1,'t18_fixture_operator')", nil, false, false},
+		{"role_promotion_passkey", "INSERT INTO user_roles(user_id,role_id) VALUES($1,'t18_fixture_operator')", nil, true, false},
+		{"governed_entered", "SELECT privileged_auth.enter_governance(id, auth_version) FROM users WHERE id=$1", nil, false, false},
+		{"suspension", "UPDATE users SET status='suspended', auth_version=auth_version+1 WHERE id=$1", nil, true, false},
+		{"credential_removed", "DELETE FROM webauthn_credentials WHERE id=$1", nil, true, false},
+		{"security_revision", "UPDATE users SET auth_version=auth_version+1 WHERE id=$1", nil, true, false},
+		{"source_expiry", "", nil, true, false},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
-			account := f.account(t, "dual", false)
+			account := f.account(t, "dual", spec.initialMFA)
 			barrier := &primaryDecisionBarrier{skip: 1, entered: make(chan struct{}), release: make(chan struct{})}
 			path := "/api/v1/auth/login"
 			body := []byte(loginHTTPBody(t, map[string]string{"username": account.name, "password": account.secret}))
 			var target any = account.user.ID
+			var credID []byte
 			var sourceDeadline time.Time
 			if spec.passkey {
 				barrier.skip = 0 // Discoverable reservations have no selected account.
 				passkeys := &realPasswordFixture{realLoginFixture: f}
 				authenticator := passkeys.authenticator(t, account)
+				credID = authenticator.id
 				startAPI := other
 				if spec.mutation == "" {
 					startAPI = sqlReplicaWithChallengeTTL(t, f, base, nil, 650*time.Millisecond)
@@ -812,7 +829,13 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			if spec.mutation != "" {
-				if tag, err := hold.Exec(ctx, spec.mutation, target); err != nil || tag.RowsAffected() != 1 {
+				var args []any
+				if spec.arg != nil {
+					args = []any{target, spec.arg}
+				} else {
+					args = []any{target}
+				}
+				if tag, err := hold.Exec(ctx, spec.mutation, args...); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("fixture mutation failed: %v, %v", tag, err)
 				}
 			} else if _, err := hold.Exec(ctx, "SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))", sourceDeadline.Add(-70*time.Millisecond)); err != nil {
@@ -858,6 +881,12 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				AND NOT EXISTS(SELECT FROM session_auth.preauth WHERE account=$1)
 				AND NOT EXISTS(SELECT FROM session_auth.browser_session WHERE account=$1)`, account.user.ID).Scan(&noAuthority); err != nil || !noAuthority {
 				t.Fatalf("stale login committed authority: %v", err)
+			}
+			if spec.passkey && spec.name != "credential_removed" {
+				var signCount int64
+				if err := f.pool.QueryRow(ctx, "SELECT sign_count FROM webauthn_credentials WHERE id=$1", credID).Scan(&signCount); err != nil || signCount != 0 {
+					t.Fatalf("denied passkey login advanced sign_count: %d, %v", signCount, err)
+				}
 			}
 		})
 	}
@@ -1207,5 +1236,533 @@ func TestSQLSessionConcurrentActorChangeIntegration(t *testing.T) {
 				t.Fatal("denied actor renewed idle", err)
 			}
 		})
+	}
+}
+
+type sqlAssertionSpec struct {
+	rpidHash    []byte
+	origin      string
+	crossOrigin bool
+	topOrigin   string
+	ceremony    string
+	challenge   string
+	flags       byte
+	counter     uint32
+	wireID      string
+	rawID       []byte
+	userHandle  []byte
+	signingKey  *ecdsa.PrivateKey
+	forgedUVBit bool
+}
+
+func buildCustomSQLAssertion(t *testing.T, auth *signupAuthenticator, options *protocol.CredentialAssertion, mutate func(*sqlAssertionSpec)) []byte {
+	t.Helper()
+	enc := base64.RawURLEncoding.EncodeToString
+	rpHash := sha256.Sum256([]byte("identity.example"))
+	spec := sqlAssertionSpec{
+		rpidHash:   append([]byte(nil), rpHash[:]...),
+		origin:     auth.origin,
+		ceremony:   string(protocol.AssertCeremony),
+		challenge:  enc(options.Response.Challenge),
+		flags:      0x05,
+		counter:    1,
+		wireID:     enc(auth.id),
+		rawID:      append([]byte(nil), auth.id...),
+		userHandle: append([]byte(nil), auth.handle...),
+		signingKey: auth.key,
+	}
+	if mutate != nil {
+		mutate(&spec)
+	}
+	cd := map[string]any{
+		"type":        spec.ceremony,
+		"challenge":   spec.challenge,
+		"origin":      spec.origin,
+		"crossOrigin": spec.crossOrigin,
+	}
+	if spec.topOrigin != "" {
+		cd["topOrigin"] = spec.topOrigin
+	}
+	clientData, err := json.Marshal(cd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeAuthData := func(flags byte) []byte {
+		var buf bytes.Buffer
+		buf.Write(spec.rpidHash)
+		buf.WriteByte(flags)
+		var countBuf [4]byte
+		binary.BigEndian.PutUint32(countBuf[:], spec.counter)
+		buf.Write(countBuf[:])
+		return buf.Bytes()
+	}
+	signedFlags := spec.flags
+	if spec.forgedUVBit {
+		signedFlags = 0x01
+		spec.flags = 0x05
+	}
+	sentAuthData := makeAuthData(spec.flags)
+	signedAuthData := makeAuthData(signedFlags)
+	clientHash := sha256.Sum256(clientData)
+	digest := sha256.Sum256(append(bytes.Clone(signedAuthData), clientHash[:]...))
+	sig, err := ecdsa.SignASN1(rand.Reader, spec.signingKey, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"id":    spec.wireID,
+		"rawId": enc(spec.rawID),
+		"type":  "public-key",
+		"response": map[string]any{
+			"clientDataJSON":    enc(clientData),
+			"authenticatorData": enc(sentAuthData),
+			"signature":         enc(sig),
+			"userHandle":        enc(spec.userHandle),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	// Confirm the empty real-hardware allowlist and empty metadata snapshot:
+	// ordinary T18 authentication must not depend on privileged hardware metadata.
+	var privMetaCount, privProfileCount int
+	if err := f.pool.QueryRow(f.ctx, "SELECT (SELECT count(*) FROM privileged_auth.metadata), (SELECT count(*) FROM privileged_auth.profile)").Scan(&privMetaCount, &privProfileCount); err != nil || privMetaCount != 0 || privProfileCount != 0 {
+		t.Fatalf("expected empty privileged hardware metadata/profile tables: meta=%d profile=%d err=%v", privMetaCount, privProfileCount, err)
+	}
+	dsn, _, id := sessionRoleFixture(t, f)
+	openReplica := func() *Server {
+		p, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(p.Close)
+		s := sqlReplica(t, f, p, nil)
+		s.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: f.cipher.Decrypt}
+		return New(s.cfg, s.logger, s.deps)
+	}
+	one, two := openReplica(), openReplica()
+	passkeys := &realPasswordFixture{realLoginFixture: f}
+
+	ordinary := f.account(t, "passkey_only", false)
+	ordinaryAuth := passkeys.authenticator(t, ordinary)
+	otherOrdinary := f.account(t, "passkey_only", false)
+	otherAuth := passkeys.authenticator(t, otherOrdinary)
+	mfaAccount := f.account(t, "dual", true)
+	mfaAuth := passkeys.authenticator(t, mfaAccount)
+
+	startOptions := func(replica *Server, browser *portalTestClient) *protocol.CredentialAssertion {
+		t.Helper()
+		r := sqlRequest(t, replica, browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+		var options protocol.CredentialAssertion
+		if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &options) != nil {
+			t.Fatalf("generate-options failed: %d %s", r.Code, r.Body.String())
+		}
+		if options.Response.UserVerification != protocol.VerificationRequired {
+			t.Fatalf("options UV = %q, want required", options.Response.UserVerification)
+		}
+		return &options
+	}
+
+	// Zero-to-zero counter succeeds across two replicas (start on replica 1, finish on replica 2).
+	opts := startOptions(one, f.browser)
+	r := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
+		s.counter = 0
+	}), nil, "", false)
+	if r.Code != http.StatusNoContent || r.Header().Get("X-Portal-Subject") != ordinary.user.ID.String() || len(r.Result().Cookies()) != 1 {
+		t.Fatalf("zero-counter actual-UV passkey failed: %d %s", r.Code, r.Body.String())
+	}
+	cookie := r.Result().Cookies()[0]
+	sid := r.Header().Get(portalSessionHeader)
+	if head := sqlRequest(t, one, f.browser, "HEAD", "/api/v1/users/me", nil, cookie, sid, false); head.Code != http.StatusOK {
+		t.Fatalf("cross-replica normal session rejected: %d", head.Code)
+	}
+	var passkeyEvidence int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM session_auth.primary_evidence p JOIN session_auth.browser_session s USING(attempt_id,account)
+		WHERE p.account=$1 AND p.category='ordinary' AND p.method='passkey' AND p.uv AND p.credential_ref IS NOT NULL`, ordinary.user.ID).Scan(&passkeyEvidence); err != nil || passkeyEvidence != 1 {
+		t.Fatalf("missing committed passkey primary evidence: %d %v", passkeyEvidence, err)
+	}
+
+	// Increasing counter succeeds and updates stored sign_count; equal or regressed counter fails as cloned.
+	opts = startOptions(one, f.browser)
+	r = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
+		s.counter = 5
+	}), nil, "", false)
+	if r.Code != http.StatusNoContent {
+		t.Fatalf("counter=5 passkey failed: %d", r.Code)
+	}
+	for _, badCounter := range []uint32{5, 4, 0} {
+		opts = startOptions(one, f.browser)
+		r = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
+			s.counter = badCounter
+		}), nil, "", false)
+		requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
+	}
+
+	// Foreign browser JKT is denied without consuming the original browser's live challenge.
+	foreignBrowser := newPortalTestClient(t, f.browser.origin)
+	opts = startOptions(one, f.browser)
+	validBody := buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) { s.counter = 6 })
+	requireLoginHTTPDenial(t, sqlRequest(t, two, foreignBrowser, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false), http.StatusUnauthorized)
+	if r = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false); r.Code != http.StatusNoContent {
+		t.Fatalf("foreign browser burned original challenge: %d", r.Code)
+	}
+	// Replay of the consumed challenge fails cleanly.
+	requireLoginHTTPDenial(t, sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false), http.StatusUnauthorized)
+
+	// Full protocol negative matrix on a fresh account so committed rows and sign_count stay strictly zero.
+	target := f.account(t, "passkey_only", false)
+	targetAuth := passkeys.authenticator(t, target)
+	wrongKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongRP := sha256.Sum256([]byte("other.example"))
+	for _, tc := range []struct {
+		name   string
+		mutate func(*sqlAssertionSpec)
+	}{
+		{"up_only", func(s *sqlAssertionSpec) { s.flags = 0x01 }},
+		{"uv_without_up", func(s *sqlAssertionSpec) { s.flags = 0x04 }},
+		{"backup_state_without_eligibility", func(s *sqlAssertionSpec) { s.flags = 0x15 }},
+		{"forged_uv_flag", func(s *sqlAssertionSpec) { s.forgedUVBit = true }},
+		{"wrong_signing_key", func(s *sqlAssertionSpec) { s.signingKey = wrongKey }},
+		{"all_zero_rpid_hash", func(s *sqlAssertionSpec) { s.rpidHash = make([]byte, 32) }},
+		{"wrong_rpid_hash", func(s *sqlAssertionSpec) { s.rpidHash = wrongRP[:] }},
+		{"wrong_origin", func(s *sqlAssertionSpec) { s.origin = "https://phishing.example" }},
+		{"noncanonical_origin_slash", func(s *sqlAssertionSpec) { s.origin = targetAuth.origin + "/" }},
+		{"cross_origin_true", func(s *sqlAssertionSpec) { s.crossOrigin = true }},
+		{"top_origin_set", func(s *sqlAssertionSpec) { s.topOrigin = "https://embed.example" }},
+		{"wrong_ceremony_type", func(s *sqlAssertionSpec) { s.ceremony = string(protocol.CreateCeremony) }},
+		{"substituted_challenge", func(s *sqlAssertionSpec) {
+			s.challenge = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
+		}},
+		{"noncanonical_padded_challenge", func(s *sqlAssertionSpec) { s.challenge = s.challenge + "=" }},
+		{"noncanonical_wire_id", func(s *sqlAssertionSpec) {
+			s.wireID = base64.RawURLEncoding.EncodeToString(append(bytes.Clone(s.rawID), 0x01))
+		}},
+		{"wrong_account_credential", func(s *sqlAssertionSpec) {
+			s.rawID = otherAuth.id
+			s.wireID = base64.RawURLEncoding.EncodeToString(otherAuth.id)
+			s.signingKey = otherAuth.key
+		}},
+		{"wrong_user_handle", func(s *sqlAssertionSpec) { s.userHandle = otherAuth.handle }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := startOptions(one, f.browser)
+			res := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, targetAuth, o, tc.mutate), nil, "", false)
+			requireLoginHTTPDenial(t, res, http.StatusUnauthorized)
+		})
+	}
+	var targetSessions, targetSignCount int64
+	if err := f.pool.QueryRow(f.ctx, "SELECT (SELECT count(*) FROM session_auth.browser_session WHERE account=$1), (SELECT sign_count FROM webauthn_credentials WHERE id=$2)", target.user.ID, targetAuth.id).Scan(&targetSessions, &targetSignCount); err != nil || targetSessions != 0 || targetSignCount != 0 {
+		t.Fatalf("protocol denials leaked session or counter: sessions=%d sign_count=%d err=%v", targetSessions, targetSignCount, err)
+	}
+
+	// Revoked/deleted credential is denied.
+	if _, err := f.pool.Exec(f.ctx, "DELETE FROM webauthn_credentials WHERE id=$1", targetAuth.id); err != nil {
+		t.Fatal(err)
+	}
+	opts = startOptions(one, f.browser)
+	requireLoginHTTPDenial(t, sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, targetAuth, opts, nil), nil, "", false), http.StatusUnauthorized)
+
+	// MFA-required passkey returns bounded preauth only; missing/disabled/invalid MFA yields no normal session.
+	opts = startOptions(one, f.browser)
+	mfaResp := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, nil), nil, "", false)
+	var preauth struct {
+		Status string `json:"status"`
+		Handle string `json:"preauthentication"`
+	}
+	if mfaResp.Code != http.StatusOK || json.Unmarshal(mfaResp.Body.Bytes(), &preauth) != nil || preauth.Status != "mfa_required" || preauth.Handle == "" || len(mfaResp.Result().Cookies()) != 0 {
+		t.Fatalf("MFA passkey did not return bounded preauth only: %d %s", mfaResp.Code, mfaResp.Body.String())
+	}
+	// No factor_generation yet -> cannot become a normal session.
+	mfaComplete := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
+	if mfaComplete.Code == http.StatusNoContent || len(mfaComplete.Result().Cookies()) != 0 {
+		t.Fatalf("missing MFA factor generation produced normal session: %d", mfaComplete.Code)
+	}
+	// Disabled factor_generation -> still no normal session.
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO session_auth.factor_generation(account,generation,enabled) VALUES($1,1,false)", mfaAccount.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	opts = startOptions(one, f.browser)
+	mfaResp = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, func(s *sqlAssertionSpec) { s.counter = 2 }), nil, "", false)
+	if mfaResp.Code != http.StatusOK || json.Unmarshal(mfaResp.Body.Bytes(), &preauth) != nil {
+		t.Fatalf("second MFA passkey preauth failed: %d", mfaResp.Code)
+	}
+	mfaComplete = sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
+	if mfaComplete.Code == http.StatusNoContent || len(mfaComplete.Result().Cookies()) != 0 {
+		t.Fatalf("disabled MFA factor generation produced normal session: %d", mfaComplete.Code)
+	}
+	// Enabled factor_generation but wrong TOTP code -> 401 and no session.
+	if _, err := f.pool.Exec(f.ctx, "UPDATE session_auth.factor_generation SET enabled=true WHERE account=$1", mfaAccount.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	opts = startOptions(one, f.browser)
+	mfaResp = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, func(s *sqlAssertionSpec) { s.counter = 3 }), nil, "", false)
+	if mfaResp.Code != http.StatusOK || json.Unmarshal(mfaResp.Body.Bytes(), &preauth) != nil {
+		t.Fatalf("third MFA passkey preauth failed: %d", mfaResp.Code)
+	}
+	requireLoginHTTPDenial(t, sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": "000000"})), nil, "", false), http.StatusUnauthorized)
+	// Missing encrypted TOTP secret -> no normal session.
+	if _, err := f.pool.Exec(f.ctx, "UPDATE users SET mfa_totp_secret_encrypted=NULL WHERE id=$1", mfaAccount.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	mfaComplete = sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
+	if mfaComplete.Code == http.StatusNoContent || len(mfaComplete.Result().Cookies()) != 0 {
+		t.Fatalf("missing encrypted TOTP secret produced normal session: %d", mfaComplete.Code)
+	}
+	var mfaSessions int
+	if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", mfaAccount.user.ID).Scan(&mfaSessions); err != nil || mfaSessions != 0 {
+		t.Fatalf("incomplete MFA created normal session: %d %v", mfaSessions, err)
+	}
+
+	// Privileged role, former governed (no role), and pending governed enrollment are all excluded from ordinary T18 auth.
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO roles(id,description) VALUES('t18_matrix_admin','fixture') ON CONFLICT DO NOTHING"); err != nil {
+		t.Fatal(err)
+	}
+	roleAcct := f.account(t, "dual", false)
+	roleAuth := passkeys.authenticator(t, roleAcct)
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO user_roles(user_id,role_id) VALUES($1,'t18_matrix_admin')", roleAcct.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	formerAcct := f.account(t, "dual", false)
+	formerAuth := passkeys.authenticator(t, formerAcct)
+	if _, err := f.pool.Exec(f.ctx, "SELECT privileged_auth.enter_governance(id,auth_version) FROM users WHERE id=$1", formerAcct.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	enrollAcct := f.account(t, "dual", false)
+	enrollAuth := passkeys.authenticator(t, enrollAcct)
+	if _, err := f.pool.Exec(f.ctx, "SELECT privileged_auth.enter_governance(id,auth_version) FROM users WHERE id=$1", enrollAcct.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("t18-pending-enrollment-fixture"))
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO privileged_auth.enrollment(
+		operation,account,role_id,version,policy_revision,contact_channel,contact_digest,
+		operator_login,operator,audit_subject,workload,authorization_hash,opened,deadline)
+		SELECT $1,id,'support',auth_version,1,'email',$2,'fixture_operator',$3,'identity.privileged.enrollment','fixture',$4,clock_timestamp(),clock_timestamp()+interval '10 minutes'
+		FROM users WHERE id=$5`, uuid.New(), digest[:], uuid.New(), digest[:], enrollAcct.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, excluded := range []struct {
+		label string
+		acct  realLoginAccount
+		auth  *signupAuthenticator
+	}{
+		{"privileged_role", roleAcct, roleAuth},
+		{"former_governed", formerAcct, formerAuth},
+		{"pending_governed_enrollment", enrollAcct, enrollAuth},
+	} {
+		t.Run("excluded_"+excluded.label, func(t *testing.T) {
+			pw := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": excluded.acct.name, "password": excluded.acct.secret})), nil, "", false)
+			requireLoginHTTPDenial(t, pw, http.StatusUnauthorized)
+			o := startOptions(one, f.browser)
+			pk := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, o, nil), nil, "", false)
+			requireLoginHTTPDenial(t, pk, http.StatusUnauthorized)
+			var n int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", excluded.acct.user.ID).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("excluded account %s received ordinary session: %d %v", excluded.label, n, err)
+			}
+		})
+	}
+
+	// Retired contact-only login endpoints stay unmounted (404) and recovery/arbitrary cookies cannot obtain normal authority.
+	for _, retired := range []string{"/api/v1/auth/login/code/request", "/api/v1/auth/login/code/verify"} {
+		res := sqlRequest(t, one, f.browser, "POST", retired, []byte(`{}`), nil, "", false)
+		if res.Code != http.StatusNotFound || len(res.Result().Cookies()) != 0 {
+			t.Fatalf("retired contact route %s returned %d", retired, res.Code)
+		}
+	}
+	fakeRecoveryCookie := &http.Cookie{Name: session.DefaultCookieName, Value: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32)), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	if res := sqlRequest(t, one, f.browser, "GET", "/api/v1/users/me", nil, fakeRecoveryCookie, "", false); res.Code != http.StatusUnauthorized {
+		t.Fatalf("non-primary cookie accepted on /users/me: %d", res.Code)
+	}
+}
+
+type preauthCommitArmTracer struct {
+	armed *atomic.Bool
+}
+
+func (t *preauthCommitArmTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(q.SQL, "INSERT INTO session_auth.preauth") {
+		t.armed.Store(true)
+	}
+	return ctx
+}
+
+func (*preauthCommitArmTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestSQLPasskeyAndPreauthUnknownCommitIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	dsn, _, id := sessionRoleFixture(t, f)
+	seed, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := seed.Config()
+	seed.Close()
+	helperPool, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(helperPool.Close)
+	starter := sqlReplica(t, f, helperPool, nil)
+	passkeys := &realPasswordFixture{realLoginFixture: f}
+
+	t.Run("passkey_normal_unknown_commit", func(t *testing.T) {
+		for _, committed := range []bool{false, true} {
+			acct := f.account(t, "passkey_only", false)
+			auth := passkeys.authenticator(t, acct)
+			cfg := base.Copy()
+			var armed atomic.Bool
+			dial := cfg.ConnConfig.DialFunc
+			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &lostCommitConn{Conn: conn, arm: &armed, committed: committed}, nil
+			}
+			p, err := pgxpool.NewWithConfig(f.ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Ping(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			api := sqlReplica(t, f, p, func(context.Context, pgx.Tx, session.FreshLogin) error { armed.Store(true); return nil })
+			start := sqlRequest(t, starter, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+			var options protocol.CredentialAssertion
+			if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &options) != nil {
+				t.Fatalf("options failed: %d", start.Code)
+			}
+			r := sqlRequest(t, api, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, auth, &options, nil), nil, "", false)
+			p.Close()
+			if armed.Load() || r.Code != http.StatusServiceUnavailable || !strings.Contains(r.Body.String(), "unknown") || len(r.Result().Cookies()) != 0 || r.Header().Get(portalSessionHeader) != "" || r.Header().Get("X-Portal-Subject") != "" {
+				t.Fatalf("passkey unknown commit committed=%v: armed=%v status=%d body=%s", committed, armed.Load(), r.Code, r.Body.String())
+			}
+			var n int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", acct.user.ID).Scan(&n); err != nil || (committed && n != 1) || (!committed && n != 0) {
+				t.Fatalf("passkey commit witness mismatch committed=%v count=%d err=%v", committed, n, err)
+			}
+		}
+	})
+
+	t.Run("preauth_unknown_commit", func(t *testing.T) {
+		for _, committed := range []bool{false, true} {
+			acct := f.account(t, "password", true)
+			cfg := base.Copy()
+			var armed atomic.Bool
+			cfg.ConnConfig.Tracer = &preauthCommitArmTracer{armed: &armed}
+			dial := cfg.ConnConfig.DialFunc
+			cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &lostCommitConn{Conn: conn, arm: &armed, committed: committed}, nil
+			}
+			p, err := pgxpool.NewWithConfig(f.ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Ping(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			api := sqlReplica(t, f, p, nil)
+			r := sqlRequest(t, api, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false)
+			p.Close()
+			if armed.Load() || r.Code != http.StatusServiceUnavailable || !strings.Contains(r.Body.String(), "unknown") || strings.Contains(r.Body.String(), "preauthentication") || len(r.Result().Cookies()) != 0 {
+				t.Fatalf("preauth unknown commit committed=%v: armed=%v status=%d body=%s", committed, armed.Load(), r.Code, r.Body.String())
+			}
+			var n int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.preauth WHERE account=$1", acct.user.ID).Scan(&n); err != nil || (committed && n != 1) || (!committed && n != 0) {
+				t.Fatalf("preauth commit witness mismatch committed=%v count=%d err=%v", committed, n, err)
+			}
+		}
+	})
+}
+
+func TestSQLPrimaryRedisAndDatabaseOutageIntegration(t *testing.T) {
+	f := newRealLoginFixture(t, false, false)
+	dsn, _, id := sessionRoleFixture(t, f)
+	var writable atomic.Bool
+	writable.Store(true)
+	id.Fence = func(context.Context) error {
+		if !writable.Load() {
+			return session.ErrStoreUnavailable
+		}
+		return nil
+	}
+	p1, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p1.Close)
+	p2, err := session.OpenSessionPrimary(f.ctx, dsn, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p2.Close)
+	one, two := sqlReplica(t, f, p1, nil), sqlReplica(t, f, p2, nil)
+	passkeys := &realPasswordFixture{realLoginFixture: f}
+	acct := f.account(t, "dual", false)
+	auth := passkeys.authenticator(t, acct)
+
+	// Seed forged/corrupt Redis entries and then close the Redis client:
+	// PostgreSQL remains sole authority and Redis outage/corruption cannot affect ordinary T18 auth.
+	forgedCookieVal := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x77}, 32))
+	forgedDigest := sha256.Sum256([]byte(forgedCookieVal))
+	if err := f.client.HSet(f.ctx, "identity:session:v1:token:"+base64.RawURLEncoding.EncodeToString(forgedDigest[:]),
+		"id", uuid.NewString(), "user_id", acct.user.ID.String(), "kind", "normal").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Set(f.ctx, "webauthn:challenge:v1:forged", "corrupt-not-json", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.client.Close()
+
+	forgedCookie := &http.Cookie{Name: session.DefaultCookieName, Value: forgedCookieVal, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	if res := sqlRequest(t, one, f.browser, "GET", "/api/v1/users/me", nil, forgedCookie, "", false); res.Code != http.StatusUnauthorized {
+		t.Fatalf("forged Redis session admitted: %d", res.Code)
+	}
+	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent || len(res.Result().Cookies()) != 1 {
+		t.Fatalf("password login failed with Redis down: %d", res.Code)
+	}
+	start := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+	var options protocol.CredentialAssertion
+	if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &options) != nil {
+		t.Fatalf("passkey options failed with Redis down: %d", start.Code)
+	}
+	if res := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, auth, &options, func(s *sqlAssertionSpec) { s.counter = 1 }), nil, "", false); res.Code != http.StatusNoContent || len(res.Result().Cookies()) != 1 {
+		t.Fatalf("passkey verify failed with Redis down: %d", res.Code)
+	}
+
+	// Withdraw PostgreSQL primary fence: both password and passkey must fail closed with 503.
+	writable.Store(false)
+	outagePW := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false)
+	if outagePW.Code != http.StatusServiceUnavailable || len(outagePW.Result().Cookies()) != 0 {
+		t.Fatalf("password login did not fail closed on DB outage: %d", outagePW.Code)
+	}
+	outagePK := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+	if outagePK.Code != http.StatusServiceUnavailable || len(outagePK.Result().Cookies()) != 0 {
+		t.Fatalf("passkey login did not fail closed on DB outage: %d", outagePK.Code)
+	}
+
+	// Restore PostgreSQL primary fence: both password and passkey recover cleanly.
+	writable.Store(true)
+	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent {
+		t.Fatalf("password login failed after DB recovery: %d", res.Code)
+	}
+	start = sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+	if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &options) != nil {
+		t.Fatalf("passkey options failed after DB recovery: %d", start.Code)
+	}
+	if res := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, auth, &options, func(s *sqlAssertionSpec) { s.counter = 2 }), nil, "", false); res.Code != http.StatusNoContent {
+		t.Fatalf("passkey verify failed after DB recovery: %d", res.Code)
 	}
 }

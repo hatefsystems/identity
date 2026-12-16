@@ -123,7 +123,7 @@ func (s *Service) Password(ctx context.Context, name, secret, jkt, ip string) (R
 		lookupErr = err
 	}
 	var stored *string
-	if lookupErr == nil && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned {
+	if lookupErr == nil && secret != "" && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned {
 		stored = user.PasswordHash
 	}
 	matched, err := verifyLoginPassword(ctx, secret, stored)

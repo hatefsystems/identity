@@ -64,18 +64,24 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		}
 		q := db.New(tx)
 		p := db.BeginSessionAttemptParams{AttemptID: id, RequestHash: hash, Flow: "decoy", PolicyRevision: session.SQLPolicyRevision, Key: key, Binding: hash}
-		if user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned && user.PasswordHash != nil {
-			p.Flow = "password"
-			account = uuid.NullUUID{UUID: user.ID, Valid: true}
-			p.Account = account
-			p.Version = &user.AuthVersion
-			normalized, err := s.Usernames.NormalizeLookup(name)
+		if secret != "" && user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned && user.PasswordHash != nil {
+			privileged, err := q.UserHasPrivilegedRole(ctx, user.ID)
 			if err != nil {
 				return err
 			}
-			binding := normalized.Key()
-			usernameBinding = binding[:]
-			p.Binding = usernameBinding
+			if !privileged {
+				p.Flow = "password"
+				account = uuid.NullUUID{UUID: user.ID, Valid: true}
+				p.Account = account
+				p.Version = &user.AuthVersion
+				normalized, err := s.Usernames.NormalizeLookup(name)
+				if err != nil {
+					return err
+				}
+				binding := normalized.Key()
+				usernameBinding = binding[:]
+				p.Binding = usernameBinding
+			}
 		}
 		p.Opened, err = q.SessionDecisionTime(ctx)
 		if err != nil {

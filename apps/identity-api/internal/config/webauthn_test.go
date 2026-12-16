@@ -55,8 +55,8 @@ func TestLoadWebAuthnDevelopmentDefaults(t *testing.T) {
 	if cfg.ChallengeTTL != 5*time.Minute {
 		t.Errorf("ChallengeTTL = %v, want %v", cfg.ChallengeTTL, 5*time.Minute)
 	}
-	if cfg.UserVerification != "preferred" {
-		t.Errorf("UserVerification = %q, want %q", cfg.UserVerification, "preferred")
+	if cfg.UserVerification != "required" {
+		t.Errorf("UserVerification = %q, want %q", cfg.UserVerification, "required")
 	}
 }
 
@@ -286,22 +286,20 @@ func TestLoadWebAuthnChallengeTTLBounds(t *testing.T) {
 }
 
 func TestLoadWebAuthnUserVerificationValues(t *testing.T) {
-	for _, uv := range []string{"required", "preferred", "discouraged"} {
-		t.Run("accepts "+uv, func(t *testing.T) {
-			clearWebAuthnEnv(t)
-			t.Setenv(EnvWebAuthnUserVerification, uv)
+	t.Run("accepts required", func(t *testing.T) {
+		clearWebAuthnEnv(t)
+		t.Setenv(EnvWebAuthnUserVerification, "required")
 
-			cfg, err := LoadWebAuthn("development")
-			if err != nil {
-				t.Fatalf("LoadWebAuthn(%q): %v", uv, err)
-			}
-			if cfg.UserVerification != uv {
-				t.Errorf("UserVerification = %q, want %q", cfg.UserVerification, uv)
-			}
-		})
-	}
+		cfg, err := LoadWebAuthn("development")
+		if err != nil {
+			t.Fatalf("LoadWebAuthn(required): %v", err)
+		}
+		if cfg.UserVerification != "required" {
+			t.Errorf("UserVerification = %q, want required", cfg.UserVerification)
+		}
+	})
 
-	for _, uv := range []string{"Required", "yes", "true", "none"} {
+	for _, uv := range []string{"preferred", "discouraged", "Required", "yes", "true", "none"} {
 		t.Run("rejects "+uv, func(t *testing.T) {
 			clearWebAuthnEnv(t)
 			t.Setenv(EnvWebAuthnUserVerification, uv)

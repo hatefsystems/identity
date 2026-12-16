@@ -38,7 +38,8 @@ func challengeDigest(challenge string) ([]byte, error) {
 // Save persists the verifier context before returning options.
 func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingChallenge) error {
 	proof := dpop.ProofFromContext(ctx)
-	if s.Admission == nil || proof == nil || proof.JKT != pc.DPoPJKT || pc.Session.RelyingPartyID != s.RPID {
+	if s.Admission == nil || proof == nil || proof.JKT != pc.DPoPJKT ||
+		pc.Session.RelyingPartyID != s.RPID || pc.Session.UserVerification != protocol.VerificationRequired {
 		return ErrInvalidChallenge
 	}
 	binding, _, err := encodePendingChallenge(challenge, pc, time.Now())
@@ -79,10 +80,19 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 		if e != nil {
 			return e
 		}
-		if src.Account.Valid && (u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != pc.AuthVersion) {
-			return ErrAccountNotActive
-		}
 		q := db.New(tx)
+		if src.Account.Valid {
+			if u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != pc.AuthVersion {
+				return ErrAccountNotActive
+			}
+			privileged, e := q.UserHasPrivilegedRole(ctx, u.ID)
+			if e != nil {
+				return e
+			}
+			if privileged {
+				return ErrAccountNotActive
+			}
+		}
 		opened, e := q.SessionDecisionTime(ctx)
 		if e != nil {
 			return e
@@ -118,7 +128,7 @@ func (*SQLChallenges) Take(context.Context, string, ChallengeBinding) (PendingCh
 // FinishSQLLogin reserves the source before verifying the assertion and committing its disposition.
 func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQLAuthority, meta session.Metadata) (session.SQLDelivery, error) {
 	store, ok := s.challenges.(*SQLChallenges)
-	if !ok || a == nil {
+	if !ok || store.Admission == nil || a == nil {
 		return session.SQLDelivery{}, ErrChallengeStoreUnavailable
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
@@ -166,7 +176,8 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		if e != nil {
 			return e
 		}
-		if !bytes.Equal(row.ChallengeHash, digest) || pending.DPoPJKT != jkt || !isLoginFlow(pending.Flow) || pending.Session.RelyingPartyID != store.RPID {
+		if !bytes.Equal(row.ChallengeHash, digest) || pending.DPoPJKT != jkt || !isLoginFlow(pending.Flow) ||
+			pending.Session.RelyingPartyID != store.RPID || pending.Session.UserVerification != protocol.VerificationRequired {
 			return ErrInvalidChallenge
 		}
 		return session.CheckDecisionDeadlineTx(ctx, tx, row.Deadline.Time)

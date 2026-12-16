@@ -41,7 +41,7 @@ const (
 	defaultDevWebAuthnOrigin  = "http://localhost:8080"
 	defaultWebAuthnRPName     = "Hatef Identity"
 	defaultWebAuthnChallenge  = 5 * time.Minute
-	defaultWebAuthnUserVerify = "preferred"
+	defaultWebAuthnUserVerify = "required"
 
 	// defaultWebAuthnResidentKey requires a discoverable credential at
 	// registration, because usernameless login — the primary secure path
@@ -155,11 +155,9 @@ func LoadWebAuthn(environment string) (WebAuthnConfig, error) {
 		}
 	}
 
-	switch cfg.UserVerification {
-	case "required", "preferred", "discouraged":
-	default:
+	if cfg.UserVerification != "required" {
 		return WebAuthnConfig{}, fmt.Errorf(
-			"config: %s %q must be one of required, preferred, discouraged",
+			"config: %s %q must be required",
 			EnvWebAuthnUserVerification, cfg.UserVerification)
 	}
 
