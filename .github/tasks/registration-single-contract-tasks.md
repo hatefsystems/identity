@@ -1158,6 +1158,20 @@ requirements still apply.
 | Documentation updates           | T18A-D01: update API/client/threat enumeration claims and verified-email intention, retain no universal constant-time/O(1) guarantee.                               |
 | Completion criteria             | T18A-C01: GATE01/GATE02/GATE03 with key-count/length population evidence and residual browser risk review.                                                          |
 
+On 2026-12-16 the owner approved the [limited T18A dependency exception](../../docs/security-testing-and-readiness.md#approved-limited-t18a-dormant-foundation-handoff),
+conditional on successful T18 technical acceptance, merge of PR #27, and
+successful post-merge CI on `main`. Development that later uses it is
+restricted to owned disposable services and synthetic data, ordinary SQL
+authority, original browser binding, and required independent MFA. Assessment
+F03 named-passkey credential-inventory enumeration remediation remains an
+explicit T18A requirement. Privileged and former governed accounts stay
+ineligible, and the real-hardware allowlist stays empty. T18-C01, T17A-C01,
+T17-C01, T16A-C01, and T41A-C01 stay open wherever independent acceptance
+remains outstanding. T27 stays enforced and T41C stays blocked. Production
+activation remains unauthorized, and outstanding dependency-security findings
+remain in force. Separate owner authorization is required before merging PR #27
+or starting T18A implementation.
+
 ### T19
 
 | Section                         | Requirement                                                                                                                                                      |
