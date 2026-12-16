@@ -20,9 +20,12 @@ invariants, not claims of implemented controls. This document owns current-sourc
 findings; the policy owns the target and standards applicability. Application work
 requires separate owner approval. T12 username claim is excluded.
 
-The contact-primary portion of F04 below describes the historical source.
+The contact-primary and ordinary passkey portions of F04 below describe the
+historical source.
 [T20 readiness](security-testing-and-readiness.md#t20-contact-ownership-without-login)
-tracks retirement and its evidence separately from T18's passkey policy.
+tracks contact-login retirement and
+[T18 readiness](security-testing-and-readiness.md#t18-ordinary-primary-authentication)
+tracks ordinary password and actual-UV passkey enforcement.
 
 ## Findings
 

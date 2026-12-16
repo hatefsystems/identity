@@ -1631,3 +1631,64 @@ remains outstanding. T27 stays enforced and T41C stays blocked. Production
 activation restrictions and outstanding dependency-security findings remain
 in force. A separate owner approval is required before T18 implementation
 starts.
+
+### T18 ordinary primary authentication
+
+T18 completes ordinary-account primary authentication in disposable SQL
+session-authority mode over the verified `main` baseline
+(`fbd82ef9cf925e75b27351baf42e388f6f65dade`, merged PR #26 head
+`fe2f44b74848d6a2afaf2d530028a20ed948c9a9`, post-merge
+[workflow 49155654583](https://github.com/hatefsystems/identity/actions/runs/49155654583)).
+It reuses T04A canonical username normalization and lookup, T15 exact-byte
+Argon2id verification and bounded compute admission, CP02/T16A PostgreSQL
+session authority and lock ordering, T17/T17A privileged and former-governed
+exclusions, T20 retired contact-only login routes, and T21/T21A bounded
+preauthentication and MFA foundations.
+
+Implemented contract and boundaries:
+
+- **Username and password:** `POST /api/v1/auth/login` resolves usernames with
+  T04A normalization and verifies password bytes unchanged with T15 Argon2id.
+  Empty passwords, unknown usernames, wrong passwords, missing or unsupported
+  stored hashes, inactive or deleted accounts, privileged role-holders, and
+  former governed accounts all execute dummy/sanitized denial (`401
+  invalid_credentials`) without leaking account or credential state.
+- **Passkey with actual signed UV:** `WEBAUTHN_USER_VERIFICATION` admits only
+  `required`, login options always set `userVerification: "required"`, and
+  server verification independently validates `webauthn.get`, `crossOrigin:
+  false`, absent `topOrigin`, exact configured origin, exact SHA-256 RP ID hash
+  (blocking all-zero AppID fallback), canonical credential ID, canonical
+  challenge, account/handle binding, signature, counter progression (allowing
+  zero-to-zero and rejecting equal/regressed non-zero counters), backup-flag
+  consistency, and actual signed UP and UV before and after signature
+  validation. Ordinary passkey authentication remains independent of T17A
+  privileged hardware metadata and keeps the real-hardware allowlist empty.
+- **PostgreSQL-authoritative decisions and full-policy MFA:** Cryptographic
+  verification executes outside the deciding transaction; positive authority
+  depends on live PostgreSQL state under the existing lock order. Eligible
+  ordinary no-MFA accounts receive a normal session (`204`, `__Host-session`
+  cookie, subject/session headers). Eligible ordinary accounts with required
+  independent MFA receive bounded preauthentication (`200 mfa_required`, no
+  session cookie, original primary evidence/time/browser-key/deadline
+  preserved). Missing, disabled, invalid, or revoked MFA evidence yields no
+  normal session. Unknown commits return `503 outcome_unknown` with no cookie,
+  identity headers, or preauthentication handle. Redis outage, corruption, or
+  forged cache entries never grant or alter ordinary authority.
+- **T18 versus T18A boundary:** T18 covers canonical username/password and
+  discoverable actual-UV passkey sign-in while preserving the existing optional
+  named-passkey verified-email evidence guard. T18A separately owns explicit
+  verified-email identification for login and remediation of the existing named
+  credential-descriptor count and shape signal (assessment F03). T21A/T28B own
+  remaining independent MFA and saved-code completion; T23/T27 restrictions
+  remain unchanged.
+
+| Criterion | Status and scope |
+| --- | --- |
+| T18-F01 | Implemented and verified on disposable services: ordinary username/password and actual-UV passkey logins issue normal authority when no MFA is required and bounded preauthentication when independent MFA is required. |
+| T18-S01 | Implemented and verified: wrong/missing/unsupported primary credentials, UP-only and UV-without-UP assertions, invalid WebAuthn protocol fields, revoked credentials, unknown/stale policy or evidence, retired contact-only routes (`404`), recovery-derived attempts, and privileged/former-governed/pending-enrollment accounts are denied without issuing normal cookies or authority. |
+| T18-U01 | Implemented and verified: exact-byte password, WebAuthn config (`required`-only), WebAuthn protocol/flag/RPIDHash/origin/counter/governance matrix, and recovery-evidence rejection unit tests pass under `-race`. |
+| T18-I01 | Implemented and verified over PostgreSQL across two mounted API replicas with restricted SQL roles, shared T15 verifier and admission budgets, cross-replica issuance/consumption, and empty privileged hardware metadata/allowlist tables. |
+| T18-X01 | Implemented and verified with deterministic PostgreSQL lock waits (`pg_blocking_pids`) covering password removal/rotation, passkey revocation, role promotion (password and passkey), governance entry, MFA enable/disable policy changes, status/revision changes, challenge replay/foreign-JKT isolation, lock-wait expiry, passkey/preauth unknown commits, Redis corruption/outage, and PostgreSQL fence outage/recovery. |
+| T18-B01 | Automated GATE03 browser checks pass in `en` (LTR) and `fa-IR` (RTL) across desktop/mobile viewports and light/dark themes, exercising password autofill and exact-byte paste, keyboard/focus handling, sanitized password failure, explicit passkey cancellation, expired passkey challenge, preserved browser key, bounded MFA continuation, and zero implicit contact fallback. Independent native-device and accessibility acceptance remain separate. |
+| T18-D01 | Authoritative architecture, API, assessment pointers, and readiness documentation updated to reflect actual-UV passkey enforcement, retired contact-only login, and the exact T18/T18A boundary. |
+| T18-C01 | Open for independent native-device, accessibility, qualified Persian review, and deployed-ingress observations. Preserves T17A-C01, T17-C01, T16A-C01, and T41A-C01 open, T27 enforced, T41C blocked, empty real-hardware allowlist, production activation restrictions, and outstanding dependency-security findings. |
