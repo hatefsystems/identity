@@ -1708,6 +1708,5 @@ deadlines, unknown commits, database permissions, and information leakage).
 | Medium | `apps/identity-api/internal/webauthn/service.go:403-413`, `challenge_sql.go:84-95` | In SQL mode, `BeginLogin` propagated `ErrAccountNotActive` from `SQLChallenges.Save` when a non-governed privileged role-holder (or concurrently mutated account) requested named passkey options, returning HTTP `401` instead of a `200` decoy. Fixed by falling back to `beginMockLogin` on `errors.Is(err, ErrAccountNotActive)`, with unit and SQL HTTP regression tests (`TestLoginProtocolVerificationMatrix/named_login_save_ineligible_falls_back_to_mock_decoy` and `TestSQLPasskeyPrimaryMatrixIntegration/excluded_*`). |
 | Low | `apps/identity-api/internal/session/sql_authority.go:200` | `SQLAuthority.eligible` omitted an explicit `u.PrivilegedGoverned` guard ahead of PostgreSQL trigger `session_auth.guard_primary`, which would surface trigger `23514` (`503`) instead of `ErrAccountIneligible` (`401` + `RejectSQLSource`) if reached with a current `auth_version`. Added explicit `u.PrivilegedGoverned` denial in `eligible`. |
 
-No Critical or High vulnerabilities were identified. Informational timing
-margins in `sql_delivery_test.go` and `sql_sessions_integration_test.go` were
-also widened.
+No Critical or High vulnerabilities were identified. An informational deadline
+margin in `sql_delivery_test.go` was also widened.

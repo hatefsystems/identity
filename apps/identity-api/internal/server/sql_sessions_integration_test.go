@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -137,8 +138,16 @@ func sqlReplicaWithChallengeTTL(t *testing.T, f *realLoginFixture, pool *pgxpool
 
 func sqlRequest(t *testing.T, s *Server, browser *portalTestClient, method, path string, body []byte, cookie *http.Cookie, sid string, bootstrap bool) *httptest.ResponseRecorder {
 	t.Helper()
+	return sqlRequestFrom(t, s, browser, "", method, path, body, cookie, sid, bootstrap)
+}
+
+func sqlRequestFrom(t *testing.T, s *Server, browser *portalTestClient, remote, method, path string, body []byte, cookie *http.Cookie, sid string, bootstrap bool) *httptest.ResponseRecorder {
+	t.Helper()
 	send := func(nonce string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		if remote != "" {
+			req.RemoteAddr = remote
+		}
 		browser.prepare(req)
 		if cookie != nil {
 			req.AddCookie(cookie)
@@ -782,7 +791,7 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				credID = authenticator.id
 				startAPI := other
 				if spec.mutation == "" {
-					startAPI = sqlReplicaWithChallengeTTL(t, f, base, nil, 1200*time.Millisecond)
+					startAPI = sqlReplicaWithChallengeTTL(t, f, base, nil, 650*time.Millisecond)
 				}
 				start := sqlRequest(t, startAPI, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
 				var options protocol.CredentialAssertion
@@ -838,7 +847,7 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				if tag, err := hold.Exec(ctx, spec.mutation, args...); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("fixture mutation failed: %v, %v", tag, err)
 				}
-			} else if _, err := hold.Exec(ctx, "SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))", sourceDeadline.Add(-150*time.Millisecond)); err != nil {
+			} else if _, err := hold.Exec(ctx, "SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))", sourceDeadline.Add(-70*time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
 			close(barrier.release)
@@ -1355,22 +1364,28 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	mfaAccount := f.account(t, "dual", true)
 	mfaAuth := passkeys.authenticator(t, mfaAccount)
 
-	startOptions := func(replica *Server, browser *portalTestClient) *protocol.CredentialAssertion {
-		t.Helper()
-		r := sqlRequest(t, replica, browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+	var subnetSeq atomic.Int32
+	nextRemote := func() string {
+		n := subnetSeq.Add(1)
+		return fmt.Sprintf("[2001:db8:%x::1]:12345", n)
+	}
+	startOptions := func(tb *testing.T, replica *Server, browser *portalTestClient, remote string) *protocol.CredentialAssertion {
+		tb.Helper()
+		r := sqlRequestFrom(tb, replica, browser, remote, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
 		var options protocol.CredentialAssertion
 		if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &options) != nil {
-			t.Fatalf("generate-options failed: %d %s", r.Code, r.Body.String())
+			tb.Fatalf("generate-options failed: %d %s", r.Code, r.Body.String())
 		}
 		if options.Response.UserVerification != protocol.VerificationRequired {
-			t.Fatalf("options UV = %q, want required", options.Response.UserVerification)
+			tb.Fatalf("options UV = %q, want required", options.Response.UserVerification)
 		}
 		return &options
 	}
 
 	// Zero-to-zero counter succeeds across two replicas (start on replica 1, finish on replica 2).
-	opts := startOptions(one, f.browser)
-	r := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
+	remote := nextRemote()
+	opts := startOptions(t, one, f.browser, remote)
+	r := sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
 		s.counter = 0
 	}), nil, "", false)
 	if r.Code != http.StatusNoContent || r.Header().Get("X-Portal-Subject") != ordinary.user.ID.String() || len(r.Result().Cookies()) != 1 {
@@ -1378,7 +1393,7 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	}
 	cookie := r.Result().Cookies()[0]
 	sid := r.Header().Get(portalSessionHeader)
-	if head := sqlRequest(t, one, f.browser, "HEAD", "/api/v1/users/me", nil, cookie, sid, false); head.Code != http.StatusOK {
+	if head := sqlRequestFrom(t, one, f.browser, remote, "HEAD", "/api/v1/users/me", nil, cookie, sid, false); head.Code != http.StatusOK {
 		t.Fatalf("cross-replica normal session rejected: %d", head.Code)
 	}
 	var passkeyEvidence int
@@ -1388,16 +1403,18 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	}
 
 	// Increasing counter succeeds and updates stored sign_count; equal or regressed counter fails as cloned.
-	opts = startOptions(one, f.browser)
-	r = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
+	remote = nextRemote()
+	opts = startOptions(t, one, f.browser, remote)
+	r = sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
 		s.counter = 5
 	}), nil, "", false)
 	if r.Code != http.StatusNoContent {
 		t.Fatalf("counter=5 passkey failed: %d", r.Code)
 	}
 	for _, badCounter := range []uint32{5, 4, 0} {
-		opts = startOptions(one, f.browser)
-		r = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
+		remote = nextRemote()
+		opts = startOptions(t, one, f.browser, remote)
+		r = sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) {
 			s.counter = badCounter
 		}), nil, "", false)
 		requireLoginHTTPDenial(t, r, http.StatusUnauthorized)
@@ -1405,14 +1422,15 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 
 	// Foreign browser JKT is denied without consuming the original browser's live challenge.
 	foreignBrowser := newPortalTestClient(t, f.browser.origin)
-	opts = startOptions(one, f.browser)
+	remote = nextRemote()
+	opts = startOptions(t, one, f.browser, remote)
 	validBody := buildCustomSQLAssertion(t, ordinaryAuth, opts, func(s *sqlAssertionSpec) { s.counter = 6 })
-	requireLoginHTTPDenial(t, sqlRequest(t, two, foreignBrowser, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false), http.StatusUnauthorized)
-	if r = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false); r.Code != http.StatusNoContent {
+	requireLoginHTTPDenial(t, sqlRequestFrom(t, two, foreignBrowser, remote, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false), http.StatusUnauthorized)
+	if r = sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false); r.Code != http.StatusNoContent {
 		t.Fatalf("foreign browser burned original challenge: %d", r.Code)
 	}
 	// Replay of the consumed challenge fails cleanly.
-	requireLoginHTTPDenial(t, sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false), http.StatusUnauthorized)
+	requireLoginHTTPDenial(t, sqlRequestFrom(t, one, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", validBody, nil, "", false), http.StatusUnauthorized)
 
 	// Full protocol negative matrix on a fresh account so committed rows and sign_count stay strictly zero.
 	target := f.account(t, "passkey_only", false)
@@ -1453,8 +1471,9 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 		{"wrong_user_handle", func(s *sqlAssertionSpec) { s.userHandle = otherAuth.handle }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := startOptions(one, f.browser)
-			res := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, targetAuth, o, tc.mutate), nil, "", false)
+			subRemote := nextRemote()
+			o := startOptions(t, one, f.browser, subRemote)
+			res := sqlRequestFrom(t, two, f.browser, subRemote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, targetAuth, o, tc.mutate), nil, "", false)
 			requireLoginHTTPDenial(t, res, http.StatusUnauthorized)
 		})
 	}
@@ -1467,12 +1486,14 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, "DELETE FROM webauthn_credentials WHERE id=$1", targetAuth.id); err != nil {
 		t.Fatal(err)
 	}
-	opts = startOptions(one, f.browser)
-	requireLoginHTTPDenial(t, sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, targetAuth, opts, nil), nil, "", false), http.StatusUnauthorized)
+	remote = nextRemote()
+	opts = startOptions(t, one, f.browser, remote)
+	requireLoginHTTPDenial(t, sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, targetAuth, opts, nil), nil, "", false), http.StatusUnauthorized)
 
 	// MFA-required passkey returns bounded preauth only; missing/disabled/invalid MFA yields no normal session.
-	opts = startOptions(one, f.browser)
-	mfaResp := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, nil), nil, "", false)
+	remote = nextRemote()
+	opts = startOptions(t, one, f.browser, remote)
+	mfaResp := sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, nil), nil, "", false)
 	var preauth struct {
 		Status string `json:"status"`
 		Handle string `json:"preauthentication"`
@@ -1481,7 +1502,7 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 		t.Fatalf("MFA passkey did not return bounded preauth only: %d %s", mfaResp.Code, mfaResp.Body.String())
 	}
 	// No factor_generation yet -> cannot become a normal session.
-	mfaComplete := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
+	mfaComplete := sqlRequestFrom(t, one, f.browser, remote, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
 	if mfaComplete.Code == http.StatusNoContent || len(mfaComplete.Result().Cookies()) != 0 {
 		t.Fatalf("missing MFA factor generation produced normal session: %d", mfaComplete.Code)
 	}
@@ -1489,12 +1510,13 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, "INSERT INTO session_auth.factor_generation(account,generation,enabled) VALUES($1,1,false)", mfaAccount.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	opts = startOptions(one, f.browser)
-	mfaResp = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, func(s *sqlAssertionSpec) { s.counter = 2 }), nil, "", false)
+	remote = nextRemote()
+	opts = startOptions(t, one, f.browser, remote)
+	mfaResp = sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, func(s *sqlAssertionSpec) { s.counter = 2 }), nil, "", false)
 	if mfaResp.Code != http.StatusOK || json.Unmarshal(mfaResp.Body.Bytes(), &preauth) != nil {
 		t.Fatalf("second MFA passkey preauth failed: %d", mfaResp.Code)
 	}
-	mfaComplete = sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
+	mfaComplete = sqlRequestFrom(t, one, f.browser, remote, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
 	if mfaComplete.Code == http.StatusNoContent || len(mfaComplete.Result().Cookies()) != 0 {
 		t.Fatalf("disabled MFA factor generation produced normal session: %d", mfaComplete.Code)
 	}
@@ -1502,17 +1524,18 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, "UPDATE session_auth.factor_generation SET enabled=true WHERE account=$1", mfaAccount.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	opts = startOptions(one, f.browser)
-	mfaResp = sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, func(s *sqlAssertionSpec) { s.counter = 3 }), nil, "", false)
+	remote = nextRemote()
+	opts = startOptions(t, one, f.browser, remote)
+	mfaResp = sqlRequestFrom(t, two, f.browser, remote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, mfaAuth, opts, func(s *sqlAssertionSpec) { s.counter = 3 }), nil, "", false)
 	if mfaResp.Code != http.StatusOK || json.Unmarshal(mfaResp.Body.Bytes(), &preauth) != nil {
 		t.Fatalf("third MFA passkey preauth failed: %d", mfaResp.Code)
 	}
-	requireLoginHTTPDenial(t, sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": "000000"})), nil, "", false), http.StatusUnauthorized)
+	requireLoginHTTPDenial(t, sqlRequestFrom(t, one, f.browser, remote, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": "000000"})), nil, "", false), http.StatusUnauthorized)
 	// Missing encrypted TOTP secret -> no normal session.
 	if _, err := f.pool.Exec(f.ctx, "UPDATE users SET mfa_totp_secret_encrypted=NULL WHERE id=$1", mfaAccount.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	mfaComplete = sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
+	mfaComplete = sqlRequestFrom(t, one, f.browser, remote, "POST", "/api/v1/auth/login/mfa", []byte(loginHTTPBody(t, map[string]string{"preauthentication": preauth.Handle, "code": realLoginCode(t, mfaAccount)})), nil, "", false)
 	if mfaComplete.Code == http.StatusNoContent || len(mfaComplete.Result().Cookies()) != 0 {
 		t.Fatalf("missing encrypted TOTP secret produced normal session: %d", mfaComplete.Code)
 	}
@@ -1558,20 +1581,21 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 		{"pending_governed_enrollment", enrollAcct, enrollAuth},
 	} {
 		t.Run("excluded_"+excluded.label, func(t *testing.T) {
-			pw := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": excluded.acct.name, "password": excluded.acct.secret})), nil, "", false)
+			subRemote := nextRemote()
+			pw := sqlRequestFrom(t, one, f.browser, subRemote, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": excluded.acct.name, "password": excluded.acct.secret})), nil, "", false)
 			requireLoginHTTPDenial(t, pw, http.StatusUnauthorized)
 			// Named options for privileged, former-governed, and pending-enrollment
 			// accounts must emit an indistinguishable 200 decoy ceremony (never 401)
 			// and reject verification cleanly without committing authority.
-			namedOpts := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte(loginHTTPBody(t, map[string]string{"email": *excluded.acct.user.Email})), nil, "", false)
+			namedOpts := sqlRequestFrom(t, one, f.browser, subRemote, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte(loginHTTPBody(t, map[string]string{"email": *excluded.acct.user.Email})), nil, "", false)
 			var decoy protocol.CredentialAssertion
 			if namedOpts.Code != http.StatusOK || json.Unmarshal(namedOpts.Body.Bytes(), &decoy) != nil || decoy.Response.UserVerification != protocol.VerificationRequired {
 				t.Fatalf("excluded account %s named options leaked status %d (want 200 decoy)", excluded.label, namedOpts.Code)
 			}
-			namedVerify := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, &decoy, nil), nil, "", false)
+			namedVerify := sqlRequestFrom(t, two, f.browser, subRemote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, &decoy, nil), nil, "", false)
 			requireLoginHTTPDenial(t, namedVerify, http.StatusUnauthorized)
-			o := startOptions(one, f.browser)
-			pk := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, o, nil), nil, "", false)
+			o := startOptions(t, one, f.browser, subRemote)
+			pk := sqlRequestFrom(t, two, f.browser, subRemote, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, o, nil), nil, "", false)
 			requireLoginHTTPDenial(t, pk, http.StatusUnauthorized)
 			var n int
 			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM session_auth.browser_session WHERE account=$1", excluded.acct.user.ID).Scan(&n); err != nil || n != 0 {
@@ -1631,7 +1655,7 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 		}
 	}
 	fakeRecoveryCookie := &http.Cookie{Name: session.DefaultCookieName, Value: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32)), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
-	if res := sqlRequest(t, one, f.browser, "GET", "/api/v1/users/me", nil, fakeRecoveryCookie, "", false); res.Code != http.StatusUnauthorized {
+	if res := sqlRequest(t, one, f.browser, "HEAD", "/api/v1/users/me", nil, fakeRecoveryCookie, "", false); res.Code != http.StatusUnauthorized {
 		t.Fatalf("non-primary cookie accepted on /users/me: %d", res.Code)
 	}
 }
@@ -1780,7 +1804,7 @@ func TestSQLPrimaryRedisAndDatabaseOutageIntegration(t *testing.T) {
 	_ = f.client.Close()
 
 	forgedCookie := &http.Cookie{Name: session.DefaultCookieName, Value: forgedCookieVal, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
-	if res := sqlRequest(t, one, f.browser, "GET", "/api/v1/users/me", nil, forgedCookie, "", false); res.Code != http.StatusUnauthorized {
+	if res := sqlRequest(t, one, f.browser, "HEAD", "/api/v1/users/me", nil, forgedCookie, "", false); res.Code != http.StatusUnauthorized {
 		t.Fatalf("forged Redis session admitted: %d", res.Code)
 	}
 	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent || len(res.Result().Cookies()) != 1 {
