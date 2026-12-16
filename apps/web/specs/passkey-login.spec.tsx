@@ -423,3 +423,41 @@ it('translates an active passkey ceremony without rotating the key, aborting or 
   expect(api.bootstrap).toHaveBeenCalledTimes(1);
   expect(replace).toHaveBeenCalledWith('/dashboard');
 });
+
+it.each(['en', 'fa-IR'] as const)('aborts an active prompt on pagehide with neutral status and ignores late settlement (%s)', async (locale) => {
+  const prompt = deferred<Awaited<ReturnType<typeof usePasskey>>>();
+  jest.mocked(usePasskey).mockReturnValueOnce(prompt.promise);
+  render(
+    <I18nTestProvider locale={locale}>
+      <PasskeyLogin />
+    </I18nTestProvider>
+  );
+  fireEvent.click(screen.getByTestId('passkey-login'));
+  await waitFor(() => expect(usePasskey).toHaveBeenCalledTimes(1));
+  const signal = jest.mocked(usePasskey).mock.calls[0][1];
+  fireEvent(window, new Event('pagehide'));
+  expect(signal?.aborted).toBe(true);
+  expect(screen.getByRole('status').textContent).toBe(
+    locale === 'en'
+      ? 'Sign-in was not completed. The passkey prompt may have closed, timed out, or been unavailable. Start again when you are ready.'
+      : 'ورود کامل نشد. ممکن است درخواست کلید عبور بسته شده، مهلتش پایان یافته یا در دسترس نبوده باشد. هنگامی که آماده هستید دوباره آغاز کنید.'
+  );
+  await act(async () => prompt.resolve({ response: 'late' } as unknown as Awaited<ReturnType<typeof usePasskey>>));
+  expect(api.loginVerify).not.toHaveBeenCalled();
+  expect(replace).not.toHaveBeenCalled();
+});
+
+it('reports an unconfirmed status on pagehide once passkey verification has started', async () => {
+  const verify = deferred<void>();
+  api.loginVerify.mockReturnValueOnce(verify.promise);
+  render(<PasskeyLogin />);
+  fireEvent.click(screen.getByTestId('passkey-login'));
+  await waitFor(() => expect(api.loginVerify).toHaveBeenCalledTimes(1));
+  const signal = api.loginVerify.mock.calls[0][1] as AbortSignal;
+  fireEvent(window, new Event('pagehide'));
+  expect(signal.aborted).toBe(true);
+  expect(screen.getByRole('status').textContent).toContain('Sign-in outcome not confirmed');
+  await act(async () => verify.resolve());
+  expect(api.bootstrap).not.toHaveBeenCalled();
+  expect(replace).not.toHaveBeenCalled();
+});

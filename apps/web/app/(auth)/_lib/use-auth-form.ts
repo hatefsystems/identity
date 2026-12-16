@@ -90,7 +90,14 @@ export function useAuthForm<T extends Record<string, string>>(
 
     inFlight.current = true;
     setStatus('pending');
-    if (clearAfterSubmit) setValues(initialValues);
+    if (clearAfterSubmit) {
+      setValues(initialValues);
+      for (const name of Object.keys(initialValues)) {
+        const control = event.currentTarget.elements.namedItem(name);
+        if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement)
+          control.value = initialValues[name];
+      }
+    }
     try {
       const outcome = await submit(submittedValues);
       if (!mounted.current) return;

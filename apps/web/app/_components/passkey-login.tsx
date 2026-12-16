@@ -38,17 +38,25 @@ export function PasskeyLogin({
   const feedback = useRef<HTMLParagraphElement>(null);
   const button = useRef<HTMLButtonElement>(null);
 
+  function stop(explicit: boolean) {
+    const operation = active.current;
+    if (!operation) return;
+    operation.controller.abort();
+    active.current = null;
+    setPending(false);
+    setError('');
+    setStatus({
+      key: operation.verificationStarted
+        ? 'auth.passkey.unconfirmed'
+        : explicit
+          ? 'auth.passkey.cancelled'
+          : 'auth.passkey.notCompleted',
+    });
+  }
+
   useEffect(() => {
     setHydrated(true);
-    const leave = () => {
-      const operation = active.current;
-      if (!operation) return;
-      operation.controller.abort();
-      active.current = null;
-      setPending(false);
-      setError('');
-      setStatus({ key: operation.verificationStarted ? 'auth.passkey.unconfirmed' : 'auth.passkey.cancelled' });
-    };
+    const leave = () => stop(false);
     window.addEventListener('pagehide', leave);
     return () => {
       window.removeEventListener('pagehide', leave);
@@ -127,15 +135,7 @@ export function PasskeyLogin({
   }
 
   function cancel() {
-    const operation = active.current;
-    if (!operation) return;
-    operation.controller.abort();
-    active.current = null;
-    setPending(false);
-    setError('');
-    setStatus({
-      key: operation.verificationStarted ? 'auth.passkey.unconfirmed' : 'auth.passkey.cancelled',
-    });
+    stop(true);
   }
 
   if (mfa) return <Login coordinator={mfa} onRestart={() => {
