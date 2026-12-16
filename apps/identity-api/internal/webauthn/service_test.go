@@ -2583,4 +2583,32 @@ func TestLoginProtocolVerificationMatrix(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("named_login_save_ineligible_falls_back_to_mock_decoy", func(t *testing.T) {
+		fx := newFixture(t)
+		fx.register(t, fx.auth)
+		fx.svc.challenges = &rejectNamedSaveStore{ChallengeStore: fx.challenges}
+		options, err := fx.svc.BeginLogin(fx.ctx(), *fx.user.Email)
+		if err != nil {
+			t.Fatalf("BeginLogin surfaced Save ErrAccountNotActive instead of decoy: %v", err)
+		}
+		if options.Response.UserVerification != protocol.VerificationRequired {
+			t.Fatalf("decoy UV = %q, want required", options.Response.UserVerification)
+		}
+		pending, err := fx.challenges.Take(fx.ctx(), challengeOf(options.Response.Challenge), ChallengeBinding{
+			Flows: []Flow{FlowLoginMock}, DPoPJKT: testBrowserJKT,
+		})
+		if err != nil || pending.Flow != FlowLoginMock {
+			t.Fatalf("expected mock decoy fallback after Save ErrAccountNotActive: %v", err)
+		}
+	})
+}
+
+type rejectNamedSaveStore struct{ ChallengeStore }
+
+func (s *rejectNamedSaveStore) Save(ctx context.Context, challenge string, pc PendingChallenge) error {
+	if pc.Flow == FlowLoginNamed {
+		return ErrAccountNotActive
+	}
+	return s.ChallengeStore.Save(ctx, challenge, pc)
 }

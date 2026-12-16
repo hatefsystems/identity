@@ -1692,3 +1692,22 @@ Implemented contract and boundaries:
 | T18-B01 | Automated GATE03 browser checks pass in `en` (LTR) and `fa-IR` (RTL) across desktop/mobile viewports and light/dark themes, exercising password autofill and exact-byte paste, keyboard/focus handling, sanitized password failure, explicit passkey cancellation, expired passkey challenge, preserved browser key, bounded MFA continuation, and zero implicit contact fallback. Independent native-device and accessibility acceptance remain separate. |
 | T18-D01 | Authoritative architecture, API, assessment pointers, and readiness documentation updated to reflect actual-UV passkey enforcement, retired contact-only login, and the exact T18/T18A boundary. |
 | T18-C01 | Open for independent native-device, accessibility, qualified Persian review, and deployed-ingress observations. Preserves T17A-C01, T17-C01, T16A-C01, and T41A-C01 open, T27 enforced, T41C blocked, empty real-hardware allowlist, production activation restrictions, and outstanding dependency-security findings. |
+
+#### Independent T18 technical security review
+
+An independent review agent audited the complete T18 diff against `main`
+(`fbd82ef9cf925e75b27351baf42e388f6f65dade..1f9a9714bfa6a642e0f7f0cbef0a083e85cfadb9`)
+across all 17 priority security classes (password verification, enumeration,
+WebAuthn substitution, UP-only rejection, browser-key binding, replay,
+revocation races, privileged downgrade, MFA enforcement, premature cookies,
+recovery/contact exclusion, Redis/PostgreSQL authority, lock ordering,
+deadlines, unknown commits, database permissions, and information leakage).
+
+| Severity | Location | Finding and remediation |
+| --- | --- | --- |
+| Medium | `apps/identity-api/internal/webauthn/service.go:403-413`, `challenge_sql.go:84-95` | In SQL mode, `BeginLogin` propagated `ErrAccountNotActive` from `SQLChallenges.Save` when a non-governed privileged role-holder (or concurrently mutated account) requested named passkey options, returning HTTP `401` instead of a `200` decoy. Fixed by falling back to `beginMockLogin` on `errors.Is(err, ErrAccountNotActive)`, with unit and SQL HTTP regression tests (`TestLoginProtocolVerificationMatrix/named_login_save_ineligible_falls_back_to_mock_decoy` and `TestSQLPasskeyPrimaryMatrixIntegration/excluded_*`). |
+| Low | `apps/identity-api/internal/session/sql_authority.go:200` | `SQLAuthority.eligible` omitted an explicit `u.PrivilegedGoverned` guard ahead of PostgreSQL trigger `session_auth.guard_primary`, which would surface trigger `23514` (`503`) instead of `ErrAccountIneligible` (`401` + `RejectSQLSource`) if reached with a current `auth_version`. Added explicit `u.PrivilegedGoverned` denial in `eligible`. |
+
+No Critical or High vulnerabilities were identified. Informational timing
+margins in `sql_delivery_test.go` and `sql_sessions_integration_test.go` were
+also widened.

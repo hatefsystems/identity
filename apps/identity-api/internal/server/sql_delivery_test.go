@@ -44,7 +44,7 @@ func TestSQLDeliveryRechecksDeadlineAfterAuditing(t *testing.T) {
 		SQLSessions: &SQLSessions{Cookie: cookie},
 		AuditRecorder: loginDeliveryRecorder(func() {
 			audited = true
-			time.Sleep(time.Until(deadline))
+			time.Sleep(time.Until(deadline) + time.Millisecond)
 		}),
 	}}
 	w := httptest.NewRecorder()

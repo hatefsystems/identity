@@ -197,7 +197,7 @@ func (a *SQLAuthority) eligible(ctx context.Context, q *db.Queries, u db.User, v
 	if a == nil || a.VerifyContact == nil {
 		return ErrStoreUnavailable
 	}
-	if u.ID == uuid.Nil || u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != version {
+	if u.ID == uuid.Nil || u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != version {
 		return ErrAccountIneligible
 	}
 	privileged, err := q.UserHasPrivilegedRole(ctx, u.ID)

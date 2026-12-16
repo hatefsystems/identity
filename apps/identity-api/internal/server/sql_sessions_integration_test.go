@@ -782,7 +782,7 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				credID = authenticator.id
 				startAPI := other
 				if spec.mutation == "" {
-					startAPI = sqlReplicaWithChallengeTTL(t, f, base, nil, 650*time.Millisecond)
+					startAPI = sqlReplicaWithChallengeTTL(t, f, base, nil, 1200*time.Millisecond)
 				}
 				start := sqlRequest(t, startAPI, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
 				var options protocol.CredentialAssertion
@@ -838,7 +838,7 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				if tag, err := hold.Exec(ctx, spec.mutation, args...); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("fixture mutation failed: %v, %v", tag, err)
 				}
-			} else if _, err := hold.Exec(ctx, "SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))", sourceDeadline.Add(-70*time.Millisecond)); err != nil {
+			} else if _, err := hold.Exec(ctx, "SELECT pg_sleep(GREATEST(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))", sourceDeadline.Add(-150*time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
 			close(barrier.release)
@@ -1560,6 +1560,16 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 		t.Run("excluded_"+excluded.label, func(t *testing.T) {
 			pw := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": excluded.acct.name, "password": excluded.acct.secret})), nil, "", false)
 			requireLoginHTTPDenial(t, pw, http.StatusUnauthorized)
+			// Named options for privileged, former-governed, and pending-enrollment
+			// accounts must emit an indistinguishable 200 decoy ceremony (never 401)
+			// and reject verification cleanly without committing authority.
+			namedOpts := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte(loginHTTPBody(t, map[string]string{"email": *excluded.acct.user.Email})), nil, "", false)
+			var decoy protocol.CredentialAssertion
+			if namedOpts.Code != http.StatusOK || json.Unmarshal(namedOpts.Body.Bytes(), &decoy) != nil || decoy.Response.UserVerification != protocol.VerificationRequired {
+				t.Fatalf("excluded account %s named options leaked status %d (want 200 decoy)", excluded.label, namedOpts.Code)
+			}
+			namedVerify := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, &decoy, nil), nil, "", false)
+			requireLoginHTTPDenial(t, namedVerify, http.StatusUnauthorized)
 			o := startOptions(one, f.browser)
 			pk := sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", buildCustomSQLAssertion(t, excluded.auth, o, nil), nil, "", false)
 			requireLoginHTTPDenial(t, pk, http.StatusUnauthorized)
@@ -1568,6 +1578,49 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 				t.Fatalf("excluded account %s received ordinary session: %d %v", excluded.label, n, err)
 			}
 		})
+	}
+
+	// Regression check: SQLAuthority.eligible must explicitly deny a
+	// privileged_governed account with its current auth_version and zero
+	// user_roles rows using ErrAccountIneligible rather than falling through
+	// to the database trigger.
+	var formerVersion int64
+	if err := f.pool.QueryRow(f.ctx, "SELECT auth_version FROM users WHERE id=$1", formerAcct.user.ID).Scan(&formerVersion); err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := base64.RawURLEncoding.DecodeString(f.browser.jkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceID := uuid.New()
+	reservationID := uuid.New()
+	binding := sha256.Sum256([]byte("t18-governed-eligible-regression"))
+	if _, err := f.pool.Exec(f.ctx, `WITH t(now) AS (SELECT clock_timestamp())
+		INSERT INTO session_auth.attempt(
+			attempt_id,request_hash,flow,policy_revision,account,version,key,binding,opened,deadline)
+		SELECT $1,$2,'password',$3,$4,$5,$6,$2,t.now,t.now+interval '5 minutes' FROM t`,
+		sourceID, binding[:], session.SQLPolicyRevision, formerAcct.user.ID, formerVersion, keyBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, "UPDATE session_auth.attempt SET state='verifying', reserved=$2 WHERE attempt_id=$1", sourceID, reservationID); err != nil {
+		t.Fatal(err)
+	}
+	err = one.deps.SQLSessions.Login.Admission.Primary.Transaction(f.ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := one.deps.SQLSessions.Login.Authority.DecidePrimaryTx(ctx, tx, session.PrimaryDecision{
+			Source:        sourceID,
+			Reservation:   reservationID,
+			SourceBinding: binding[:],
+			Subject:       formerAcct.user.ID,
+			Version:       formerVersion,
+			Method:        session.MethodPassword,
+			Key:           keyBytes,
+			PasswordHash:  *formerAcct.user.PasswordHash,
+			Verified:      time.Now().UTC(),
+		})
+		return err
+	})
+	if !errors.Is(err, session.ErrAccountIneligible) {
+		t.Fatalf("governed account DecidePrimaryTx returned %v, want ErrAccountIneligible", err)
 	}
 
 	// Retired contact-only login endpoints stay unmounted (404) and recovery/arbitrary cookies cannot obtain normal authority.

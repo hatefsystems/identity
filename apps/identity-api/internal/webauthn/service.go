@@ -409,6 +409,9 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 		DPoPJKT:      jkt,
 		Expires:      s.now().Add(s.challengeTTL),
 	}); err != nil {
+		if errors.Is(err, ErrAccountNotActive) {
+			return s.beginMockLogin(ctx, email)
+		}
 		return nil, fmt.Errorf("webauthn: save challenge: %w", err)
 	}
 
