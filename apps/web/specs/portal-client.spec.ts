@@ -917,6 +917,32 @@ describe('SQL session bootstrap', () => {
   const expected = () => ({ ...profile(), id: subject, session: { ...profile().session, id: sid } });
   const sqlClient = (fetcher: jest.Mock, binding = { generation: 0 }, getKey = async () => key) =>
     new PortalClient({ origin, fetcher, getKey, binding });
+  it.each(['password', 'passkey'])('binds %s preauthentication to the original browser key', async (method) => {
+    const replacement = await testKey();
+    let activeKey = key;
+    const pending = { status: 'mfa_required', preauthentication: 'fixture-handle', expires_at: new Date(Date.now() + 60000).toISOString() };
+    const fetcher = jest.fn()
+      .mockImplementationOnce(() => Promise.resolve(json(method === 'passkey' ? { publicKey: {} } : pending)))
+      .mockImplementationOnce(() => Promise.resolve(json(pending)));
+    const api = sqlClient(fetcher, { generation: 0 }, async () => activeKey);
+    const signal = new AbortController().signal;
+    if (method === 'passkey') {
+      await api.loginOptions(signal);
+      expect(await api.loginVerify({}, signal)).toEqual(pending);
+    } else {
+      await api.request('/api/v1/auth/login', (value) => expect(value).toEqual(pending), {
+        method: 'POST', anonymous: true, body: {},
+      });
+    }
+    const count = fetcher.mock.calls.length;
+    activeKey = replacement;
+    await expect(api.request('/api/v1/auth/login/mfa', emptyResponse, {
+      method: 'POST', anonymous: true, body: { preauthentication: pending.preauthentication, code: '000001' },
+    })).rejects.toMatchObject({ code: 'key_unavailable' });
+    expect(fetcher).toHaveBeenCalledTimes(count);
+    expect(api.profile).toBeUndefined();
+    api.dispose();
+  });
   const password = (api: PortalClient, signal?: AbortSignal) =>
     api.request('/api/v1/auth/login', emptyResponse, {
       method: 'POST', anonymous: true, body: { username: 'fixture', password: 'fixture' }, signal,

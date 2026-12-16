@@ -600,3 +600,49 @@ func TestCompleteMFARejectsHistoricalContactPendingBeforeTOTP(t *testing.T) {
 		})
 	}
 }
+
+func TestPasswordUnsupportedHashEmptyAndPrivilegedGovernedDenied(t *testing.T) {
+	const phrase = "  exact password phrase  "
+	validHash, err := password.HashContext(t.Context(), phrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsupported := "$argon2id$v=16$m=65536,t=3,p=4$unused$unused"
+	malformed := "not-a-phc-hash"
+	for _, tc := range []struct {
+		name     string
+		supplied string
+		mutate   func(*db.User)
+	}{
+		{"empty_password", "", func(u *db.User) { u.PasswordHash = &validHash }},
+		{"unsupported_version", phrase, func(u *db.User) { u.PasswordHash = &unsupported }},
+		{"malformed_hash", phrase, func(u *db.User) { u.PasswordHash = &malformed }},
+		{"privileged_governed", phrase, func(u *db.User) { u.PasswordHash = &validHash; u.PrivilegedGoverned = true }},
+		{"suspended_account", phrase, func(u *db.User) { u.PasswordHash = &validHash; u.Status = "suspended" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLoginFixture(t)
+			tc.mutate(&f.users.user)
+			res, err := f.svc.Password(t.Context(), "fixture_user", tc.supplied, testCapability('b'), "203.0.113.7")
+			if !errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf("%s: got %v, want ErrInvalidCredentials", tc.name, err)
+			}
+			requireNoAuthority(t, res)
+		})
+	}
+
+	t.Run("recovery_derived_and_backup_evidence_rejected_as_primary", func(t *testing.T) {
+		now := time.Now().UTC()
+		for _, ev := range []session.Evidence{
+			{PrimaryMethod: "recovery", UV: session.UVNotApplicable, TOTPSet: true, AuthenticatedAt: now, Earned: session.Earned{Profile: session.ProfileRepair, PolicyVersion: session.EvidencePolicyVersion, PrimaryCredential: "recovery", CompletedAt: now}},
+			{PrimaryMethod: session.MethodPasskey, UV: session.UVVerified, TOTPSet: true, AuthenticatedAt: now, Earned: session.Earned{Profile: session.ProfileRepair, PolicyVersion: session.EvidencePolicyVersion, PrimaryCredential: "recovery", CompletedAt: now}},
+		} {
+			f := newLoginFixture(t)
+			res, err := f.svc.Prepare(t.Context(), session.IssueParams{UserID: f.users.user.ID.String(), AuthVersion: 7, AuthVersionSet: true, DPoPJKT: testCapability('b'), Evidence: ev}, time.Time{})
+			if !errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf("recovery-derived evidence admitted: %v", err)
+			}
+			requireNoAuthority(t, res)
+		}
+	})
+}

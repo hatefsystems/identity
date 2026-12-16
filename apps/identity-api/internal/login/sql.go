@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
@@ -65,18 +64,24 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		}
 		q := db.New(tx)
 		p := db.BeginSessionAttemptParams{AttemptID: id, RequestHash: hash, Flow: "decoy", PolicyRevision: session.SQLPolicyRevision, Key: key, Binding: hash}
-		if user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && user.PasswordHash != nil {
-			p.Flow = "password"
-			account = uuid.NullUUID{UUID: user.ID, Valid: true}
-			p.Account = account
-			p.Version = &user.AuthVersion
-			normalized, err := s.Usernames.NormalizeLookup(name)
+		if secret != "" && user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned && user.PasswordHash != nil {
+			privileged, err := q.UserHasPrivilegedRole(ctx, user.ID)
 			if err != nil {
 				return err
 			}
-			binding := normalized.Key()
-			usernameBinding = binding[:]
-			p.Binding = usernameBinding
+			if !privileged {
+				p.Flow = "password"
+				account = uuid.NullUUID{UUID: user.ID, Valid: true}
+				p.Account = account
+				p.Version = &user.AuthVersion
+				normalized, err := s.Usernames.NormalizeLookup(name)
+				if err != nil {
+					return err
+				}
+				binding := normalized.Key()
+				usernameBinding = binding[:]
+				p.Binding = usernameBinding
+			}
 		}
 		p.Opened, err = q.SessionDecisionTime(ctx)
 		if err != nil {
@@ -94,18 +99,20 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 	if err != nil {
 		return session.SQLDelivery{}, sqlLoginError(err)
 	}
-	matched := false
+	var stored *string
 	if account.Valid {
-		matched, err = password.VerifyContext(ctx, secret, *user.PasswordHash)
-	} else {
-		err = password.DummyVerifyContext(ctx, secret)
+		stored = user.PasswordHash
 	}
+	matched, err := verifyLoginPassword(ctx, secret, stored)
 	verified := time.Now().UTC().Truncate(time.Microsecond)
 	if err != nil {
 		return session.SQLDelivery{}, ErrUnavailable
 	}
 	if !matched {
-		return session.SQLDelivery{}, sqlLoginError(errors.Join(ErrInvalidCredentials, session.RejectSQLSource(ctx, s.Admission.Primary, account, id, reservation)))
+		if err := session.RejectSQLSource(ctx, s.Admission.Primary, account, id, reservation); err != nil {
+			return session.SQLDelivery{}, sqlLoginError(err)
+		}
+		return session.SQLDelivery{}, ErrInvalidCredentials
 	}
 	decision := session.PrimaryDecision{Source: id, Reservation: reservation, Subject: user.ID, Key: key, Version: user.AuthVersion,
 		RequiresMFA: user.IsMfaEnabled, Verified: verified, Method: session.MethodPassword, SourceBinding: usernameBinding, PasswordHash: *user.PasswordHash, Metadata: meta}
@@ -129,7 +136,9 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 	})
 	if err != nil {
 		if errors.Is(sqlLoginError(err), ErrInvalidCredentials) {
-			err = errors.Join(err, session.RejectSQLSource(ctx, s.Admission.Primary, account, id, reservation))
+			if rejectErr := session.RejectSQLSource(ctx, s.Admission.Primary, account, id, reservation); rejectErr != nil {
+				return session.SQLDelivery{}, sqlLoginError(rejectErr)
+			}
 		}
 		return session.SQLDelivery{}, sqlLoginError(err)
 	}

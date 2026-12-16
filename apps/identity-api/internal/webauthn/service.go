@@ -3,8 +3,11 @@ package webauthn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -312,7 +315,7 @@ func (s *Service) BeginDiscoverableLogin(ctx context.Context) (*protocol.Credent
 			return nil, err
 		}
 	}
-	assertion, session, err := s.wa.BeginDiscoverableLogin()
+	assertion, session, err := s.wa.BeginDiscoverableLogin(gowebauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin discoverable login: %w", err)
 	}
@@ -368,9 +371,9 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 		return nil, fmt.Errorf("webauthn: load user: %w", err)
 	}
 
-	// A suspended or pending-deletion account must not be able to start a real
-	// ceremony, but must not be distinguishable from a healthy one either.
-	if !isLoginEligible(user.Status) || user.PrivilegedGoverned || user.Email == nil || *user.Email != email || s.bindEmail == nil {
+	// A suspended, deleted, or governed account must not start a real ceremony,
+	// and must stay indistinguishable from an absent one.
+	if !isLoginEligible(user.Status) || user.DeletedAt.Valid || user.PrivilegedGoverned || user.Email == nil || *user.Email != email || s.bindEmail == nil {
 		return s.beginMockLogin(ctx, email)
 	}
 	binding, err := s.bindEmail(ctx, s.users, user)
@@ -391,6 +394,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 
 	assertion, session, err := s.wa.BeginLogin(
 		newUserAdapter(user, user.WebauthnUserHandle, dbToCredentials(rows)),
+		gowebauthn.WithUserVerification(protocol.VerificationRequired),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin login: %w", err)
@@ -405,6 +409,9 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 		DPoPJKT:      jkt,
 		Expires:      s.now().Add(s.challengeTTL),
 	}); err != nil {
+		if errors.Is(err, ErrAccountNotActive) {
+			return s.beginMockLogin(ctx, email)
+		}
 		return nil, fmt.Errorf("webauthn: save challenge: %w", err)
 	}
 
@@ -422,7 +429,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 func (s *Service) beginMockLogin(ctx context.Context, email string) (*protocol.CredentialAssertion, error) {
 	adapter := newMockUserAdapter(s.mockKey, email)
 
-	assertion, session, err := s.wa.BeginLogin(adapter)
+	assertion, session, err := s.wa.BeginLogin(adapter, gowebauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin mock login: %w", err)
 	}
@@ -532,13 +539,8 @@ func (s *Service) FinishLoginVersioned(ctx context.Context, body []byte) (LoginR
 type loginVerifierResult func(context.Context, db.User, *gowebauthn.Credential, string) (LoginResult, error)
 
 func (s *Service) verifyReservedLogin(ctx context.Context, pending PendingChallenge, parsed *protocol.ParsedCredentialAssertionData, finish loginVerifierResult) (LoginResult, error) {
-	var login LoginResult
-	var err error
 	switch pending.Flow {
-	case FlowLoginNamed:
-		login, err = s.finishNamedLogin(ctx, pending, parsed, finish)
-	case FlowLoginDiscoverable:
-		login, err = s.finishDiscoverableLogin(ctx, pending, parsed, finish)
+	case FlowLoginNamed, FlowLoginDiscoverable:
 	case FlowLoginMock:
 		// The caller completed a decoy. No signature over a credential that
 		// does not exist can verify, so this is simply "invalid credentials",
@@ -548,6 +550,35 @@ func (s *Service) verifyReservedLogin(ctx context.Context, pending PendingChalle
 	default:
 		// A registration challenge submitted to the login verifier.
 		return LoginResult{}, ErrChallengeFlowMismatch
+	}
+	// Independently enforce exact ceremony type, same-origin top-level context,
+	// exact configured origin, exact RP ID hash (never an all-zero appIDHash
+	// fallback), canonical credential ID, and actual signed UP/UV/backup flags.
+	client := parsed.Response.CollectedClientData
+	flags := parsed.Response.AuthenticatorData.Flags
+	rpHash := sha256.Sum256([]byte(s.wa.Config.RPID))
+	if client.Type != protocol.AssertCeremony || client.CrossOrigin || client.TopOrigin != "" ||
+		!slices.Contains(s.wa.Config.RPOrigins, client.Origin) ||
+		!bytes.Equal(parsed.Response.AuthenticatorData.RPIDHash, rpHash[:]) ||
+		!flags.HasUserPresent() || !flags.HasUserVerified() ||
+		(flags.HasBackupState() && !flags.HasBackupEligible()) ||
+		len(parsed.RawID) == 0 || parsed.ID != base64.RawURLEncoding.EncodeToString(parsed.RawID) {
+		return LoginResult{}, ErrVerification
+	}
+	verified := func(ctx context.Context, user db.User, credential *gowebauthn.Credential, binding string) (LoginResult, error) {
+		// These are the assertion flags returned after signature verification,
+		// independently of the options and the flags stored at enrollment.
+		if !credential.Flags.UserPresent || !credential.Flags.UserVerified {
+			return LoginResult{}, ErrVerification
+		}
+		return finish(ctx, user, credential, binding)
+	}
+	var login LoginResult
+	var err error
+	if pending.Flow == FlowLoginNamed {
+		login, err = s.finishNamedLogin(ctx, pending, parsed, verified)
+	} else {
+		login, err = s.finishDiscoverableLogin(ctx, pending, parsed, verified)
 	}
 	if err != nil {
 		return LoginResult{}, err
@@ -571,7 +602,7 @@ func (s *Service) finishNamedLogin(
 		}
 		return LoginResult{}, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion || pending.EmailBinding == "" || s.bindEmail == nil {
+	if !isLoginEligible(user.Status) || user.DeletedAt.Valid || user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion || pending.EmailBinding == "" || s.bindEmail == nil {
 		return LoginResult{}, ErrAccountNotActive
 	}
 	// Defensive: the account's handle must still be the one the challenge was
@@ -693,7 +724,7 @@ func (s *Service) resolveDiscoverableUser(ctx context.Context, userHandle []byte
 	// Checked here as well as in BeginLogin because the discoverable flow never
 	// names an account up front: this is the first and only opportunity to
 	// refuse a suspended, pending-deletion, or privileged-governed account.
-	if !isLoginEligible(user.Status) || user.PrivilegedGoverned {
+	if !isLoginEligible(user.Status) || user.DeletedAt.Valid || user.PrivilegedGoverned {
 		return db.User{}, ErrAccountNotActive
 	}
 	return user, nil

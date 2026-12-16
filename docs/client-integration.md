@@ -271,8 +271,8 @@ requires a new explicit sign-in; there is no compatibility exchange.
 
 ### Finish Sign-In With the Enrolled Authenticator
 
-The current Redis-backed sign-in response `mfa_required` carries a private handle
-and its original UTC deadline. Keep the handle in the mounted coordinator's
+The sign-in response `mfa_required` carries a private handle and its original
+UTC deadline. Keep the handle in the mounted coordinator's
 memory and submit six canonical digits only on an explicit action with the
 original browser key. Paste and Persian/Arabic-Indic input preserve leading zeros
 and use ASCII on the wire. Switching to the authenticator app clears the draft.
@@ -283,16 +283,20 @@ preferences preserve the deadline and do not send a request.
 Preauthentication cannot bootstrap the portal or authorize OAuth, private gRPC,
 administrative or account operations. A lost or uncertain response clears the
 handle and code and requires a fresh explicit sign-in. Only confirmed normal
-issuance may start private bootstrap. The dormant SQL-mode browser shows the
-MFA ceremony when the T21A SQL adapter has its shared replay keys. Missing server provisioning still denies completion.
+issuance may start private bootstrap. In staged SQL mode, the browser checks
+the original proof key again before accepting preauthentication and before
+submitting an MFA code. The T21A SQL completion route requires its shared replay
+keys. Missing server provisioning denies completion.
 
 ### Planned Authentication and Restricted Repair
 
 SEC01 identification uses immutable mandatory username, or explicitly selected
 current verified uniquely associated primary email. Mobile is a recovery contact,
 not an identifier; discoverable passkey login remains available.
-Every target passkey assertion requires server-verified UV;
-enabled/required independent MFA remains mandatory even after UV (SEC02-SEC03).
+T18 already requires signed, server-verified UP and UV for ordinary passkey
+sign-in. Independent MFA remains mandatory when required by account policy
+(SEC02–SEC03). T18A owns the explicit email identifier and named passkey
+inventory remediation.
 
 MFA Backup Codes complete only the original eligible-primary-bound MFA challenge;
 ARCs plus fresh old-current eligible verified-contact proof authorize one ordinary

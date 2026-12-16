@@ -1106,7 +1106,7 @@ It does not start T18 implementation.
 
 | Section                         | Requirement                                                                                                                                                                                             |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T18 - Authenticate an Eligible Primary. Status: Planned.                                                                                                                                                |
+| ID/title                        | T18 - Authenticate an Eligible Primary. Staged implementation; T18-C01 remains open.                                                                                                                    |
 | Objective                       | Preserve intentional username/password login and require actual UV for every passkey authentication.                                                                                                    |
 | Scope                           | Existing login/session/browser-proof infrastructure, eligible exact-byte password or passkey assertion, bounded preauth for required independent MFA.                                                   |
 | Explicit out of scope           | Contact-only normal login, mobile identifier, implicit fallback, assertion UP acceptance or automatic session by recovery.                                                                              |
@@ -1129,7 +1129,14 @@ independent MFA. Privileged and former governed accounts stay ineligible. The
 real-hardware allowlist stays empty. T17A-C01, T17-C01, T16A-C01 and T41A-C01
 stay open. T27 stays enforced and T41C stays blocked. Production activation
 restrictions and outstanding dependency-security findings remain in force.
-This approval does not start T18 implementation.
+The owner separately authorized T18 implementation and verification after the
+verified PR #26 merge and successful post-merge `main` workflow. The staged
+[API contract](../../docs/api-design.md#12-authentication-flow-frontend-api)
+and [browser continuation](../../docs/client-integration.md#finish-sign-in-with-the-enrolled-authenticator)
+describe normal and preauthentication dispositions. Native platform, qualified
+accessibility and Persian review, and deployed acceptance require their own
+observations. T18A requires separate owner authorization and its dependency
+requirements still apply.
 
 ### T18A
 
@@ -1150,6 +1157,20 @@ This approval does not start T18 implementation.
 | Browser/accessibility tests     | T18A-B01: GATE03 explicit identifier controls and discoverable passkey prompts reveal no credential list; wrong identifier does not silently switch kinds.          |
 | Documentation updates           | T18A-D01: update API/client/threat enumeration claims and verified-email intention, retain no universal constant-time/O(1) guarantee.                               |
 | Completion criteria             | T18A-C01: GATE01/GATE02/GATE03 with key-count/length population evidence and residual browser risk review.                                                          |
+
+On 2026-12-16 the owner approved the [limited T18A dependency exception](../../docs/security-testing-and-readiness.md#approved-limited-t18a-dormant-foundation-handoff),
+conditional on successful T18 technical acceptance, merge of PR #27, and
+successful post-merge CI on `main`. Development that later uses it is
+restricted to owned disposable services and synthetic data, ordinary SQL
+authority, original browser binding, and required independent MFA. Assessment
+F03 named-passkey credential-inventory enumeration remediation remains an
+explicit T18A requirement. Privileged and former governed accounts stay
+ineligible, and the real-hardware allowlist stays empty. T18-C01, T17A-C01,
+T17-C01, T16A-C01, and T41A-C01 stay open wherever independent acceptance
+remains outstanding. T27 stays enforced and T41C stays blocked. Production
+activation remains unauthorized, and outstanding dependency-security findings
+remain in force. Separate owner authorization is required before merging PR #27
+or starting T18A implementation.
 
 ### T19
 

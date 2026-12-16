@@ -28,7 +28,7 @@ type SQLChallenges struct {
 
 func challengeDigest(challenge string) ([]byte, error) {
 	b, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
-	if err != nil || len(b) < 16 || len(b) > maxChallengeKeyBytes {
+	if err != nil || len(b) < 16 || len(b) > maxChallengeKeyBytes || base64.RawURLEncoding.EncodeToString(b) != challenge {
 		return nil, ErrInvalidChallenge
 	}
 	h := sha256.Sum256(b)
@@ -38,7 +38,8 @@ func challengeDigest(challenge string) ([]byte, error) {
 // Save persists the verifier context before returning options.
 func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingChallenge) error {
 	proof := dpop.ProofFromContext(ctx)
-	if s.Admission == nil || proof == nil || proof.JKT != pc.DPoPJKT || pc.Session.RelyingPartyID != s.RPID {
+	if s.Admission == nil || proof == nil || proof.JKT != pc.DPoPJKT ||
+		pc.Session.RelyingPartyID != s.RPID || pc.Session.UserVerification != protocol.VerificationRequired {
 		return ErrInvalidChallenge
 	}
 	binding, _, err := encodePendingChallenge(challenge, pc, time.Now())
@@ -79,10 +80,19 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 		if e != nil {
 			return e
 		}
-		if src.Account.Valid && (u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != pc.AuthVersion) {
-			return ErrAccountNotActive
-		}
 		q := db.New(tx)
+		if src.Account.Valid {
+			if u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != pc.AuthVersion {
+				return ErrAccountNotActive
+			}
+			privileged, e := q.UserHasPrivilegedRole(ctx, u.ID)
+			if e != nil {
+				return e
+			}
+			if privileged {
+				return ErrAccountNotActive
+			}
+		}
 		opened, e := q.SessionDecisionTime(ctx)
 		if e != nil {
 			return e
@@ -118,7 +128,7 @@ func (*SQLChallenges) Take(context.Context, string, ChallengeBinding) (PendingCh
 // FinishSQLLogin reserves the source before verifying the assertion and committing its disposition.
 func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQLAuthority, meta session.Metadata) (session.SQLDelivery, error) {
 	store, ok := s.challenges.(*SQLChallenges)
-	if !ok || a == nil {
+	if !ok || store.Admission == nil || a == nil {
 		return session.SQLDelivery{}, ErrChallengeStoreUnavailable
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
@@ -166,7 +176,8 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		if e != nil {
 			return e
 		}
-		if !bytes.Equal(row.ChallengeHash, digest) || pending.DPoPJKT != jkt || !isLoginFlow(pending.Flow) || pending.Session.RelyingPartyID != store.RPID {
+		if !bytes.Equal(row.ChallengeHash, digest) || pending.DPoPJKT != jkt || !isLoginFlow(pending.Flow) ||
+			pending.Session.RelyingPartyID != store.RPID || pending.Session.UserVerification != protocol.VerificationRequired {
 			return ErrInvalidChallenge
 		}
 		return session.CheckDecisionDeadlineTx(ctx, tx, row.Deadline.Time)
@@ -186,11 +197,9 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		if cred.Authenticator.CloneWarning {
 			return LoginResult{}, ErrCredentialCloned
 		}
-		if !parsed.Response.AuthenticatorData.Flags.HasUserVerified() {
-			return LoginResult{}, ErrVerification
-		}
 		p := session.PrimaryDecision{Source: source, Reservation: owner, Subject: u.ID, Key: key, Version: u.AuthVersion, Method: session.MethodPasskey, RequiresMFA: u.IsMfaEnabled, Verified: verified,
-			SourceBinding: sourceBinding, UV: true, CredentialID: cred.ID, PublicKey: cred.PublicKey, Counter: cred.Authenticator.SignCount, Metadata: meta}
+			SourceBinding: sourceBinding, UV: cred.Flags.UserVerified, CredentialID: cred.ID, PublicKey: cred.PublicKey,
+			UserHandle: u.WebauthnUserHandle, BackupEligible: cred.Flags.BackupEligible, Counter: cred.Authenticator.SignCount, Metadata: meta}
 		// Verify the exact named contact binding under the same account lock.
 		authority := *a
 		if emailBinding != "" {
@@ -230,7 +239,9 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 			err = ErrAccountNotActive
 		}
 		if isDomainError(err) || errors.Is(err, ErrCredentialCloned) || errors.Is(err, ErrMockChallenge) {
-			err = errors.Join(err, session.RejectSQLSource(ctx, store.Admission.Primary, account, source, owner))
+			if rejectErr := session.RejectSQLSource(ctx, store.Admission.Primary, account, source, owner); rejectErr != nil {
+				return session.SQLDelivery{}, rejectErr
+			}
 		}
 		return session.SQLDelivery{}, err
 	}

@@ -60,6 +60,8 @@ type PrimaryDecision struct {
 	Method                       string
 	PasswordHash                 string
 	CredentialID, PublicKey      []byte
+	UserHandle                   []byte
+	BackupEligible               bool
 	UV                           bool
 	Counter                      uint32
 	Metadata                     Metadata
@@ -195,7 +197,7 @@ func (a *SQLAuthority) eligible(ctx context.Context, q *db.Queries, u db.User, v
 	if a == nil || a.VerifyContact == nil {
 		return ErrStoreUnavailable
 	}
-	if u.ID == uuid.Nil || u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != version {
+	if u.ID == uuid.Nil || u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != version {
 		return ErrAccountIneligible
 	}
 	privileged, err := q.UserHasPrivilegedRole(ctx, u.ID)
@@ -237,14 +239,15 @@ func verifyCredentialTx(ctx context.Context, q *db.Queries, u db.User, p Primary
 		}
 		return nil, nil
 	case MethodPasskey:
-		if !p.UV || len(p.CredentialID) == 0 || len(p.PublicKey) == 0 {
+		if !p.UV || len(p.CredentialID) == 0 || len(p.PublicKey) == 0 ||
+			len(p.UserHandle) == 0 || !bytes.Equal(u.WebauthnUserHandle, p.UserHandle) {
 			return nil, ErrAccountIneligible
 		}
 		row, err := q.GetWebauthnCredentialForUpdate(ctx, p.CredentialID)
 		if err != nil {
 			return nil, err
 		}
-		if row.UserID != u.ID || !bytes.Equal(row.PublicKey, p.PublicKey) {
+		if row.UserID != u.ID || !bytes.Equal(row.PublicKey, p.PublicKey) || row.BackupEligible != p.BackupEligible {
 			return nil, ErrAccountIneligible
 		}
 		if int64(p.Counter) <= row.SignCount && (p.Counter != 0 || row.SignCount != 0) {

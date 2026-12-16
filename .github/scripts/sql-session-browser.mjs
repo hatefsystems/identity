@@ -31,6 +31,8 @@ import {
 
 const sessionRoute = '/api/v1/users/me';
 const loginRoute = '/api/v1/auth/login';
+const passkeyOptions = '/api/v1/auth/webauthn/login/generate-options';
+const passkeyVerify = '/api/v1/auth/webauthn/login/verify';
 const ready = async (page) => {
   try {
     await page.getByTestId('portal-ready').waitFor();
@@ -202,6 +204,120 @@ async function passkeyMFA(browser, harness, locale, account) {
   }
 }
 
+async function explicitPasskey(browser, harness, locale, account) {
+  setBrowserLocale(locale);
+  const { context, observed } = await newContext(browser, harness);
+  try {
+    const page = await context.newPage();
+    await watchPrivateMount(page);
+    await page.addInitScript(() => {
+      const get = navigator.credentials.get.bind(navigator.credentials);
+      navigator.credentials.get = (options) => {
+        globalThis.__t18PromptStarted = Boolean(options.publicKey);
+        globalThis.__t18PromptUV = options.publicKey?.userVerification ?? null;
+        return get(options);
+      };
+    });
+    const small = locale === 'fa-IR';
+    const { cdp, authenticatorId } = await addAuthenticator(page, account.credentials[0]);
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false });
+    const requested = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/api/v1/auth/')) requested.push(path);
+    });
+    await visit(page, harness.origin, '/login/webauthn');
+    assert.equal(await page.locator('html').getAttribute('dir'), small ? 'rtl' : 'ltr');
+    for (const theme of ['light', 'dark']) {
+      await setBrowserTheme(page, theme);
+      for (const viewport of browserViewports) {
+        await page.setViewportSize(viewport);
+        assert(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+          'Passkey sign-in layout overflow'
+        );
+      }
+    }
+    await page.setViewportSize(small ? { width: 390, height: 844 } : { width: 1280, height: 800 });
+    await setBrowserTheme(page, small ? 'dark' : 'light');
+    const button = page.getByRole('button', { name: localizedText('Use a passkey'), exact: true });
+    await button.waitFor();
+    assert.deepEqual(requested, [], 'Passkey authentication started without an explicit action');
+    const options = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === passkeyOptions && response.status() === 200);
+    await button.press('Enter');
+    await options;
+    await page.waitForFunction(() => globalThis.__t18PromptStarted === true);
+    assert.equal(
+      await page.evaluate(() => globalThis.__t18PromptUV),
+      'required',
+      'Passkey ceremony did not request required UV'
+    );
+    await page.getByRole('button', { name: localizedText('Cancel sign in'), exact: true }).press('Enter');
+    await page.getByRole('status').filter({
+      hasText: localizedText('Sign-in cancelled here before passkey verification was sent. Start again when you are ready.'),
+    }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'passkey-login');
+    assert(requested.every((path) => path === passkeyOptions), 'Cancellation attempted verification or fallback');
+    assert(!(await context.cookies(harness.origin)).some((cookie) => cookie.name === '__Host-session'));
+    assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
+
+    // Expired passkey challenge fails cleanly without issuing a cookie or triggering fallback.
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true });
+    let expiredOnce = false;
+    const expireAttempt = async (route) => {
+      if (!expiredOnce) {
+        expiredOnce = true;
+        harness.sqlControl.query(
+          "BEGIN; SET LOCAL session_replication_role=replica; UPDATE session_auth.attempt SET deadline=opened+interval '1 millisecond' WHERE state='open'; COMMIT;"
+        );
+      }
+      await route.continue();
+    };
+    await page.route(harness.origin + passkeyVerify, expireAttempt);
+    try {
+      const expiredVerify = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === passkeyVerify &&
+        response.status() === 401 &&
+        !response.headers()['dpop-nonce']);
+      await button.press('Enter');
+      await expiredVerify;
+    } finally {
+      await page.unroute(harness.origin + passkeyVerify, expireAttempt);
+    }
+    await page.getByRole('alert').filter({
+      hasText: localizedText('Verification failed or expired. Use a current authenticator code or start a new passkey verification.'),
+    }).waitFor();
+    assert(
+      requested.every((path) => path === passkeyOptions || path === passkeyVerify),
+      'Expired passkey triggered implicit fallback'
+    );
+    assert(!(await context.cookies(harness.origin)).some((cookie) => cookie.name === '__Host-session'));
+    assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
+
+    const completed = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === passkeyVerify && response.status() === 204);
+    await button.focus();
+    await button.press('Enter');
+    const response = await completed;
+    assert.equal((await response.allHeaders())['x-portal-subject'], account.user_id);
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+    await clean(page, observed);
+    return {
+      locale,
+      cancelledWithoutFallback: true,
+      expiredChallengeDenied: true,
+      actualUV: true,
+      normalSession: true,
+      themes: 2,
+      viewports: browserViewports.length,
+    };
+  } finally {
+    await context.close();
+  }
+}
+
 async function watchPrivateMount(page) {
   await page.addInitScript(() => {
     const selector = '[data-testid="portal-ready"]';
@@ -229,24 +345,97 @@ async function withheld(page, observed) {
   await clean(page, observed);
 }
 
-async function login(page, harness, account, expectPrivate = true) {
+async function login(page, harness, account, expectPrivate = true, { mode = 'paste', checkFailure = false } = {}) {
   await visit(page, harness.origin, '/login');
   assert.equal(
     await page.locator('html').getAttribute('lang'),
     browserLocale(),
     'Login document locale'
   );
-  await page.getByLabel(localizedText('Username'), { exact: true }).fill(account.username);
-  await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
+  assert.equal(
+    await page.locator('html').getAttribute('dir'),
+    browserLocale() === 'fa-IR' ? 'rtl' : 'ltr',
+    'Login document direction'
+  );
+  if (checkFailure) {
+    for (const theme of ['light', 'dark']) {
+      await setBrowserTheme(page, theme);
+      for (const viewport of browserViewports) {
+        await page.setViewportSize(viewport);
+        assert(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+          'Password login layout overflow'
+        );
+      }
+    }
+    await setBrowserTheme(page, browserLocale() === 'fa-IR' ? 'dark' : 'light');
+    await page.setViewportSize(
+      browserLocale() === 'en' ? { width: 1280, height: 800 } : { width: 390, height: 844 }
+    );
+  }
+  const username = page.getByLabel(localizedText('Username'), { exact: true });
+  const password = page.getByLabel(localizedText('Password'), { exact: true });
+  const submit = page.getByRole('button', { name: localizedText('Sign in with password'), exact: true });
+  assert.equal(await username.getAttribute('autocomplete'), 'username');
+  assert.equal(await password.getAttribute('autocomplete'), 'current-password');
+  if (checkFailure) {
+    const authRequests = [];
+    const track = (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/api/v1/auth/')) authRequests.push(path);
+    };
+    page.on('request', track);
+    try {
+      await username.fill(account.username);
+      await password.fill('wrong-fixture-secret-value');
+      const denied = page.waitForResponse(
+        (r) =>
+          new URL(r.url()).pathname === loginRoute &&
+          r.request().method() === 'POST' &&
+          r.status() === 401 &&
+          !r.headers()['dpop-nonce']
+      );
+      await submit.press('Enter');
+      await denied;
+      await page.getByRole('alert').filter({
+        hasText: localizedText('This sign-in step could not be completed. Check your details before explicitly trying again.'),
+      }).waitFor();
+      assert.equal(await password.inputValue(), '', 'Failed password input was not cleared');
+      assert(authRequests.every((path) => path === loginRoute), 'Failed password login triggered implicit fallback');
+      assert(!(await page.context().cookies(harness.origin)).some((cookie) => cookie.name === '__Host-session'));
+      assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
+    } finally {
+      page.off('request', track);
+    }
+  }
+  if (mode === 'autofill') {
+    await page.evaluate(({ name, secret }) => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      const userInput = document.querySelector('input[autocomplete="username"]');
+      const passInput = document.querySelector('input[autocomplete="current-password"]');
+      set.call(userInput, name);
+      set.call(passInput, secret);
+    }, { name: account.username, secret: account.password });
+  } else {
+    await username.fill(account.username);
+    await page.keyboard.press('Tab');
+    assert(await password.evaluate((field) => field === document.activeElement));
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: harness.origin });
+    await page.evaluate((value) => navigator.clipboard.writeText(value), account.password);
+    try {
+      await password.press('ControlOrMeta+V');
+      assert(await password.inputValue() === account.password, 'Password paste changed the input');
+    } finally {
+      await page.evaluate(() => navigator.clipboard.writeText(''));
+    }
+  }
   const completed = page.waitForResponse(
     (r) =>
       new URL(r.url()).pathname === loginRoute &&
       r.request().method() === 'POST' &&
       !r.headers()['dpop-nonce']
   );
-  await page
-    .getByRole('button', { name: localizedText('Sign in with password'), exact: true })
-    .press('Enter');
+  await submit.press('Enter');
   const response = await completed;
   assert.equal(response.status(), 204, 'Expected a successful explicit password login');
   const headers = await response.allHeaders();
@@ -304,7 +493,7 @@ async function journey(browser, harness, locale, { first, second }) {
       if (new URL(req.url()).pathname === sessionRoute) methods.push(req.method());
     });
     console.log(JSON.stringify({ sqlSessionStage: 'first-login', locale }));
-    const sid = await login(page, harness, first);
+    const sid = await login(page, harness, first, true, { mode: 'autofill', checkFailure: true });
     assert(
       methods.includes('GET') && !methods.includes('HEAD'),
       'Warm handoff unexpectedly learned the current identity'
@@ -367,7 +556,7 @@ async function journey(browser, harness, locale, { first, second }) {
     );
     assert.equal(activity(sid), 't', 'Cold bootstrap renewed activity');
     console.log(JSON.stringify({ sqlSessionStage: 'replacement-login', locale }));
-    const sidB = await login(page, harness, second);
+    const sidB = await login(page, harness, second, true, { mode: 'paste' });
     const cookieB = (await context.cookies(harness.origin)).find(
       (c) => c.name === '__Host-session'
     );
@@ -543,6 +732,7 @@ try {
     locale,
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
+    passkey: harness.fixture('login-seed', { scenario: 'passkey-only', totp: false, role: 'ordinary' }),
     passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
     mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
     uncertainMFA: harness.fixture('login-seed', {
@@ -552,7 +742,9 @@ try {
     }),
   }));
   const locales = [];
+  const primaryPasskey = [];
   for (const test of cases) {
+    primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
     await passkeyMFA(browser, harness, test.locale, test.passkeyMFA);
     await mfaCompletion(
@@ -579,6 +771,7 @@ try {
   const evidence = {
     identity,
     locales,
+    primaryPasskey,
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

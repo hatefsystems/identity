@@ -140,19 +140,26 @@ func (s *Server) sqlPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deliverSQLLogin(w http.ResponseWriter, r *http.Request, d session.SQLDelivery, method string) {
-	if d.Pending != "" && d.Cookie == "" && time.Now().Before(d.Expires) {
+	now := time.Now()
+	if d.Pending != "" && d.Cookie == "" && now.Before(d.Expires) && now.Before(d.DecisionUntil) {
 		s.finishLogin(w, r, login.Result{Preauthentication: d.Pending, ExpiresAt: d.Expires})
 		return
 	}
-	remaining := time.Until(d.Expires).Truncate(time.Second)
-	if d.Cookie == "" || d.Pending != "" || d.Subject == uuid.Nil || d.SID == uuid.Nil || remaining < time.Second || !time.Now().Before(d.DecisionUntil) {
+	if d.Cookie == "" || d.Pending != "" || d.Subject == uuid.Nil || d.SID == uuid.Nil ||
+		d.Expires.Sub(now) < time.Second || !now.Before(d.DecisionUntil) {
+		s.writeLoginError(w, login.ErrOutcomeUnknown)
+		return
+	}
+	s.record(r, audit.Event{EventType: audit.EventLoginSucceeded, ActionStatus: audit.StatusSuccess, ActorID: d.Subject, SubjectID: &d.Subject, Payload: map[string]any{"method": method}, Security: &audit.SecurityContext{AccountRef: d.Subject}})
+	now = time.Now()
+	remaining := d.Expires.Sub(now).Truncate(time.Second)
+	if remaining < time.Second || !now.Before(d.DecisionUntil) {
 		s.writeLoginError(w, login.ErrOutcomeUnknown)
 		return
 	}
 	s.deps.SQLSessions.Cookie.WriteRemaining(w, d.Cookie, remaining)
 	w.Header().Set("X-Portal-Subject", d.Subject.String())
 	w.Header().Set(portalSessionHeader, d.SID.String())
-	s.record(r, audit.Event{EventType: audit.EventLoginSucceeded, ActionStatus: audit.StatusSuccess, ActorID: d.Subject, SubjectID: &d.Subject, Payload: map[string]any{"method": method}, Security: &audit.SecurityContext{AccountRef: d.Subject}})
 	w.WriteHeader(http.StatusNoContent)
 }
 
