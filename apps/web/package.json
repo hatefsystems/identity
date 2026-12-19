@@ -78,6 +78,12 @@
         ],
         "cache": true
       },
+      "test-csp-browser": {
+        "command": "node .github/scripts/web-csp.browser.mjs",
+        "dependsOn": [],
+        "cache": false,
+        "parallelism": false
+      },
       "test-portal-browser": {
         "command": "node .github/scripts/web-portal.browser.mjs",
         "dependsOn": [

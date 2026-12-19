@@ -1400,7 +1400,7 @@ To repeat the browser check after building an image, from the repository root wi
 
 ```bash
 npm exec -- playwright install --with-deps chromium
-npm exec -- nx exec -p web -- node "$PWD/.github/scripts/web-csp.browser.mjs" identity-web:ci
+npm exec -- nx run web:test-csp-browser --skipNxCache --args='identity-web:ci'
 ```
 
 ### 1.0.1 Private IdentityService Runtime (Task 6.2)
