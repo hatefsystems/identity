@@ -1,8 +1,12 @@
 {
-  "revision": 2,
+  "revision": 3,
   "category": "ordinary",
   "primaries": ["password", "passkey-assertion-uv"],
   "contact": "current-verified",
+  "mandatoryUsername": true,
+  "namedIdentification": ["username", "current-verified-primary-email"],
+  "namedPasskeyOptions": "descriptor-free-resident",
+  "usernameBinding": "current-key-policy-epoch",
   "mfa": "preauth-when-required",
   "foundation": ["primary", "preauth", "normal", "parent", "activity", "list", "revoke", "logout"],
   "publicMFACompletion": "requires-versioned-shared-keys",

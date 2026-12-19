@@ -53,13 +53,9 @@ var (
 	// (docs/architecture.md "Signature Counter Auditing").
 	ErrCredentialCloned = errors.New("webauthn: cloned authenticator detected")
 
-	// ErrMockChallenge indicates the completed ceremony was started against a
-	// mock challenge issued for an identity that cannot log in (unknown email,
-	// or an account with no usable passkey). It is returned only from the
-	// verify step, and only because the caller cannot possibly produce a valid
-	// signature for a credential that does not exist; the handler maps it to
-	// the same opaque 401 as every other login failure so the mock remains
-	// indistinguishable from a real ceremony (docs/api-design.md §1.3).
+	// ErrMockChallenge indicates a non-earning anonymous source. Even a
+	// correctly signed assertion cannot establish authority for this source.
+	// The handler maps it to the same opaque denial as other login failures.
 	ErrMockChallenge = errors.New("webauthn: mock challenge cannot be completed")
 
 	// ErrChallengeFlowMismatch indicates a challenge issued for one ceremony

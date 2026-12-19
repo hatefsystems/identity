@@ -41,7 +41,11 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if cfg.Admin.Enabled && privilegedMode != "true" {
 		return errors.New("main: SQL admin mode requires the disposable CP03 account operations configuration")
 	}
-	if len(wc.RPOrigins) != 1 || wc.RPOrigins[0] != cfg.PortalOrigin || wc.ChallengeTTL != 5*time.Minute {
+	// Named passkeys use the username namespace even when passwords are disabled.
+	if os.Getenv(config.EnvUsernameEnabled) != "true" {
+		return errors.New("main: SQL sign-in requires USERNAME_ENABLED=true")
+	}
+	if len(wc.RPOrigins) != 1 || wc.RPOrigins[0] != cfg.PortalOrigin || wc.ChallengeTTL != 5*time.Minute || wc.ResidentKey != "required" {
 		return errors.New("main: unsupported SQL session RP policy")
 	}
 	keys := [][]byte{}
@@ -116,7 +120,7 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if err != nil {
 		return err
 	}
-	auth := &session.SQLAuthority{VerifyContact: func(ctx context.Context, q *db.Queries, id uuid.UUID) error {
+	auth := &session.SQLAuthority{BindEmail: contactproof.BindPrimaryEmail(cipher), VerifyContact: func(ctx context.Context, q *db.Queries, id uuid.UUID) error {
 		for _, channel := range []string{contactproof.Email, contactproof.Phone} {
 			evidence, err := contactproof.Read(ctx, q, cipher, id, channel)
 			if err != nil {
@@ -143,13 +147,14 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if err != nil {
 		return err
 	}
-	if passwordEnabled && names == nil {
-		return errors.New("main: SQL password login requires the admitted username policy")
+	if names == nil {
+		return errors.New("main: SQL sign-in requires the admitted username policy")
 	}
+	auth.Usernames = names
 	q := db.New(pool)
 	passkeys, err := webauthn.New(webauthn.Config{AccountState: session.NewSQLAccountState(pool), RPID: wc.RPID, RPDisplayName: wc.RPDisplayName, RPOrigins: wc.RPOrigins,
 		ChallengeTTL: wc.ChallengeTTL, UserVerification: string(protocol.VerificationRequired), ResidentKey: wc.ResidentKey, MockChallengeKey: wc.MockChallengeKey, NamedLoginFloor: wc.NamedLoginFloor}, q, q,
-		&webauthn.SQLChallenges{Admission: admission, RPID: wc.RPID}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(cipher)))
+		&webauthn.SQLChallenges{Admission: admission, RPID: wc.RPID, Authority: auth}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(cipher)))
 	if err != nil {
 		return err
 	}

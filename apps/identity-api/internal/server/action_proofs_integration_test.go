@@ -22,7 +22,7 @@ func TestActionProofHTTPRealSessionPolicyIntegration(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f.server = loginServer
 			a := f.account(t, "password_only", false)
-			response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 204)
+			response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, 204)
 			current, cookies := f.session(t, response), response.Result().Cookies()
 			m := &actionProofHTTPMock{handle: "opaque", deadline: time.Now().UTC().Add(time.Minute)}
 			deps := Deps{SessionManager: f.manager, DPoPValidator: f.browser.validator, AccountDeletionProofs: m}

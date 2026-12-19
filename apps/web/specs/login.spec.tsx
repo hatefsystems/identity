@@ -62,7 +62,7 @@ it.each(['en', 'fa-IR'] as const)('does no work on mount and bootstraps once bef
   await waitFor(() => expect(api.bootstrap).toHaveBeenCalledTimes(1));
   expect(api.request).toHaveBeenCalledTimes(1);
   expect(api.request.mock.calls[0][0]).toBe('/api/v1/auth/login');
-  expect(api.request.mock.calls[0][2]).toMatchObject({ anonymous: true, body: { username: 'هاتف۱۲', password: '  گذرواژه۱۲۳\u200c\u202e  ' } });
+  expect(api.request.mock.calls[0][2]).toMatchObject({ anonymous: true, body: { identifier_type: 'username', identifier: 'هاتف۱۲', password: '  گذرواژه۱۲۳\u200c\u202e  ' } });
   expect(screen.queryByLabelText(labels.password)).toBeNull();
   expect(replace).not.toHaveBeenCalled();
   await act(async () => finish());
@@ -107,7 +107,7 @@ it('preserves password drafts and bound authenticator state across locale switch
   answer({ status: 'mfa_required', preauthentication: 'private-preauth', expires_at: expiry }, 200);
   fireEvent.submit(screen.getByRole('form', { name: copy['fa-IR'].passwordForm }));
   const totp = await screen.findByLabelText<HTMLInputElement>(copy['fa-IR'].totp);
-  expect(api.request.mock.calls[0][2].body).toEqual({ username: 'username', password: 'password' });
+  expect(api.request.mock.calls[0][2].body).toEqual({ identifier_type: 'username', identifier: 'username', password: 'password' });
   expect(screen.queryByLabelText(copy['fa-IR'].password)).toBeNull();
   expect(totp.dir).toBe('ltr');
   expect(totp.inputMode).toBe('numeric');
@@ -258,4 +258,24 @@ it('ignores a late response after unmount and never logs, stores or navigates wi
   expect(api.bootstrap).not.toHaveBeenCalled();
   expect(replace).not.toHaveBeenCalled();
   privacy.forEach((spy) => expect(spy).not.toHaveBeenCalled());
+});
+
+it.each([
+  ['en', 'Password sign-in identifier', 'Verified email address'],
+  ['fa-IR', 'شناسهٔ ورود با گذرواژه', 'نشانی ایمیل تأییدشده'],
+] as const)('submits the explicit verified email selection with exact password bytes in %s', async (locale, selector, emailLabel) => {
+  jest.replaceProperty(process, 'env', { ...process.env, NEXT_PUBLIC_SESSION_AUTHORITY_MODE: 'sql' });
+  render(<Login />, { locale });
+  fireEvent.change(screen.getByLabelText(selector), { target: { value: 'email' } });
+  const email = enter(emailLabel, 'ÜSER@example.test');
+  expect(email.inputMode).toBe('email');
+  expect(email.autocomplete).toBe('username');
+  expect(email.dir).toBe('ltr');
+  enter(copy[locale].password, '  exact bytes  ');
+  api.request.mockRejectedValueOnce(new PortalError('invalid_credentials', 401));
+  fireEvent.submit(screen.getByRole('form', { name: copy[locale].passwordForm }));
+  await waitFor(() => expect(api.request).toHaveBeenCalledTimes(1));
+  expect(api.request.mock.calls[0][2].body).toEqual({ identifier_type: 'email', identifier: 'ÜSER@example.test', password: '  exact bytes  ' });
+  expect(screen.getByLabelText<HTMLSelectElement>(selector).value).toBe('email');
+  expect(api.bootstrap).not.toHaveBeenCalled();
 });

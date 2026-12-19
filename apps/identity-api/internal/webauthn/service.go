@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
@@ -300,8 +301,7 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 // prompts for user verification, picks a credential it holds for this RP ID,
 // and reports the owning account only inside the signed assertion. Because the
 // server never looks anything up before answering, there is simply no account
-// to enumerate — the timing and content of this response carry no information
-// about who does or does not have an account.
+// to enumerate — the options do not include any account-specific descriptor content.
 func (s *Service) BeginDiscoverableLogin(ctx context.Context) (*protocol.CredentialAssertion, error) {
 	jkt := challengeDPoPJKT(ctx)
 	if jkt == "" {
@@ -335,21 +335,41 @@ func (s *Service) BeginDiscoverableLogin(ctx context.Context) (*protocol.Credent
 	return assertion, nil
 }
 
-// BeginLogin starts a user-named assertion ceremony for the given email and
-// returns the PublicKeyCredentialRequestOptions for navigator.credentials.get().
-//
-// This is the legacy path, kept for flows that collect an email first. It never
-// reports that an identity is unusable: an unknown email, an account with no
-// passkey, and a non-active account all receive a mock ceremony that is
-// structurally identical to a real one (see mock.go), so the response cannot be
-// used to confirm whether an account exists. The only errors it returns are
-// genuine infrastructure failures.
-//
-// Both branches are padded to the same minimum duration, so the difference in
-// server-side work — a real lookup hits the database twice, a mock not at all —
-// is not observable either. The residual client-side signal is documented in
-// mock.go and is why discoverable login is preferred.
+// BeginNamedLogin uses the same descriptor-free options for every selection.
+func (s *Service) BeginNamedLogin(ctx context.Context, selection identification.Selection) (*protocol.CredentialAssertion, error) {
+	if !selection.Kind.Valid() {
+		return nil, ErrInvalidResponse
+	}
+	if store, ok := s.challenges.(*SQLChallenges); ok {
+		jkt := challengeDPoPJKT(ctx)
+		if jkt == "" {
+			return nil, ErrDPoPBindingRequired
+		}
+		defer s.enforceFloor(s.now())
+		assertion, data, err := s.wa.BeginDiscoverableLogin(gowebauthn.WithUserVerification(protocol.VerificationRequired))
+		if err != nil {
+			return nil, err
+		}
+		pc := PendingChallenge{Session: *data, Flow: FlowLoginMock, DPoPJKT: jkt, Expires: s.now().Add(s.challengeTTL)}
+		if err := store.save(ctx, data.Challenge, pc, &selection); err != nil {
+			return nil, err
+		}
+		return assertion, nil
+	}
+	if selection.Kind == identification.Email {
+		return s.BeginLogin(ctx, selection.Value)
+	}
+	// SQL authority exclusively supports the new named username primary.
+	defer s.enforceFloor(s.now())
+	return s.beginMockLogin(ctx)
+}
+
+// BeginLogin is the internal email-specific ceremony used by the existing
+// non-SQL service. Its public options are also descriptor-free.
 func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.CredentialAssertion, error) {
+	if _, ok := s.challenges.(*SQLChallenges); ok {
+		return s.BeginNamedLogin(ctx, identification.Selection{Kind: identification.Email, Value: email})
+	}
 	jkt := challengeDPoPJKT(ctx)
 	if jkt == "" {
 		return nil, ErrDPoPBindingRequired
@@ -366,7 +386,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 	case err == nil:
 		// Fall through to the checks below.
 	case errors.Is(err, pgx.ErrNoRows):
-		return s.beginMockLogin(ctx, email)
+		return s.beginMockLogin(ctx)
 	default:
 		return nil, fmt.Errorf("webauthn: load user: %w", err)
 	}
@@ -374,31 +394,21 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 	// A suspended, deleted, or governed account must not start a real ceremony,
 	// and must stay indistinguishable from an absent one.
 	if !isLoginEligible(user.Status) || user.DeletedAt.Valid || user.PrivilegedGoverned || user.Email == nil || *user.Email != email || s.bindEmail == nil {
-		return s.beginMockLogin(ctx, email)
+		return s.beginMockLogin(ctx)
 	}
 	binding, err := s.bindEmail(ctx, s.users, user)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: read primary email evidence: %w", err)
 	}
 	if binding == "" || len(user.WebauthnUserHandle) == 0 {
-		return s.beginMockLogin(ctx, email)
+		return s.beginMockLogin(ctx)
 	}
 
-	rows, err := s.creds.ListWebauthnCredentialsByUser(ctx, user.ID)
-	if err != nil {
-		return nil, fmt.Errorf("webauthn: list credentials: %w", err)
-	}
-	if len(rows) == 0 {
-		return s.beginMockLogin(ctx, email)
-	}
-
-	assertion, session, err := s.wa.BeginLogin(
-		newUserAdapter(user, user.WebauthnUserHandle, dbToCredentials(rows)),
-		gowebauthn.WithUserVerification(protocol.VerificationRequired),
-	)
+	assertion, session, err := s.wa.BeginDiscoverableLogin(gowebauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin login: %w", err)
 	}
+	session.UserID = user.WebauthnUserHandle
 
 	if err := s.challenges.Save(ctx, session.Challenge, PendingChallenge{
 		AuthVersion:  user.AuthVersion,
@@ -410,7 +420,7 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 		Expires:      s.now().Add(s.challengeTTL),
 	}); err != nil {
 		if errors.Is(err, ErrAccountNotActive) {
-			return s.beginMockLogin(ctx, email)
+			return s.beginMockLogin(ctx)
 		}
 		return nil, fmt.Errorf("webauthn: save challenge: %w", err)
 	}
@@ -418,18 +428,9 @@ func (s *Service) BeginLogin(ctx context.Context, email string) (*protocol.Crede
 	return assertion, nil
 }
 
-// beginMockLogin builds the decoy ceremony for an identity that cannot log in.
-//
-// It runs the same s.wa.BeginLogin as the real path, over a synthetic user, so
-// the emitted options match a genuine response field for field. The challenge is
-// stored like any other: the ceremony must be completable-looking right up to
-// the verify step, where it fails as an ordinary invalid assertion. Storing it
-// also means the mock consumes the same code path on verify, rather than
-// short-circuiting in a way that would itself be a distinguishing signal.
-func (s *Service) beginMockLogin(ctx context.Context, email string) (*protocol.CredentialAssertion, error) {
-	adapter := newMockUserAdapter(s.mockKey, email)
-
-	assertion, session, err := s.wa.BeginLogin(adapter, gowebauthn.WithUserVerification(protocol.VerificationRequired))
+// beginMockLogin stores a non-earning source with the same public options.
+func (s *Service) beginMockLogin(ctx context.Context) (*protocol.CredentialAssertion, error) {
+	assertion, session, err := s.wa.BeginDiscoverableLogin(gowebauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin mock login: %w", err)
 	}
@@ -448,7 +449,7 @@ func (s *Service) beginMockLogin(ctx context.Context, email string) (*protocol.C
 
 // enforceFloor pads a user-named login options request out to
 // s.namedLoginFloor measured from start, so the real and mock branches take the
-// same observable time regardless of how much work each did.
+// same minimum duration; work above the floor remains observable.
 func (s *Service) enforceFloor(start time.Time) {
 	if s.namedLoginFloor <= 0 {
 		return
@@ -516,7 +517,7 @@ func (s *Service) FinishLoginVersioned(ctx context.Context, body []byte) (LoginR
 		return LoginResult{}, err
 	}
 
-	if _, sqlMode := s.challenges.(*SQLChallenges); sqlMode {
+	if _, sqlMode := s.challenges.(*SQLChallenges); sqlMode || pending.IdentifierBinding != nil {
 		return LoginResult{}, ErrVerification
 	}
 	result, err := s.verifyReservedLogin(ctx, pending, parsed, s.completeLogin)
@@ -602,13 +603,13 @@ func (s *Service) finishNamedLogin(
 		}
 		return LoginResult{}, fmt.Errorf("webauthn: load user: %w", err)
 	}
-	if !isLoginEligible(user.Status) || user.DeletedAt.Valid || user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion || pending.EmailBinding == "" || s.bindEmail == nil {
+	if !isLoginEligible(user.Status) || user.DeletedAt.Valid || user.PrivilegedGoverned || user.AuthVersion != pending.AuthVersion || (pending.IdentifierBinding == nil && (pending.EmailBinding == "" || s.bindEmail == nil)) {
 		return LoginResult{}, ErrAccountNotActive
 	}
 	// Defensive: the account's handle must still be the one the challenge was
 	// issued for, otherwise the assertion is validated against a different
 	// identity than the browser was told about.
-	if !bytes.Equal(user.WebauthnUserHandle, pending.Session.UserID) {
+	if len(user.WebauthnUserHandle) != userHandleByteLen || !bytes.Equal(user.WebauthnUserHandle, pending.Session.UserID) || !bytes.Equal(parsed.Response.UserHandle, user.WebauthnUserHandle) {
 		return LoginResult{}, ErrVerification
 	}
 

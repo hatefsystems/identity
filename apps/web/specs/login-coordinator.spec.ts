@@ -27,13 +27,13 @@ function coordinator(fetcher: jest.Mock) {
 it('keeps opaque preauthentication out of state and sends only password and bound MFA with exact bytes', async () => {
   const fetched = jest.fn().mockResolvedValueOnce(json(mfaResponse())).mockResolvedValueOnce(new Response(null, { status: 204 }));
   const flow = coordinator(fetched);
-  await flow.password('هاتف۱۲', 'exact password');
+  await flow.password('username', 'هاتف۱۲', 'exact password');
   expect(flow.state.stage).toBe('mfa');
   expect(JSON.stringify(flow.state)).not.toContain('private-preauthentication');
   await flow.verifyTotp('023456');
   expect(flow.state).toEqual({ stage: 'session' });
   expect(fetched.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
-    [`${origin}/api/v1/auth/login`, { username: 'هاتف۱۲', password: 'exact password' }],
+    [`${origin}/api/v1/auth/login`, { identifier_type: 'username', identifier: 'هاتف۱۲', password: 'exact password' }],
     [`${origin}/api/v1/auth/login/mfa`, { preauthentication: 'private-preauthentication', code: '023456' }],
   ]);
   for (const [url, init] of fetched.mock.calls) {
@@ -51,8 +51,8 @@ it('keeps opaque preauthentication out of state and sends only password and boun
 it('preserves exact password/username bytes and accepts only a strict empty 204 or MFA envelope', async () => {
   const fetcher = jest.fn().mockResolvedValue(new Response(null, { status: 204 }));
   const flow = coordinator(fetcher);
-  await flow.password('هاتف۱۲', '  گذرواژه۱۲۳\u200c\u202e  ');
-  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ username: 'هاتف۱۲', password: '  گذرواژه۱۲۳\u200c\u202e  ' });
+  await flow.password('username', 'هاتف۱۲', '  گذرواژه۱۲۳\u200c\u202e  ');
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ identifier_type: 'username', identifier: 'هاتف۱۲', password: '  گذرواژه۱۲۳\u200c\u202e  ' });
   expect(flow.state.stage).toBe('session');
   flow.dispose();
 });
@@ -70,7 +70,7 @@ it.each([
 ])('rejects malformed or widened session/MFA success without replay: $status', async ({ value, status }) => {
   const fetcher = jest.fn().mockResolvedValue(json(value, status));
   const flow = coordinator(fetcher);
-  await expect(flow.password('username', 'exact password')).rejects.toMatchObject({ code: 'invalid_response', uncertain: true });
+  await expect(flow.password('username', 'username', 'exact password')).rejects.toMatchObject({ code: 'invalid_response', uncertain: true });
   expect(flow.state.stage).toBe('unconfirmed');
   expect(fetcher).toHaveBeenCalledTimes(1);
   flow.dispose();
@@ -81,7 +81,7 @@ it('retries only one explicit pre-handler nonce challenge with a new proof and i
     'DPoP-Nonce': 'safe-nonce', 'WWW-Authenticate': 'DPoP error="use_dpop_nonce"',
   })).mockResolvedValueOnce(new Response(null, { status: 204 }));
   const flow = coordinator(fetcher);
-  await flow.password('username', '  exact  ');
+  await flow.password('username', 'username', '  exact  ');
   const [first, second] = fetcher.mock.calls.map(([, init]) => init);
   expect(first.body).toBe(second.body);
   const claims = (init: RequestInit) => JSON.parse(Buffer.from((new Headers(init.headers).get('DPoP') ?? '').split('.')[1], 'base64url').toString());
@@ -97,7 +97,7 @@ it.each(['network', 'unknown', 'headerless-nonce'] as const)('never retries %s m
   if (kind === 'network') fetcher.mockRejectedValue(new Error('private network diagnostic'));
   else fetcher.mockResolvedValue(kind === 'unknown' ? json({ error: 'outcome_unknown' }, 503) : json({ error: 'use_dpop_nonce' }, 401, { 'DPoP-Nonce': 'unsafe-nonce' }));
   const flow = coordinator(fetcher);
-  await expect(flow.password('username', 'password')).rejects.toBeDefined();
+  await expect(flow.password('username', 'username', 'password')).rejects.toBeDefined();
   expect(flow.state.stage).toBe(kind === 'headerless-nonce' ? 'credentials' : 'unconfirmed');
   expect(fetcher).toHaveBeenCalledTimes(1);
   flow.dispose();
@@ -107,7 +107,7 @@ it('retains only definitive wrong-code authority for at most three explicit atte
   const response = mfaResponse();
   const fetcher = jest.fn().mockResolvedValueOnce(json(response)).mockImplementation(async () => json({ error: 'invalid_credentials' }, 401));
   const flow = coordinator(fetcher);
-  await flow.password('username', 'password');
+  await flow.password('username', 'username', 'password');
   for (let attempt = 0; attempt < 3; attempt++) {
     await expect(flow.verifyTotp('012345')).rejects.toMatchObject({ code: 'invalid_credentials' });
     if (attempt < 2) expect(flow.state).toEqual({ stage: 'mfa', expiresAt: response.expires_at });
@@ -123,7 +123,7 @@ it('checks monotonic as well as wall expiry without extending verification on a 
   jest.spyOn(performance, 'now').mockImplementation(() => monotonic);
   const fetcher = jest.fn().mockResolvedValue(json(mfaResponse()));
   const flow = coordinator(fetcher);
-  await flow.password('username', 'password');
+  await flow.password('username', 'username', 'password');
   const initial = flow.state;
   expect(flow.state).toEqual(initial);
   monotonic += 300001;
@@ -138,7 +138,7 @@ it('accepts bounded response latency without extending the local maximum verific
   const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
   const fetcher = jest.fn().mockResolvedValue(json({ ...mfaResponse(), expires_at: new Date(now + 300500).toISOString() }));
   const flow = coordinator(fetcher);
-  await flow.password('username', 'password');
+  await flow.password('username', 'username', 'password');
   expect(flow.state.stage).toBe('mfa');
   clock.mockReturnValue(now + 300001);
   expect(flow.state.stage).toBe('expired');
@@ -149,7 +149,7 @@ it('accepts bounded response latency without extending the local maximum verific
 it('keeps raw numeric contracts ASCII-only and clears state on dispose', async () => {
   const fetcher = jest.fn().mockResolvedValue(json(mfaResponse()));
   const flow = coordinator(fetcher);
-  await flow.password('username', 'password');
+  await flow.password('username', 'username', 'password');
   for (const code of ['۰۱۲۳۴۵', '٠١٢٣٤٥', '０１２３４５', '01 345', '\u202e012345', '0123456'])
     expect(() => flow.verifyTotp(code)).toThrow();
   expect(fetcher).toHaveBeenCalledTimes(1);

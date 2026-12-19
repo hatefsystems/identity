@@ -461,3 +461,36 @@ it('reports an unconfirmed status on pagehide once passkey verification has star
   expect(api.bootstrap).not.toHaveBeenCalled();
   expect(replace).not.toHaveBeenCalled();
 });
+
+it('uses explicit named options and keeps the selected kind on denial', async () => {
+  const environment = jest.replaceProperty(process, 'env', { ...process.env, NEXT_PUBLIC_SESSION_AUTHORITY_MODE: 'sql' });
+  try {
+    api.loginVerify.mockRejectedValueOnce(new PortalError('invalid_credentials', 401));
+    render(<PasskeyLogin />);
+    const selector = screen.getByLabelText('Passkey sign-in identifier');
+    fireEvent.change(selector, { target: { value: 'email' } });
+    const input = screen.getByLabelText<HTMLInputElement>('Verified email address');
+    fireEvent.change(input, { target: { value: 'fixture@example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Use a passkey' }));
+    await screen.findByRole('alert');
+    expect(api.loginOptions).toHaveBeenCalledTimes(1);
+    expect(api.loginOptions).toHaveBeenCalledWith(expect.any(AbortSignal), { identifier_type: 'email', identifier: 'fixture@example.test' });
+    expect((selector as HTMLSelectElement).value).toBe('email');
+    expect(api.bootstrap).not.toHaveBeenCalled();
+  } finally { environment.restore(); }
+});
+
+it('clears a named identifier on pagehide', () => {
+  const environment = jest.replaceProperty(process, 'env', { ...process.env, NEXT_PUBLIC_SESSION_AUTHORITY_MODE: 'sql' });
+  try {
+    render(<PasskeyLogin />);
+    const selector = screen.getByLabelText('Passkey sign-in identifier');
+    fireEvent.change(selector, { target: { value: 'email' } });
+    const input = screen.getByLabelText<HTMLInputElement>('Verified email address');
+    fireEvent.change(input, { target: { value: 'fixture@example.test' } });
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    expect(input.value).toBe('');
+    expect((selector as HTMLSelectElement).value).toBe('email');
+    expect(api.loginOptions).not.toHaveBeenCalled();
+  } finally { environment.restore(); }
+});

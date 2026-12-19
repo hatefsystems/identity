@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
 import {
@@ -204,20 +205,60 @@ async function passkeyMFA(browser, harness, locale, account) {
   }
 }
 
+// Both locales share one subnet. Options, verify and their nonce challenges
+// all count, so let the previous locale's SQL charges expire between journeys.
+async function waitForPasskeyWindow(harness) {
+  const remaining = () =>
+    Number(
+      harness.sqlControl.query(`
+        SELECT greatest(0, ceil(extract(epoch FROM max(expires) - clock_timestamp()) * 1000))
+        FROM session_auth.admission_charge WHERE budget = 'webauthn-subnet'`)
+    );
+  const ms = remaining();
+  assert(Number.isInteger(ms) && ms >= 0 && ms <= 60_000, 'Unexpected WebAuthn admission window');
+  if (ms > 0) await delay(ms);
+  assert.equal(remaining(), 0, 'Previous locale still has live WebAuthn charges');
+}
+
+async function waitForPasskeyDenial(page) {
+  await page
+    .getByRole('alert')
+    .filter({
+      hasText: localizedText(
+        'Verification failed or expired. Use a current authenticator code or start a new passkey verification.'
+      ),
+    })
+    .waitFor();
+}
+
+async function observePasskeyPrompts(page) {
+  // Capture only the public policy, never a challenge, descriptor or assertion.
+  const prompts = [];
+  await page.exposeFunction('__recordPromptPolicy', (compliant) => prompts.push(compliant));
+  await page.addInitScript(() => {
+    const get = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = (options) => {
+      const key = options.publicKey;
+      void globalThis
+        .__recordPromptPolicy(
+          key?.userVerification === 'required' && key.allowCredentials === undefined
+        )
+        .then(() => {
+          globalThis.__t18PromptStarted = Boolean(key);
+        });
+      return get(options);
+    };
+  });
+  return prompts;
+}
+
 async function explicitPasskey(browser, harness, locale, account) {
   setBrowserLocale(locale);
   const { context, observed } = await newContext(browser, harness);
   try {
     const page = await context.newPage();
     await watchPrivateMount(page);
-    await page.addInitScript(() => {
-      const get = navigator.credentials.get.bind(navigator.credentials);
-      navigator.credentials.get = (options) => {
-        globalThis.__t18PromptStarted = Boolean(options.publicKey);
-        globalThis.__t18PromptUV = options.publicKey?.userVerification ?? null;
-        return get(options);
-      };
-    });
+    const prompts = await observePasskeyPrompts(page);
     const small = locale === 'fa-IR';
     const { cdp, authenticatorId } = await addAuthenticator(page, account.credentials[0]);
     await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false });
@@ -246,13 +287,10 @@ async function explicitPasskey(browser, harness, locale, account) {
     const options = page.waitForResponse((response) =>
       new URL(response.url()).pathname === passkeyOptions && response.status() === 200);
     await button.press('Enter');
-    await options;
+    const supplied = await options;
+    assert(!Object.hasOwn((await supplied.json()).publicKey, 'allowCredentials'));
     await page.waitForFunction(() => globalThis.__t18PromptStarted === true);
-    assert.equal(
-      await page.evaluate(() => globalThis.__t18PromptUV),
-      'required',
-      'Passkey ceremony did not request required UV'
-    );
+    assert.deepEqual(prompts, [true], 'Expected a descriptor-free UV prompt');
     await page.getByRole('button', { name: localizedText('Cancel sign in'), exact: true }).press('Enter');
     await page.getByRole('status').filter({
       hasText: localizedText('Sign-in cancelled here before passkey verification was sent. Start again when you are ready.'),
@@ -285,9 +323,7 @@ async function explicitPasskey(browser, harness, locale, account) {
     } finally {
       await page.unroute(harness.origin + passkeyVerify, expireAttempt);
     }
-    await page.getByRole('alert').filter({
-      hasText: localizedText('Verification failed or expired. Use a current authenticator code or start a new passkey verification.'),
-    }).waitFor();
+    await waitForPasskeyDenial(page);
     assert(
       requested.every((path) => path === passkeyOptions || path === passkeyVerify),
       'Expired passkey triggered implicit fallback'
@@ -304,9 +340,11 @@ async function explicitPasskey(browser, harness, locale, account) {
     await page.waitForURL(harness.origin + '/dashboard');
     await ready(page);
     await clean(page, observed);
+    assert.deepEqual(prompts, [true, true, true], 'Discoverable prompt policy changed');
     return {
       locale,
       cancelledWithoutFallback: true,
+      descriptorFreePrompts: true,
       expiredChallengeDenied: true,
       actualUV: true,
       normalSession: true,
@@ -316,6 +354,121 @@ async function explicitPasskey(browser, harness, locale, account) {
   } finally {
     await context.close();
   }
+}
+
+async function explicitIdentification(browser, harness, locale, account, other) {
+  setBrowserLocale(locale);
+  const password = await newContext(browser, harness);
+  try {
+    const page = await password.context.newPage();
+    await watchPrivateMount(page);
+    await visit(page, harness.origin, '/login');
+    const selector = page.getByRole('combobox', {
+      name: localizedText('Password sign-in identifier'),
+      exact: true,
+    });
+    await selector.selectOption('email');
+    const email = page.getByLabel(localizedText('Verified email address'), { exact: true });
+    assert.equal(await email.getAttribute('inputmode'), 'email');
+    assert.equal(await email.getAttribute('autocomplete'), 'username');
+    const secret = page.getByLabel(localizedText('Password'), { exact: true });
+    const submit = page.getByRole('button', {
+      name: localizedText('Sign in with password'),
+      exact: true,
+    });
+    const selections = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/api/v1/auth/')) {
+        selections.push(path === loginRoute && request.postDataJSON().identifier_type === 'email');
+      }
+    });
+    await email.fill(account.username);
+    await secret.fill(account.password);
+    const denied = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === loginRoute && !r.headers()['dpop-nonce']
+    );
+    await submit.press('Enter');
+    assert.equal((await denied).status(), 401);
+    await page
+      .getByRole('alert')
+      .filter({
+        hasText: localizedText(
+          'This sign-in step could not be completed. Check your details before explicitly trying again.'
+        ),
+      })
+      .waitFor();
+    assert.equal(await selector.inputValue(), 'email');
+    assert(
+      !(await password.context.cookies(harness.origin)).some((c) => c.name === '__Host-session')
+    );
+    assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
+    await email.fill(account.email);
+    await secret.fill(account.password);
+    const complete = page.waitForResponse(r => new URL(r.url()).pathname === loginRoute && !r.headers()['dpop-nonce']);
+    await submit.press('Enter');
+    const response = await complete;
+    assert.equal(response.status(), 204);
+    assert(response.request().postDataJSON().identifier_type === 'email', 'Password selected wrong identifier kind');
+    assert((await response.allHeaders())['x-portal-subject'] === account.user_id, 'Email password selected wrong account');
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+    await clean(page, password.observed);
+    assert(
+      selections.length >= 2 && selections.every(Boolean),
+      'Password login switched kind or method'
+    );
+  } finally { await password.context.close(); }
+
+  const named = await newContext(browser, harness);
+  try {
+    const page = await named.context.newPage();
+    await watchPrivateMount(page);
+    const prompts = await observePasskeyPrompts(page);
+    await addAuthenticator(page, account.credentials[0]);
+    await visit(page, harness.origin, '/login/webauthn');
+    const selector = page.getByRole('combobox', {
+      name: localizedText('Passkey sign-in identifier'),
+      exact: true,
+    });
+    const kind = locale === 'en' ? 'username' : 'email';
+    await selector.selectOption(kind);
+    const identifier = page.getByLabel(localizedText(kind === 'username' ? 'Username' : 'Verified email address'), { exact: true });
+    const button = page.getByRole('button', { name: localizedText('Use a passkey'), exact: true });
+    const run = async (value, status) => {
+      await identifier.fill(value);
+      const options = page.waitForResponse(r => new URL(r.url()).pathname === passkeyOptions && r.status() === 200);
+      const verified = page.waitForResponse(r => new URL(r.url()).pathname === passkeyVerify && !r.headers()['dpop-nonce']);
+      await button.press('Enter');
+      const supplied = await options;
+      const body = supplied.request().postDataJSON();
+      assert(body.identifier_type === kind && body.identifier === value, 'Named options changed the explicit selection');
+      assert(!Object.hasOwn((await supplied.json()).publicKey, 'allowCredentials'), 'Anonymous options exposed descriptors');
+      const response = await verified;
+      assert.equal(response.status(), status, 'Named passkey disposition');
+      return response;
+    };
+    await run(other[kind], 401);
+    await waitForPasskeyDenial(page);
+    assert(await selector.inputValue() === kind, 'Denial changed the identifier kind');
+    assert(!(await named.context.cookies(harness.origin)).some(cookie => cookie.name === '__Host-session'));
+    assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
+    const response = await run(account[kind], 204);
+    assert((await response.allHeaders())['x-portal-subject'] === account.user_id, 'Named passkey selected wrong account');
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+    await clean(page, named.observed);
+    assert.deepEqual(prompts, [true, true], 'Expected descriptor-free named UV prompts');
+  } finally { await named.context.close(); }
+  return {
+    locale,
+    emailPassword: true,
+    wrongKindDenied: true,
+    namedPasskey: true,
+    substitutionDenied: true,
+    descriptorsAbsent: true,
+    descriptorFreePrompts: true,
+  };
 }
 
 async function watchPrivateMount(page) {
@@ -733,6 +886,7 @@ try {
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
     passkey: harness.fixture('login-seed', { scenario: 'passkey-only', totp: false, role: 'ordinary' }),
+    explicit: harness.fixture('login-seed', { scenario: 'dual', totp: false, role: 'ordinary' }),
     passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
     mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
     uncertainMFA: harness.fixture('login-seed', {
@@ -743,8 +897,11 @@ try {
   }));
   const locales = [];
   const primaryPasskey = [];
+  const explicit = [];
   for (const test of cases) {
+    if (primaryPasskey.length > 0) await waitForPasskeyWindow(harness);
     primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
+    explicit.push(await explicitIdentification(browser, harness, test.locale, test.explicit, test.second));
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
     await passkeyMFA(browser, harness, test.locale, test.passkeyMFA);
     await mfaCompletion(
@@ -772,6 +929,7 @@ try {
     identity,
     locales,
     primaryPasskey,
+    explicitIdentification: explicit,
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

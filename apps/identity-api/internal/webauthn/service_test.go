@@ -1342,11 +1342,8 @@ func TestBeginLoginOptions(t *testing.T) {
 	if options.Response.RelyingPartyID != "localhost" {
 		t.Errorf("rpId = %q, want %q", options.Response.RelyingPartyID, "localhost")
 	}
-	if len(options.Response.AllowedCredentials) != 1 {
-		t.Fatalf("len(allowCredentials) = %d, want 1", len(options.Response.AllowedCredentials))
-	}
-	if got := options.Response.AllowedCredentials[0].CredentialID; !bytes.Equal(got, fx.auth.credID) {
-		t.Errorf("allowCredentials[0] = %x, want %x", []byte(got), fx.auth.credID)
+	if len(options.Response.AllowedCredentials) != 0 {
+		t.Fatal("named options exposed credentials")
 	}
 	if len(options.Response.Challenge) < 16 {
 		t.Errorf("challenge = %d bytes, want at least 16", len(options.Response.Challenge))
@@ -1426,32 +1423,30 @@ func TestBeginLoginAnswersUnusableAccountsWithMock(t *testing.T) {
 			if len(options.Response.Challenge) < 16 {
 				t.Errorf("challenge = %d bytes, want at least 16", len(options.Response.Challenge))
 			}
-			if len(options.Response.AllowedCredentials) != mockCredentialCount {
-				t.Fatalf("len(allowCredentials) = %d, want %d",
-					len(options.Response.AllowedCredentials), mockCredentialCount)
-			}
-			if got := len(options.Response.AllowedCredentials[0].CredentialID); got != mockCredentialIDLen {
-				t.Errorf("decoy credential id = %d bytes, want %d", got, mockCredentialIDLen)
+			if len(options.Response.AllowedCredentials) != 0 {
+				t.Fatal("decoy exposed credentials")
 			}
 
 			pending, err := fx.challenges.Take(fx.ctx(), challengeOf(options.Response.Challenge), ChallengeBinding{
-				Flows: []Flow{FlowLoginMock}, DPoPJKT: testBrowserJKT,
+				Flows: []Flow{FlowLoginMock, FlowLoginNamed}, DPoPJKT: testBrowserJKT,
 			})
 			if err != nil {
 				t.Fatalf("mock challenge was not stored: %v", err)
 			}
-			if pending.Flow != FlowLoginMock {
-				t.Errorf("flow = %v, want %v", pending.Flow, FlowLoginMock)
+			if tc.name == "handle but no credentials" {
+				if pending.Flow != FlowLoginNamed || pending.UserRef != fx.user.ID {
+					t.Fatal("zero-key account lost its private binding")
+				}
+			} else if pending.Flow != FlowLoginMock || pending.UserRef != uuid.Nil {
+				t.Fatal("ineligible account obtained a named source")
 			}
-			if pending.UserRef != uuid.Nil {
-				t.Errorf("UserRef = %s, want uuid.Nil (a decoy names no account)", pending.UserRef)
-			}
+
 		})
 	}
 }
 
 // TestBeginLoginMockIsIndistinguishableFromReal compares a decoy against a
-// genuine ceremony field by field. Only the challenge and the credential IDs may
+// genuine ceremony field by field. Only the random challenge may
 // differ; anything else would be a usable enumeration signal.
 func TestBeginLoginMockIsIndistinguishableFromReal(t *testing.T) {
 	fx := newFixture(t)
@@ -1486,17 +1481,8 @@ func TestBeginLoginMockIsIndistinguishableFromReal(t *testing.T) {
 		t.Errorf("len(allowCredentials): real %d, mock %d",
 			len(realOptions.Response.AllowedCredentials), len(mockOptions.Response.AllowedCredentials))
 	}
-	realCred := realOptions.Response.AllowedCredentials[0]
-	mockCred := mockOptions.Response.AllowedCredentials[0]
-	if len(realCred.CredentialID) != len(mockCred.CredentialID) {
-		t.Errorf("credential id length: real %d, mock %d",
-			len(realCred.CredentialID), len(mockCred.CredentialID))
-	}
-	if realCred.Type != mockCred.Type {
-		t.Errorf("credential type: real %q, mock %q", realCred.Type, mockCred.Type)
-	}
-	if len(realCred.Transport) != len(mockCred.Transport) {
-		t.Errorf("transports: real %v, mock %v", realCred.Transport, mockCred.Transport)
+	if len(realOptions.Response.AllowedCredentials) != 0 || len(mockOptions.Response.AllowedCredentials) != 0 {
+		t.Fatal("named response contained descriptors")
 	}
 
 	// The serialised payloads must also agree on their key set, since a missing
@@ -1533,65 +1519,40 @@ func topLevelKeys(t *testing.T, options *protocol.CredentialAssertion) map[strin
 	return out
 }
 
-// TestBeginLoginMockIsStablePerIdentity proves the decoy is derived, not random:
-// asking twice for the same unknown email yields the same credential IDs (a real
-// account would), while a different email yields different ones.
-func TestBeginLoginMockIsStablePerIdentity(t *testing.T) {
+// Repeated requests reveal neither stable credential IDs nor descriptor lists.
+func TestBeginLoginRepeatedOptions(t *testing.T) {
 	fx := newFixture(t)
-
-	first, err := fx.svc.BeginLogin(fx.ctx(), "ghost@example.com")
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-	second, err := fx.svc.BeginLogin(fx.ctx(), "ghost@example.com")
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-	other, err := fx.svc.BeginLogin(fx.ctx(), "someone-else@example.com")
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-
-	firstID := first.Response.AllowedCredentials[0].CredentialID
-	secondID := second.Response.AllowedCredentials[0].CredentialID
-	otherID := other.Response.AllowedCredentials[0].CredentialID
-
-	if !bytes.Equal(firstID, secondID) {
-		t.Errorf("decoy id changed between calls: %x then %x (a real account's would not)", firstID, secondID)
-	}
-	if bytes.Equal(firstID, otherID) {
-		t.Error("two different emails produced the same decoy credential id")
-	}
-	// The challenge must still be fresh every time, exactly like a real one.
-	if bytes.Equal(first.Response.Challenge, second.Response.Challenge) {
-		t.Error("the mock ceremony reused a challenge")
+	seen := map[string]bool{}
+	var reference []byte
+	for count := range 3 {
+		if count > 0 {
+			fx.register(t, newSoftAuthenticator(t))
+		}
+		for _, email := range []string{*fx.user.Email, "ghost@example.com", *fx.user.Email, " GHOST@Example.COM "} {
+			options, err := fx.svc.BeginLogin(fx.ctx(), email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			challenge := challengeOf(options.Response.Challenge)
+			if seen[challenge] || len(options.Response.Challenge) != 32 || options.Response.UserVerification != protocol.VerificationRequired {
+				t.Fatal("invalid challenge or UV policy")
+			}
+			seen[challenge] = true
+			options.Response.Challenge = make([]byte, 32)
+			wire, err := json.Marshal(options)
+			if err != nil || bytes.Contains(wire, []byte("allowCredentials")) {
+				t.Fatal("invalid or descriptor-bearing options", err)
+			}
+			if reference == nil {
+				reference = wire
+			} else if !bytes.Equal(reference, wire) {
+				t.Fatalf("public options differed with %d credentials", count)
+			}
+		}
 	}
 }
 
-// TestBeginLoginMockNormalisesIdentity proves case and surrounding whitespace do
-// not produce different decoys for what is the same identity.
-func TestBeginLoginMockNormalisesIdentity(t *testing.T) {
-	fx := newFixture(t)
-
-	lower, err := fx.svc.BeginLogin(fx.ctx(), "ghost@example.com")
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-	messy, err := fx.svc.BeginLogin(fx.ctx(), "  GHOST@Example.COM  ")
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-
-	if !bytes.Equal(
-		lower.Response.AllowedCredentials[0].CredentialID,
-		messy.Response.AllowedCredentials[0].CredentialID,
-	) {
-		t.Error("the same identity in different case produced different decoys")
-	}
-}
-
-// TestBeginLoginAppliesTimingFloor proves both branches are padded to the same
-// budget, so the server-side work difference is not measurable.
+// Both branches enforce a minimum duration; slower work remains observable.
 func TestBeginLoginAppliesTimingFloor(t *testing.T) {
 	fx := newFixture(t)
 	fx.register(t, fx.auth)
@@ -1642,8 +1603,8 @@ func TestFinishLoginRejectsMockChallenge(t *testing.T) {
 	}
 	// Even a well-formed assertion over the decoy's own credential ID fails:
 	// no private key exists for it.
-	fx.auth.credID = options.Response.AllowedCredentials[0].CredentialID
-	body := fx.auth.assertion(challengeOf(options.Response.Challenge), nil)
+	fx.register(t, fx.auth)
+	body := fx.auth.assertion(challengeOf(options.Response.Challenge), fx.handle(t))
 
 	userID, err := fx.svc.FinishLogin(fx.ctx(), body)
 	if !errors.Is(err, ErrMockChallenge) {

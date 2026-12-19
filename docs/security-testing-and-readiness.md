@@ -1779,3 +1779,64 @@ stays enforced and T41C stays blocked. Production activation remains
 unauthorized, and outstanding dependency-security findings remain in force.
 Separate owner authorization is required before merging PR #27 or starting T18A
 implementation.
+
+#### T18A explicit identification design and verification boundary
+
+Ordinary SQL admission checks mandatory immutable username ownership. The staged
+SQL source records an explicit username key and its policy identity, fingerprint,
+lookup key identity and epoch, or the SHA-256 binding of the current authenticated
+email evidence. Email lookup admits a single eligible
+association, including the pending-deletion reservation in uniqueness checking.
+The deciding transaction revalidates the exact association under the account
+lock, and independent MFA completion rechecks the persisted association before
+authority. Session policy revision 3 fences older source contracts through
+migration 27. It changes policy metadata and requires a fresh login after the
+policy change; it does not migrate account data.
+
+Three named-passkey options designs were considered. Publishing a padded list
+would still disclose stable IDs, ordering and descriptor details. Removing
+named selection would lose an approved account selection journey. The selected
+design uses the normal discoverable options builder for every selection, stores
+the candidate account and association privately, and verifies the returned
+credential and handle against that exact account. Even a zero-key eligible
+account may have a private source; it cannot complete without an eligible
+credential. Absent, stale, unverified, ambiguous and excluded selections yield
+non-earning sources. A PostgreSQL failure is an unavailable response.
+
+The staged SQL installation requires resident credentials for the descriptor-free
+chooser. Nonresident keys cannot complete these ceremonies. The browser or
+authenticator may display locally available accounts for the RP and the
+user may observe selection, cancellation, and the final result. Browser/OS
+behavior, timing above the existing minimum floor, contention and service
+availability remain measurable. No universal timing or constant-work claim
+is made. The stored ordinary credential representation does not persist
+transport hints; descriptor-free options cannot emit them. The password quota
+remains per canonical explicitly selected identifier, with shared subnet and
+Argon2 admission. An account with both identifiers can receive attempts through
+each selection; correlating anonymous quota responses across aliases would reveal
+association.
+
+The SQL integration matrix exercises descriptor absence, exact response
+length and shape with only the random challenge substituted, repeated requests,
+sanitized foreign-credential denials, email/password and named/passkey success,
+email-absent paths, ambiguous associations and changed proof provenance. Timing
+samples are diagnostic observations. Full hosted GATE01/GATE02/GATE03 and
+independent review remain prerequisite evidence for T18A-C01. The approved
+limited dormant-foundation restriction, T27 gate and empty real-hardware
+allowlist continue to apply.
+
+
+On 2026-12-19, the focused owned PostgreSQL/Redis run passed
+`TestT18AExplicitIdentificationAndAnonymousOptionsIntegration`,
+`TestSQLPrimaryDecisionAfterSecurityMutationIntegration`,
+`TestSQLPrimaryRedisAndDatabaseOutageIntegration` and
+`TestSQLPasskeyAndPreauthConcurrencyIntegration` with confirmed service teardown.
+Across 20 populations and 60 options responses, all bodies were 147 bytes,
+with identical non-challenge fields and relevant headers. The recorded end-to-end
+options samples ranged from approximately 165 to 222 milliseconds on this
+disposable fixture, which does not establish timing immunity. The lock-wait
+matrix included email replacement, verification removal and named-email removal.
+Focused Go race tests and vet, SQL vet, web lint and type checking, 163 focused
+web tests and 195 harness tests passed. The independent static review found
+no blocking findings within the staged SQL scope. Hosted CI and independent
+manual platform/Persian/accessibility acceptance are still pending.

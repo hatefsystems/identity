@@ -150,11 +150,11 @@ test('first-passkey DPoP probe sends authority only at options and never carries
   })) };
   const options = '/api/v1/auth/webauthn/register/generate-options';
   const password = ' exact fixture password ', username = 'owned-fixture-username';
-  await api(page, '/api/v1/auth/login', { method: 'POST', body: { username, password } });
+  await api(page, '/api/v1/auth/login', { method: 'POST', body: { identifier_type: 'username', identifier: username, password } });
   await api(page, options, { method: 'POST', sessionID: 'same-session', actionProof: proof, body: {} });
   await api(page, '/api/v1/auth/webauthn/register/verify', { method: 'POST', sessionID: 'same-session', body: { response: {} } });
   assert.equal(calls.length, 3);
-  assert.deepEqual(JSON.parse(calls[0].body), { username, password }, 'Password fixture bytes changed before API login');
+  assert.deepEqual(JSON.parse(calls[0].body), { identifier_type: 'username', identifier: username, password }, 'Password fixture bytes changed before API login');
   assert.equal(calls[0].headers['X-Action-Proof'], undefined);
   assert.equal(calls[0].headers['X-Portal-Session'], undefined);
   assert.equal(calls[1].headers['X-Action-Proof'], proof);
@@ -237,7 +237,7 @@ test('first-passkey owned harness is explicit default-off and reuses password-on
   assert.match(passwordProbe, /await page\.route\(endpoint, stop\)/);
   assert.match(passwordProbe, /await route\.abort\('aborted'\)/);
   assert.match(passwordProbe, /await api\(page, '\/api\/v1\/auth\/login', \{ method: 'POST'/);
-  assert.match(passwordProbe, /body: \{ username: fixture\.username, password: fixture\.password \}/);
+  assert.match(passwordProbe, /body: \{ identifier_type: 'username', identifier: fixture\.username, password: fixture\.password \}/);
   assert.match(passwordProbe, /profile\.body\.id, fixture\.user_id/);
   assert.match(passwordProbe, /state\.auth_version, fixture\.auth_version/);
   assert.match(passwordProbe, /state\.primary_method, 'password'/);
@@ -396,6 +396,16 @@ test('browser failures never print request headers, bodies or locator values', (
   const helperMessage = browserFailure(helperFailure, 'profile-sessions');
   assert.match(helperMessage, /at browser-localization\.mjs:187:9/);
   assert.doesNotMatch(helperMessage, /PRIVATE|cookie=|secret/);
+  for (const file of ['geography-browser.mjs', 'geography-harness.mjs']) {
+    const message = browserFailure(
+      { stack: `PRIVATE query\n at run (${file}:15:8)` },
+      'geography-browser'
+    );
+    assert.equal(
+      message,
+      `Portal browser operation failed during geography-browser at ${file}:15:8; sensitive exception details suppressed.`
+    );
+  }
 });
 
 test('document diagnostics expose only fixed markers and bounded counts, never private content', () => {

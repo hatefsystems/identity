@@ -21,6 +21,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -370,61 +371,46 @@ func (s *Server) handleWebAuthnListKeys() http.HandlerFunc {
 	}
 }
 
-// handleWebAuthnLoginOptions serves POST
-// /api/v1/auth/webauthn/login/generate-options for both login paths.
-//
-// With the email field omitted it runs the discoverable ceremony: the
-// response is identical for every caller because the server resolves nothing
-// before answering. With an email it runs the user-named ceremony, which is
-// account-harvesting resistant in a different way — an identity that cannot sign
-// in gets a decoy ceremony rather than an error, so a 200 here says nothing
-// about whether the account exists (docs/api-design.md §1.3,
-// docs/frontend-pages.md §5.4).
-//
-// An empty body is accepted and treated as the discoverable flow, so a client
-// that has nothing to send does not have to POST "{}".
+// handleWebAuthnLoginOptions accepts an empty object for discoverable sign-in,
+// or an explicit named identifier. Every accepted named selection receives
+// descriptor-free options; its private association is bound server-side.
 func (s *Server) handleWebAuthnLoginOptions() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
+			return
+		}
 		body, ok := s.readWebAuthnBody(w, r)
 		if !ok {
 			return
 		}
 
-		var suppliedEmail json.RawMessage
+		var selection *identification.Selection
 		if len(bytes.TrimSpace(body)) > 0 {
-			var fields map[string]json.RawMessage
-			if !utf8.Valid(body) || !uniqueJSONFields(body) || json.Unmarshal(body, &fields) != nil {
+			fields, valid := exactObject(body, nil, []string{"identifier_type", "identifier"})
+			if !utf8.Valid(body) || !uniqueJSONFields(body) || !valid || (len(fields) != 0 && len(fields) != 2) {
 				writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
 				return
 			}
-			for name, value := range fields {
-				if !strings.EqualFold(name, "email") {
-					continue
-				}
-				if suppliedEmail != nil {
+			if len(fields) == 2 {
+				var kind, value string
+				if !validNameJSONString(fields["identifier_type"]) || !validNameJSONString(fields["identifier"]) ||
+					json.Unmarshal(fields["identifier_type"], &kind) != nil || json.Unmarshal(fields["identifier"], &value) != nil ||
+					!identification.Kind(kind).Valid() || strings.TrimSpace(value) == "" || len(value) > 1024 {
 					writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
 					return
 				}
-				suppliedEmail = value
+				selection = &identification.Selection{Kind: identification.Kind(kind), Value: value}
 			}
 		}
-
-		var (
-			options *protocol.CredentialAssertion
-			err     error
-			op      string
-		)
-		if suppliedEmail == nil {
-			op = "begin discoverable login"
+		var options *protocol.CredentialAssertion
+		var err error
+		op := "begin discoverable login"
+		if selection == nil {
 			options, err = s.deps.WebAuthn.BeginDiscoverableLogin(r.Context())
 		} else {
-			var email string
-			if json.Unmarshal(suppliedEmail, &email) != nil || strings.TrimSpace(email) == "" {
-				writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
-				return
-			}
-			op = "begin login"
-			options, err = s.deps.WebAuthn.BeginLogin(r.Context(), email)
+			op = "begin named login"
+			options, err = s.deps.WebAuthn.BeginNamedLogin(r.Context(), *selection)
 		}
 		if err != nil {
 			s.writeWebAuthnLoginError(w, op, err)

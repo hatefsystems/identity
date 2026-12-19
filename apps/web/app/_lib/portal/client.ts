@@ -782,10 +782,16 @@ export class PortalClient {
     );
   }
 
-  loginOptions(signal: AbortSignal) {
-    return this.request(passkeyOptionsPath, record, {
+  loginOptions(signal: AbortSignal, selection?: { identifier_type: "username" | "email"; identifier: string }) {
+    return this.request(passkeyOptionsPath, (value) => {
+      const result = record(value);
+      const options = record(result.publicKey);
+      if (options.allowCredentials !== undefined && (!Array.isArray(options.allowCredentials) || options.allowCredentials.length !== 0))
+        throw new PortalError("invalid_response");
+      return result;
+    }, {
       method: 'POST',
-      body: {},
+      body: selection ?? {},
       signal,
       anonymous: true,
     });

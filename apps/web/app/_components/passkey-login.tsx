@@ -15,8 +15,9 @@ import { errorMessage, isAborted, PortalError, throwIfAborted } from '../_lib/po
 import { invalidateOtherTabs } from '../_lib/portal/invalidation';
 import { safeReturnPath } from '../_lib/portal/validation';
 import { requireWebAuthn, usePasskey } from '../_lib/portal/webauthn';
-import { LoginCoordinator } from '../_lib/portal/login-coordinator';
+import { LoginCoordinator, type IdentifierKind } from '../_lib/portal/login-coordinator';
 import { Login } from './login';
+import { AuthField } from '../(auth)/_components/form-controls';
 
 export function PasskeyLogin({
   label,
@@ -28,6 +29,9 @@ export function PasskeyLogin({
   const t = useTranslations();
   const message = useMessage();
   const router = useRouter();
+  const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
+  const [kind, setKind] = useState<IdentifierKind | 'discoverable'>('discoverable');
+  const [identifier, setIdentifier] = useState('');
   const [hydrated, setHydrated] = useState(false);
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<Message>('');
@@ -56,7 +60,7 @@ export function PasskeyLogin({
 
   useEffect(() => {
     setHydrated(true);
-    const leave = () => stop(false);
+    const leave = () => { setIdentifier(''); stop(false); };
     window.addEventListener('pagehide', leave);
     return () => {
       window.removeEventListener('pagehide', leave);
@@ -71,7 +75,7 @@ export function PasskeyLogin({
   }, [error, status]);
 
   async function login() {
-    if (active.current) return;
+    if (active.current || (kind !== 'discoverable' && !identifier.trim())) return;
     const controller = new AbortController();
     const operation = { controller, verificationStarted: false };
     active.current = operation;
@@ -81,11 +85,13 @@ export function PasskeyLogin({
     let client: PortalClient | undefined;
     try {
       requireWebAuthn();
-      if (process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql') client = new PortalClient();
+      if (sqlSessions) client = new PortalClient();
       await browserKey(true, controller.signal);
       throwIfAborted(controller.signal);
       client ??= new PortalClient();
-      const options = await client.loginOptions(controller.signal);
+      const options = kind === 'discoverable'
+        ? await client.loginOptions(controller.signal)
+        : await client.loginOptions(controller.signal, { identifier_type: kind, identifier });
       throwIfAborted(controller.signal);
       const assertion = await usePasskey(options, controller.signal);
       throwIfAborted(controller.signal);
@@ -98,6 +104,7 @@ export function PasskeyLogin({
           const coordinator = new LoginCoordinator(client);
           coordinator.acceptPasskeyMfa(result);
           mfaLifetime.current = coordinator;
+          setIdentifier('');
           setMfa(coordinator);
           client = undefined;
           return;
@@ -141,6 +148,7 @@ export function PasskeyLogin({
   if (mfa) return <Login coordinator={mfa} onRestart={() => {
     mfaLifetime.current = undefined;
     setMfa(undefined);
+    setIdentifier('');
     setStatus('');
     setError('');
   }} />;
@@ -149,7 +157,7 @@ export function PasskeyLogin({
     <div className="space-y-4">
       {introduction && (
         <p className="rounded-md bg-muted/50 p-4 text-sm leading-relaxed">
-          {t('auth.passkey.intro')}
+          {t(sqlSessions ? 'auth.passkey.sqlIntro' : 'auth.passkey.intro')}
         </p>
       )}
       <p
@@ -170,12 +178,51 @@ export function PasskeyLogin({
           {message(error)}
         </p>
       )}
+      {sqlSessions && hydrated && (
+        <>
+          <label className="block space-y-2">
+            <span>{t('auth.login.passkeyIdentifierKind')}</span>
+            <select
+              className="block min-h-11 w-full rounded-md border border-input bg-background px-3"
+              value={kind}
+              disabled={pending}
+              onChange={(event) => {
+                if (active.current) return;
+                const value = event.target.value;
+                if (value !== 'username' && value !== 'email' && value !== 'discoverable') return;
+                setKind(value);
+                setIdentifier('');
+                setError('');
+                setStatus('');
+              }}
+            >
+              <option value="discoverable">{t('auth.login.discoverable')}</option>
+              <option value="username">{t('auth.login.username')}</option>
+              <option value="email">{t('auth.login.email')}</option>
+            </select>
+          </label>
+          {kind !== 'discoverable' && (
+            <AuthField
+              label={t(kind === 'email' ? 'auth.login.email' : 'auth.login.username')}
+              hint={t(kind === 'email' ? 'auth.login.emailHint' : 'auth.login.usernameHint')}
+              type="text"
+              inputMode={kind === 'email' ? 'email' : 'text'}
+              value={identifier}
+              disabled={pending}
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={(event) => setIdentifier(event.target.value)}
+            />
+          )}
+        </>
+      )}
       <Button
         ref={button}
         type="button"
         data-testid="passkey-login"
         onClick={login}
-        disabled={!hydrated || pending}
+        disabled={!hydrated || pending || (kind !== 'discoverable' && !identifier.trim())}
         className="h-auto min-h-11 w-full whitespace-normal"
       >
         <Fingerprint aria-hidden="true" />

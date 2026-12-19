@@ -290,7 +290,7 @@ func TestFirstPasskeyRealHTTPEmailSMSIntegration(t *testing.T) {
 		t.Run(channel, func(t *testing.T) {
 			f := newFirstHTTPFixture(t, channel)
 			a := f.login.account(t, "password_only", false)
-			f.request(t, 0, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, nil, 204)
+			f.request(t, 0, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, nil, 204)
 			f.request(t, 0, firstPasskeyProofPath+"/challenge", map[string]string{"password": " " + a.secret, "channel": channel}, nil, 403)
 			proof := f.earn(t, a, channel)
 			options := f.options(t, proof, 200)
@@ -324,7 +324,7 @@ func TestFirstPasskeyRealHTTPEmailSMSIntegration(t *testing.T) {
 			}
 			f.request(t, 1, firstPasskeyProofPath+"/challenge", map[string]string{"password": a.secret, "channel": channel}, nil, 401)
 			f.current, f.cookies = session.Session{}, nil
-			f.request(t, 0, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, nil, 204)
+			f.request(t, 0, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, nil, 204)
 			f.request(t, 1, firstPasskeyProofPath+"/challenge", map[string]string{"password": a.secret, "channel": channel}, nil, 403)
 			f.options(t, proof, 403)
 		})
@@ -334,7 +334,7 @@ func TestFirstPasskeyRealHTTPEmailSMSIntegration(t *testing.T) {
 func TestFirstPasskeyRealHTTPHeaderBindingsAndNoRefundIntegration(t *testing.T) {
 	f := newFirstHTTPFixture(t, "email")
 	a := f.login.account(t, "password_only", false)
-	f.request(t, 0, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, nil, 204)
+	f.request(t, 0, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, nil, 204)
 	proof := f.earn(t, a, "email")
 	for _, purpose := range []string{accountDeletionProofPath, passwordChangeProofPath} {
 		var challenge, foreign firstHTTPAuthority
@@ -392,7 +392,7 @@ func TestFirstPasskeyRealHTTPCurrentContactAndPolicyIntegration(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newFirstHTTPFixture(t, "email")
 			a := f.login.account(t, "password_only", false)
-			f.request(t, 0, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, nil, 204)
+			f.request(t, 0, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, nil, 204)
 			if mode == "delivery-unknown" {
 				f.delivery.err = io.ErrUnexpectedEOF
 				body := f.request(t, 0, firstPasskeyProofPath+"/challenge", map[string]string{"password": a.secret, "channel": "email"}, nil, 503)

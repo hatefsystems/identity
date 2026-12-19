@@ -81,16 +81,11 @@ type Config struct {
 	// find, silently pushing users onto the user-named fallback that Task 4.3
 	// exists to move away from.
 	ResidentKey string
-	// MockChallengeKey is the server-held secret used to derive the stable
-	// decoy credential IDs returned for user-named logins against identities
-	// that cannot log in (see mock.go). It is required, because a predictable
-	// or empty key would let an attacker recompute a decoy locally and so
-	// recognise it, defeating the whole defence.
+	// MockChallengeKey remains part of the admitted installation fingerprint.
+	// Anonymous options no longer derive credential IDs from it.
 	MockChallengeKey []byte
-	// NamedLoginFloor is the minimum wall-clock duration a user-named
-	// generate-options request takes, applied identically to the real and mock
-	// branches so the server-side work difference is not observable. Zero
-	// disables the padding.
+	// NamedLoginFloor is a minimum response duration for named options.
+	// Work exceeding this floor can still be observable.
 	NamedLoginFloor time.Duration
 }
 
@@ -128,9 +123,7 @@ type Service struct {
 	challengeTTL time.Duration
 	// residentKey is the residentKey requirement applied to registration.
 	residentKey protocol.ResidentKeyRequirement
-	// mockKey derives the decoy credentials for the user-named login fallback.
-	mockKey []byte
-	// namedLoginFloor is the constant-time budget for a user-named login
+	// namedLoginFloor is the minimum duration for a user-named login
 	// options request; zero disables padding.
 	namedLoginFloor time.Duration
 	// now is injectable so challenge-expiry math is deterministic in tests.
@@ -222,8 +215,6 @@ func New(cfg Config, users UserStore, creds CredentialStore, challenges Challeng
 
 	// The key is copied so a later mutation of the caller's slice cannot change
 	// which decoys this service derives.
-	mockKey := make([]byte, len(cfg.MockChallengeKey))
-	copy(mockKey, cfg.MockChallengeKey)
 
 	svc := &Service{
 		wa:              wa,
@@ -233,7 +224,6 @@ func New(cfg Config, users UserStore, creds CredentialStore, challenges Challeng
 		challenges:      challenges,
 		challengeTTL:    cfg.ChallengeTTL,
 		residentKey:     residentKey,
-		mockKey:         mockKey,
 		namedLoginFloor: cfg.NamedLoginFloor,
 		now:             time.Now,
 		sleep:           time.Sleep,

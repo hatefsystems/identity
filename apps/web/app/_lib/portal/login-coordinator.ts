@@ -3,6 +3,8 @@ import { PortalError, throwIfAborted } from './errors';
 import { emptyResponse } from './json-response';
 import { identifier, record, timestamp } from './validation';
 
+export type IdentifierKind = "username" | "email";
+
 export type LoginState =
   | { stage: 'credentials' | 'session' | 'unconfirmed' | 'expired' | 'closed' }
   | { stage: 'mfa'; expiresAt: string };
@@ -47,12 +49,13 @@ export class LoginCoordinator {
     this.outcome(result, 200, Date.now());
   }
 
-  password(username: string, password: string): Promise<void> {
-    this.credentials(username);
+  password(kind: IdentifierKind, identifier: string, password: string): Promise<void> {
+    this.credentials(identifier);
+    if (kind !== "username" && kind !== "email") throw new PortalError("invalid_request");
     if (typeof password !== 'string' || !password || /\p{Cs}/u.test(password) ||
       new TextEncoder().encode(password).length > 1024)
       return Promise.reject(new PortalError('invalid_request'));
-    return this.run('/api/v1/auth/login', { username, password }, (value, status, requestedAt) =>
+    return this.run('/api/v1/auth/login', { identifier_type: kind, identifier, password }, (value, status, requestedAt) =>
       this.outcome(value, status, requestedAt));
   }
 

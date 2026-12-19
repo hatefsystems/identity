@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"time"
@@ -17,8 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
 //go:embed policy-v1.json
@@ -28,7 +32,7 @@ var policyManifest []byte
 func AuthorityDigest() [32]byte { return sha256.Sum256(policyManifest) }
 
 // SQLPolicyRevision fences the integrated ordinary MFA policy.
-const SQLPolicyRevision int64 = 2
+const SQLPolicyRevision int64 = 3
 
 const preauthCapacityGuard int64 = 5400002
 
@@ -38,6 +42,8 @@ var ErrSQLCredentialCloned = errors.New("session: WebAuthn counter did not advan
 // SQLAuthority verifies the original factor in the caller's deciding transaction.
 // The contact verifier reads the protected contact against the same locked account.
 type SQLAuthority struct {
+	Usernames        *username.Store
+	BindEmail        contactproof.EmailBinder
 	VerifyContact    func(context.Context, *db.Queries, uuid.UUID) error
 	FreshLoginHookTx func(context.Context, pgx.Tx, FreshLogin) error
 }
@@ -193,11 +199,13 @@ func RejectSQLSource(ctx context.Context, primary PrimaryDB, account uuid.NullUU
 	})
 }
 
-func (a *SQLAuthority) eligible(ctx context.Context, q *db.Queries, u db.User, version int64) error {
+// CheckOrdinaryEligibility checks the locked account before expensive primary
+// verification and again at the final authority decision.
+func (a *SQLAuthority) CheckOrdinaryEligibility(ctx context.Context, q *db.Queries, u db.User, version int64) error {
 	if a == nil || a.VerifyContact == nil {
 		return ErrStoreUnavailable
 	}
-	if u.ID == uuid.Nil || u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != version {
+	if u.ID == uuid.Nil || u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != version || len(u.UsernameKey) != 32 {
 		return ErrAccountIneligible
 	}
 	privileged, err := q.UserHasPrivilegedRole(ctx, u.ID)
@@ -207,13 +215,17 @@ func (a *SQLAuthority) eligible(ctx context.Context, q *db.Queries, u db.User, v
 	if privileged {
 		return ErrAccountIneligible
 	}
-	return a.VerifyContact(ctx, q, u.ID)
+	err = a.VerifyContact(ctx, q, u.ID)
+	if errors.Is(err, contactproof.ErrInvalid) {
+		return ErrAccountIneligible
+	}
+	return err
 }
 
 func (a *SQLAuthority) eligibleEvidence(ctx context.Context, tx pgx.Tx, u db.User, p db.SessionAuthPrimaryEvidence) error {
 	q := db.New(tx)
 	if p.Category == "ordinary" {
-		return a.eligible(ctx, q, u, p.Version)
+		return a.CheckOrdinaryEligibility(ctx, q, u, p.Version)
 	}
 	if p.Category != "privileged" || a == nil || a.VerifyContact == nil || !u.PrivilegedGoverned ||
 		u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != p.Version ||
@@ -274,6 +286,81 @@ func oneRow(n int64, err error) error {
 	return nil
 }
 
+// sourceIdentifier extracts the immutable named association from its source.
+func sourceIdentifier(flow string, raw []byte) (identification.Binding, error) {
+	var binding identification.Binding
+	switch flow {
+	case "password":
+		if err := json.Unmarshal(raw, &binding); err != nil {
+			return binding, ErrAccountIneligible
+		}
+	case "named":
+		var ceremony struct {
+			IdentifierBinding identification.Binding `json:"identifier_binding"`
+		}
+		if err := json.Unmarshal(raw, &ceremony); err != nil {
+			return binding, ErrAccountIneligible
+		}
+		binding = ceremony.IdentifierBinding
+	default:
+		return binding, nil
+	}
+	if !binding.Valid() {
+		return binding, ErrAccountIneligible
+	}
+	return binding, nil
+}
+
+// GuardIdentifierSourceTx acquires the applicable username policy guard
+// before any session-policy/account locks. The source flow and binding are
+// immutable; this read supplies only the guard key, not earning authority.
+func (a *SQLAuthority) GuardIdentifierSourceTx(ctx context.Context, tx pgx.Tx, source uuid.UUID) error {
+	var flow string
+	var raw []byte
+	if err := tx.QueryRow(ctx, "SELECT flow,binding FROM session_auth.attempt WHERE attempt_id=$1", source).Scan(&flow, &raw); err != nil {
+		return err
+	}
+	binding, err := sourceIdentifier(flow, raw)
+	if err != nil {
+		return err
+	}
+	if binding.Kind != identification.Username {
+		return nil
+	}
+	if a.Usernames == nil {
+		return ErrStoreUnavailable
+	}
+	guard, err := a.Usernames.GuardAuthority(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if guard.Epoch != binding.UsernameEpoch || guard.PolicyID.String() != binding.UsernamePolicyID || !bytes.Equal(guard.Fingerprint[:], binding.UsernameFingerprint) || guard.KeyID != binding.UsernameLookupKeyID {
+		return ErrAccountIneligible
+	}
+	return nil
+}
+
+// verifyIdentifierTx revalidates the persisted association for both the primary
+// and independent MFA decision. The account and source locks are already held.
+func (a *SQLAuthority) verifyIdentifierTx(ctx context.Context, tx pgx.Tx, u db.User, src db.SessionAuthAttempt) error {
+	binding, err := sourceIdentifier(src.Flow, src.Binding)
+	if err != nil {
+		return err
+	}
+	if binding.Kind == "" {
+		return nil
+	}
+
+	matches, err := binding.MatchesTx(ctx, tx, u, a.BindEmail)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return ErrAccountIneligible
+	}
+	return nil
+}
+
 // DecidePrimaryTx stages a direct or MFA-pending disposition. Caller has
 // acquired the appropriate username guard. No external effect occurs here.
 func (a *SQLAuthority) DecidePrimaryTx(ctx context.Context, tx pgx.Tx, p PrimaryDecision) (SQLDelivery, error) {
@@ -304,7 +391,10 @@ func (a *SQLAuthority) DecidePrimaryTx(ctx context.Context, tx pgx.Tx, p Primary
 		!boundMethod {
 		return SQLDelivery{}, ErrAccountIneligible
 	}
-	if err = a.eligible(ctx, q, u, p.Version); err != nil {
+	if err = a.CheckOrdinaryEligibility(ctx, q, u, p.Version); err != nil {
+		return SQLDelivery{}, err
+	}
+	if err = a.verifyIdentifierTx(ctx, tx, u, src); err != nil {
 		return SQLDelivery{}, err
 	}
 	ref, err := verifyCredentialTx(ctx, q, u, p)
@@ -467,7 +557,8 @@ func stageNormal(ctx context.Context, tx pgx.Tx, c db.InsertSessionCompletionPar
 }
 
 // CompleteNormalTx consumes the locked, reserved preauth in T21A's existing
-// transaction. The caller took policy/account/user/source/preauth locks before
+// transaction. The caller took the applicable username policy guard, then
+// session policy/account/user/source/preauth locks before
 // inserting the one accepted login step. It must roll back on every error.
 func (a *SQLAuthority) CompleteNormalTx(ctx context.Context, tx pgx.Tx, subject, source, claim uuid.UUID, key []byte, meta Metadata) (SQLDelivery, error) {
 	if tx == nil || source == uuid.Nil || subject == uuid.Nil || claim == uuid.Nil || len(key) != 32 {
@@ -493,6 +584,9 @@ func (a *SQLAuthority) CompleteNormalTx(ctx context.Context, tx pgx.Tx, subject,
 		return SQLDelivery{}, ErrAccountIneligible
 	}
 	if err = a.eligibleEvidence(ctx, tx, u, p); err != nil {
+		return SQLDelivery{}, err
+	}
+	if err = a.verifyIdentifierTx(ctx, tx, u, src); err != nil {
 		return SQLDelivery{}, err
 	}
 	h, err := q.LockSessionPreauth(ctx, source)

@@ -613,7 +613,7 @@ func TestWebAuthnLoginRoutesAreUnauthenticated(t *testing.T) {
 	// service answers with a mock ceremony rather than an error, which is what
 	// makes the endpoint useless for enumeration. Reaching 200 without a cookie
 	// is itself the proof the guard is not in front of this route.
-	rec := fx.do(http.MethodPost, "/api/v1/auth/webauthn/login/generate-options", []byte(`{"email":"passkey@example.com"}`), nil)
+	rec := fx.do(http.MethodPost, "/api/v1/auth/webauthn/login/generate-options", []byte(`{"identifier_type":"email","identifier":"passkey@example.com"}`), nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
@@ -879,7 +879,6 @@ func TestLoginOptionsOmittedEmailRunsDiscoverableFlow(t *testing.T) {
 		"absent body":  nil,
 		"empty body":   {},
 		"empty object": []byte(`{}`),
-		"other field":  []byte(`{"other":"field"}`),
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
@@ -917,7 +916,13 @@ func TestLoginOptionsOmittedEmailRunsDiscoverableFlow(t *testing.T) {
 func TestLoginOptionsMalformedJSONReturns400(t *testing.T) {
 	fx := newWebAuthnTestServer(t)
 
-	for _, body := range []string{"nope", `{"email":""}`, `{"email":"   "}`, `{"email":"\u0085\t"}`, `{"email":null}`, `{"email":42}`, `{"email":" ","Email":"named@example.test"}`} {
+	for _, path := range []string{"/api/v1/auth/webauthn/login/generate-options?", "/api/v1/auth/webauthn/login/generate-options?identifier_type=email&identifier=fixture"} {
+		if rec := fx.do(http.MethodPost, path, []byte(`{}`), nil); rec.Code != 400 {
+			t.Fatal("query was silently reinterpreted")
+		}
+	}
+
+	for _, body := range []string{"nope", `{"other":"field"}`, `{"identifier_type":"mobile","identifier":"fixture"}`, `{"identifier_type":"email"}`, `{"identifier":"fixture"}`, `{"identifier_type":"email","identifier":null}`, `{"identifier_type":"email","identifier":"fixture","username":"contradictory"}`, `{"email":""}`, `{"email":"   "}`, `{"email":"\u0085\t"}`, `{"email":null}`, `{"email":42}`, `{"email":" ","Email":"named@example.test"}`} {
 		rec := fx.do(http.MethodPost, "/api/v1/auth/webauthn/login/generate-options", []byte(body), nil)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -957,7 +962,7 @@ func TestLoginOptionsIsNotAnEnumerationOracle(t *testing.T) {
 		"passkey@example.com", // real, no passkey
 		"nobody@example.com",  // never registered
 	} {
-		body, err := json.Marshal(map[string]string{"email": email})
+		body, err := json.Marshal(map[string]string{"identifier_type": "email", "identifier": email})
 		if err != nil {
 			t.Fatalf("marshal request: %v", err)
 		}

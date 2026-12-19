@@ -10,12 +10,16 @@ export async function generateMetadata() {
 export default async function LoginPage() {
   const t = await getTranslations('auth');
   const loginEnabled = process.env.NEXT_PUBLIC_LOGIN_ENABLED === 'true';
+  const methods =
+    process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql'
+      ? 'login.sqlMethods'
+      : 'login.ordinaryMethods';
   const privileged = process.env.IDENTITY_T17A_DISPOSABLE_BROWSER === 'true'
     ? await getTranslations('privileged') : undefined;
   return (
     <AuthCard
       title={t('pages.login.title')}
-      description={t(loginEnabled ? 'login.ordinaryMethods' : 'pages.login.description')}
+      description={t(loginEnabled ? methods : 'pages.login.description')}
       footer={
         <>
           <span>{t('pages.login.new')}</span>

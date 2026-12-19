@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 )
 
 func TestNamedLoginCanonicalEmailMatchesRealAndDecoyIdentities(t *testing.T) {
@@ -24,21 +25,20 @@ func TestNamedLoginCanonicalEmailMatchesRealAndDecoyIdentities(t *testing.T) {
 				f.users.mu.Unlock()
 				f.register(t, f.auth)
 			}
-			var first []byte
 			for _, input := range []string{canonical, " U\u0308SER@EXAMPLE.TEST "} {
 				options, err := f.svc.BeginLogin(f.ctx(), input)
-				if err != nil || len(options.Response.AllowedCredentials) != 1 {
+				if err != nil || len(options.Response.AllowedCredentials) != 0 {
 					t.Fatalf("canonical named login failed: %v", err)
 				}
-				id := options.Response.AllowedCredentials[0].CredentialID
-				if first != nil && !bytes.Equal(first, id) {
-					t.Fatal("canonical equivalents selected different credentials")
+				pending, err := f.challenges.Take(f.ctx(), challengeOf(options.Response.Challenge), ChallengeBinding{Flows: []Flow{FlowLoginMock, FlowLoginNamed}, DPoPJKT: testBrowserJKT})
+				if err != nil {
+					t.Fatal(err)
 				}
-				if real && !bytes.Equal(id, f.auth.credID) {
-					t.Fatal("canonical real identity was replaced with a decoy")
+				if real && (pending.Flow != FlowLoginNamed || pending.UserRef != f.user.ID) || !real && pending.Flow != FlowLoginMock {
+					t.Fatal("canonical equivalent selected wrong association")
 				}
-				first = append([]byte(nil), id...)
 			}
+
 		})
 	}
 }
@@ -60,9 +60,11 @@ func TestNamedLoginRequiresCurrentBoundEvidence(t *testing.T) {
 		return binding, nil
 	}
 	options, err := f.svc.BeginLogin(f.ctx(), *f.user.Email)
-	if err != nil || len(options.Response.AllowedCredentials) != 1 ||
-		bytes.Equal(options.Response.AllowedCredentials[0].CredentialID, f.auth.credID) {
-		t.Fatal("unverified email selected a real credential", err)
+	if err != nil || len(options.Response.AllowedCredentials) != 0 {
+		t.Fatal("unverified email returned nonuniform options", err)
+	}
+	if _, err := f.challenges.Take(f.ctx(), challengeOf(options.Response.Challenge), ChallengeBinding{Flows: []Flow{FlowLoginMock}, DPoPJKT: testBrowserJKT}); err != nil {
+		t.Fatal("unverified email selected account", err)
 	}
 
 	binding = "original protected association"
@@ -74,5 +76,27 @@ func TestNamedLoginRequiresCurrentBoundEvidence(t *testing.T) {
 	binding = "replacement protected association"
 	if _, err := f.svc.FinishLogin(f.ctx(), body); !errors.Is(err, ErrVerification) {
 		t.Fatal("changed evidence retained named login authority", err)
+	}
+}
+
+func TestNonSQLChallengeCannotUseSQLIdentifierBinding(t *testing.T) {
+	f := newFixture(t)
+	f.register(t, f.auth)
+	options, err := f.svc.BeginLogin(f.ctx(), *f.user.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge := challengeOf(options.Response.Challenge)
+	pending, err := f.challenges.Take(f.ctx(), challenge, ChallengeBinding{Flows: []Flow{FlowLoginNamed}, DPoPJKT: testBrowserJKT})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.EmailBinding = ""
+	pending.IdentifierBinding = &identification.Binding{Kind: identification.Email, Digest: bytes.Repeat([]byte{7}, 32)}
+	if err := f.challenges.Save(f.ctx(), challenge, pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.FinishLogin(f.ctx(), f.auth.assertion(challenge, f.handle(t))); !errors.Is(err, ErrVerification) {
+		t.Fatal("SQL source accepted by non-SQL verifier", err)
 	}
 }

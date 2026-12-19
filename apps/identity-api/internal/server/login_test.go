@@ -151,13 +151,15 @@ func TestLoginHTTPStrictUsernameContractAndBrowserProof(t *testing.T) {
 		status int
 	}{
 		{name: "email_identifier", body: `{"email":"owned@example.invalid","password":"secret"}`, status: 400},
-		{name: "unknown_field", body: `{"username":"fixture_user","password":"secret","email":"ignored@example.invalid"}`, status: 400},
-		{name: "duplicate_field", body: `{"username":"first","username":"last","password":"secret"}`, status: 400},
-		{name: "null_password", body: `{"username":"fixture_user","password":null}`, status: 400},
-		{name: "lone_surrogate", body: `{"username":"fixture_user","password":"\ud800"}`, status: 400},
-		{name: "query_credentials", body: `{"username":"fixture_user","password":"secret"}`, path: "/api/v1/auth/login?password=secret", status: 400},
-		{name: "empty_query", body: `{"username":"fixture_user","password":"secret"}`, path: "/api/v1/auth/login?", status: 400},
-		{name: "oversized", body: `{"username":"fixture_user","password":"` + strings.Repeat("x", 8192) + `"}`, status: 400},
+		{name: "missing_kind", body: `{"username":"fixture_user","password":"secret"}`, status: 400},
+		{name: "unsupported_kind", body: `{"identifier_type":"mobile","identifier":"fixture_user","password":"secret"}`, status: 400},
+		{name: "unknown_field", body: `{"identifier_type":"username","identifier":"fixture_user","password":"secret","email":"ignored@example.invalid"}`, status: 400},
+		{name: "duplicate_field", body: `{"identifier_type":"username","identifier":"first","identifier":"last","password":"secret"}`, status: 400},
+		{name: "null_password", body: `{"identifier_type":"username","identifier":"fixture_user","password":null}`, status: 400},
+		{name: "lone_surrogate", body: `{"identifier_type":"username","identifier":"fixture_user","password":"\ud800"}`, status: 400},
+		{name: "query_credentials", body: `{"identifier_type":"username","identifier":"fixture_user","password":"secret"}`, path: "/api/v1/auth/login?password=secret", status: 400},
+		{name: "empty_query", body: `{"identifier_type":"username","identifier":"fixture_user","password":"secret"}`, path: "/api/v1/auth/login?", status: 400},
+		{name: "oversized", body: `{"identifier_type":"username","identifier":"fixture_user","password":"` + strings.Repeat("x", 8192) + `"}`, status: 400},
 		{name: "missing_proof", status: 401, mutate: func(r *http.Request) { r.Header.Del("DPoP") }},
 		{name: "wrong_origin", status: 403, mutate: func(r *http.Request) { r.Header.Set("Origin", "https://sibling.identity.example") }},
 		{name: "form_content_type", status: 415, mutate: func(r *http.Request) { r.Header.Set("Content-Type", "application/x-www-form-urlencoded") }},
@@ -165,7 +167,7 @@ func TestLoginHTTPStrictUsernameContractAndBrowserProof(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLoginHTTPFixture(t, true)
 			if tc.body == "" {
-				tc.body = `{"username":"fixture_user","password":"secret"}`
+				tc.body = `{"identifier_type":"username","identifier":"fixture_user","password":"secret"}`
 			}
 			if tc.path == "" {
 				tc.path = "/api/v1/auth/login"
@@ -200,7 +202,7 @@ func TestLoginHTTPGenericPasswordFailures(t *testing.T) {
 				f.user.PasswordHash = &hash
 				f.users.byID[f.user.ID] = f.user
 			}
-			req := loginHTTPRequest(t, f.browser, "/api/v1/auth/login", loginHTTPBody(t, map[string]string{"username": name, "password": "not the password"}))
+			req := loginHTTPRequest(t, f.browser, "/api/v1/auth/login", loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": name, "password": "not the password"}))
 			response := boundaryServe(t, f.server, req, 401)
 			requireLoginNoCookie(t, response)
 			if publicBody == "" {
@@ -221,7 +223,7 @@ func TestLoginHTTPMFAHasNoSessionUntilCompletionAndPersistsEarnedEvidence(t *tes
 	}
 	f.user.PasswordHash = &hash
 	f.users.byID[f.user.ID] = f.user
-	first := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login", `{"username":"fixture_user","password":"private fixture password"}`), 200)
+	first := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login", `{"identifier_type":"username","identifier":"fixture_user","password":"private fixture password"}`), 200)
 	requireLoginNoCookie(t, first)
 	var challenge struct {
 		Status            string    `json:"status"`
@@ -262,7 +264,7 @@ func TestLoginHTTPMFAHasNoSessionUntilCompletionAndPersistsEarnedEvidence(t *tes
 
 func TestLoginHTTPMFAAttemptExhaustionAndDefaultOffCompletion(t *testing.T) {
 	f := newLoginHTTPFixture(t, false)
-	response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login", `{"username":"fixture_user","password":"secret"}`), 404)
+	response := boundaryServe(t, f.server, loginHTTPRequest(t, f.browser, "/api/v1/auth/login", `{"identifier_type":"username","identifier":"fixture_user","password":"secret"}`), 404)
 	requireLoginNoCookie(t, response)
 	first := f.passkeyPending(t)
 	for _, code := range []string{"111111", "222222", "333333", "123456"} {
@@ -376,7 +378,7 @@ func TestLoginAdmissionBoundsNonceAllocationAcrossAllRoutes(t *testing.T) {
 	}
 	f.server.deps.WebAuthnLimiter, f.server.deps.DPoPValidator = limiter, validator
 	routes := []struct{ path, body string }{
-		{"/api/v1/auth/login", `{"username":"fixture_user","password":"incorrect"}`},
+		{"/api/v1/auth/login", `{"identifier_type":"username","identifier":"fixture_user","password":"incorrect"}`},
 		{"/api/v1/auth/login/mfa", `{"preauthentication":"opaque","code":"123456"}`},
 	}
 	for attempt := range 120 {

@@ -286,6 +286,18 @@ func TestRegistrationUsernamePolicyRequiredBeforeDial(t *testing.T) {
 	}
 }
 
+func TestSQLNamedPasskeysRequireUsernamePolicyBeforeDial(t *testing.T) {
+	t.Setenv("T17A_DISPOSABLE_PRIVILEGED_LOGIN", "")
+	t.Setenv(config.EnvUsernameEnabled, "false")
+	for _, enabled := range []string{"false", "true"} {
+		t.Setenv("LOGIN_ENABLED", enabled)
+		err := runSQLSessions(config.Config{}, config.WebAuthnConfig{}, slog.New(slog.DiscardHandler))
+		if err == nil || !strings.Contains(err.Error(), config.EnvUsernameEnabled) {
+			t.Fatalf("LOGIN_ENABLED=%s: missing username admission did not stop SQL startup: %v", enabled, err)
+		}
+	}
+}
+
 func TestDisabledUsernameCompositionIgnoresUnusedSecrets(t *testing.T) {
 	productionStartupEnvironment(t)
 	for _, setting := range []string{"USERNAME_POLICY_JSON", "USERNAME_REGEX", "USERNAME_LOOKUP_KEY", "USERNAME_LOOKUP_KEY_ID"} {

@@ -22,7 +22,7 @@ email/SMS sign-in option or ownership-to-login handoff (SEC02).
 Separately enabled signup has the conditional contract below. Password reset and
 neutral TOTP previews remain disconnected. No UI description asserts deployed enablement.
 
-- `/login` : Localized login screen. `NEXT_PUBLIC_LOGIN_ENABLED` selects whether username-and-password sign-in is offered. Passkey sign-in remains explicit. The screen does not offer an unavailable lost-factor flow or repurpose deletion cancellation. Target named identification is mandatory username or explicitly selected current verified unique primary email, never mobile or implicit fallback (SEC01).
+- `/login` : Localized login screen. `NEXT_PUBLIC_LOGIN_ENABLED` selects whether username-and-password sign-in is offered. Passkey sign-in remains explicit. The screen does not offer an unavailable lost-factor flow or repurpose deletion cancellation. Staged SQL mode offers explicit username and current verified primary email identification for password and passkey sign-in, alongside identifier-free passkey sign-in (SEC01).
 - `/login/webauthn` : Live discoverable-passkey sign-in, started only by the explicit "Use a passkey" button. The device chooses an existing account; the portal does not ask for an email first.
 - `/register` : Current owned Unicode email, Iranian mobile and username input, explicit ownership proofs, then resident UV-passkey creation. No password, new mailbox, role or session is created; completion links to normal login. T31-T37 extend this same route, not a second registration implementation.
 - `/verify-totp` : Localized availability notice, not an active login challenge, enrollment confirmation or Step-up session. Neutral form components remain test-only previews; active login MFA uses its own bound client flow.
@@ -242,7 +242,7 @@ Current controls reduce identifier exposure; they do not completely prevent
 enumeration or establish timing indistinguishability:
 
 - **Discoverable login:** The portal explicitly invokes `navigator.credentials.get` with empty `allowCredentials`, avoiding a named-account credential-list query. Native UV may use PIN or biometrics; the application never collects either.
-- **Named API login:** Decoy options and a timing floor exist as an intentional named capability, not a hypothetical legacy lane. Real multi-key descriptor counts can still expose account existence. SEC01 requires inventory-resistant named options and negative size/count/timing evidence before target acceptance.
+- **Named API login:** Decoy options and a timing floor exist as an intentional named capability, not a hypothetical legacy lane. T18A uses descriptor-free options with a privately bound account. The native chooser can display RP credentials available on the device, and a different account choice is denied. The timing floor cannot eliminate variation from lookup work or native behavior.
 
 The admin UI follows [API section 1.7](api-design.md#17-admin--moderation-api): exact-email account search and Task 7.6 legal attribution are body-only. Super Admin receives content-free verification only; Support receives no email, roles or hold details. DPO attribution grants do not imply permission to browse live account profiles.
 

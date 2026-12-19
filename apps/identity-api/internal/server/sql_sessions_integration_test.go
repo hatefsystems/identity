@@ -118,18 +118,20 @@ func sqlReplicaWithChallengeTTL(t *testing.T, f *realLoginFixture, pool *pgxpool
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := &session.SQLAuthority{FreshLoginHookTx: hook, VerifyContact: func(ctx context.Context, q *db.Queries, subject uuid.UUID) error {
-		ev, err := contactproof.Read(ctx, q, f.cipher, subject, contactproof.Email)
-		if err != nil {
-			return err
+	auth := &session.SQLAuthority{Usernames: names, BindEmail: contactproof.BindPrimaryEmail(f.cipher), FreshLoginHookTx: hook, VerifyContact: func(ctx context.Context, q *db.Queries, subject uuid.UUID) error {
+		for _, channel := range []string{contactproof.Email, contactproof.Phone} {
+			ev, err := contactproof.Read(ctx, q, f.cipher, subject, channel)
+			if err != nil {
+				return err
+			}
+			if ev != nil {
+				return nil
+			}
 		}
-		if ev == nil {
-			return session.ErrAccountIneligible
-		}
-		return nil
+		return session.ErrAccountIneligible
 	}}
 	q := db.New(pool)
-	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPDisplayName: "Identity", RPOrigins: []string{f.browser.origin}, ChallengeTTL: ttl, UserVerification: "required", MockChallengeKey: bytes.Repeat([]byte{9}, 32), AccountState: session.NewSQLAccountState(pool)}, q, q, &webauthn.SQLChallenges{Admission: admission, RPID: "identity.example"}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(f.cipher)))
+	wa, err := webauthn.New(webauthn.Config{RPID: "identity.example", RPDisplayName: "Identity", RPOrigins: []string{f.browser.origin}, ChallengeTTL: ttl, UserVerification: "required", MockChallengeKey: bytes.Repeat([]byte{9}, 32), AccountState: session.NewSQLAccountState(pool)}, q, q, &webauthn.SQLChallenges{Admission: admission, RPID: "identity.example", Authority: auth}, webauthn.WithTransacter(pool), webauthn.WithPrimaryEmailBinding(contactproof.BindPrimaryEmail(f.cipher)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +312,7 @@ func TestSQLSessionAuthorityReplicasIntegration(t *testing.T) {
 	})
 	s2 := sqlReplica(t, f, p2, nil)
 	signIn := func(s *Server, a realLoginAccount) *httptest.ResponseRecorder {
-		b, err := json.Marshal(map[string]string{"username": a.name, "password": a.secret})
+		b, err := json.Marshal(map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -485,7 +487,7 @@ func TestSQLPasskeyAndPreauthConcurrencyIntegration(t *testing.T) {
 	begin := func(account realLoginAccount, named bool) *protocol.CredentialAssertion {
 		body := []byte("{}")
 		if named {
-			body, _ = json.Marshal(map[string]string{"email": *account.user.Email})
+			body, _ = json.Marshal(map[string]string{"identifier_type": "email", "identifier": *account.user.Email})
 		}
 		r := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", body, nil, "", false)
 		if r.Code != 200 {
@@ -665,7 +667,7 @@ func TestSQLPasswordPrimaryMatrixIntegration(t *testing.T) {
 	api := sqlReplica(t, f, pool, nil)
 	attempt := func(replica *Server, name, supplied string) *httptest.ResponseRecorder {
 		return sqlRequest(t, replica, f.browser, "POST", "/api/v1/auth/login",
-			[]byte(loginHTTPBody(t, map[string]string{"username": name, "password": supplied})), nil, "", false)
+			[]byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": name, "password": supplied})), nil, "", false)
 	}
 	for _, vector := range []struct{ description, name, supplied string }{
 		{"invalid spelling", "unknown", exactPhrase},
@@ -764,6 +766,9 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 		passkey        bool
 		initialMFA     bool
 	}{
+		{"email_password_replaced", "UPDATE users SET email=$2 WHERE id=$1", "new-mail@fixture.invalid", false, false},
+		{"email_password_unverified", "DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel='email'", nil, false, false},
+		{"email_named_removed", "UPDATE users SET email=NULL WHERE id=$1", nil, true, false},
 		{"password_removed", "UPDATE users SET password_hash=NULL, auth_version=auth_version+1 WHERE id=$1", nil, false, false},
 		{"password_changed", "UPDATE users SET password_hash=$2, auth_version=auth_version+1 WHERE id=$1", replacedHash, false, false},
 		{"required_mfa", "UPDATE users SET is_mfa_enabled=true, auth_version=auth_version+1 WHERE id=$1", nil, false, false},
@@ -780,7 +785,10 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 			account := f.account(t, "dual", spec.initialMFA)
 			barrier := &primaryDecisionBarrier{skip: 1, entered: make(chan struct{}), release: make(chan struct{})}
 			path := "/api/v1/auth/login"
-			body := []byte(loginHTTPBody(t, map[string]string{"username": account.name, "password": account.secret}))
+			body := []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": account.name, "password": account.secret}))
+			if strings.HasPrefix(spec.name, "email_password") {
+				body = []byte(loginHTTPBody(t, map[string]string{"identifier_type": "email", "identifier": *account.user.Email, "password": account.secret}))
+			}
 			var target any = account.user.ID
 			var credID []byte
 			var sourceDeadline time.Time
@@ -793,7 +801,12 @@ func TestSQLPrimaryDecisionAfterSecurityMutationIntegration(t *testing.T) {
 				if spec.mutation == "" {
 					startAPI = sqlReplicaWithChallengeTTL(t, f, base, nil, 650*time.Millisecond)
 				}
-				start := sqlRequest(t, startAPI, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+				optionBody := []byte("{}")
+				if spec.name == "email_named_removed" {
+					barrier.skip = 1
+					optionBody = []byte(loginHTTPBody(t, map[string]string{"identifier_type": "email", "identifier": *account.user.Email}))
+				}
+				start := sqlRequest(t, startAPI, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", optionBody, nil, "", false)
 				var options protocol.CredentialAssertion
 				if start.Code != http.StatusOK || json.Unmarshal(start.Body.Bytes(), &options) != nil {
 					t.Fatalf("cannot start SQL passkey ceremony: %d", start.Code)
@@ -961,7 +974,7 @@ func TestSQLSessionUnknownCommitIntegration(t *testing.T) {
 			t.Fatal("warm restricted fault-injection connection", err)
 		}
 		api := sqlReplica(t, f, p, func(context.Context, pgx.Tx, session.FreshLogin) error { armed.Store(true); return nil })
-		body, err := json.Marshal(map[string]string{"username": user.name, "password": user.secret})
+		body, err := json.Marshal(map[string]string{"identifier_type": "username", "identifier": user.name, "password": user.secret})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1188,7 +1201,7 @@ func TestSQLSessionConcurrentActorChangeIntegration(t *testing.T) {
 	for _, change := range []string{"revocation", "promotion"} {
 		t.Run(change, func(t *testing.T) {
 			account := f.account(t, "password", false)
-			body, err := json.Marshal(map[string]string{"username": account.name, "password": account.secret})
+			body, err := json.Marshal(map[string]string{"identifier_type": "username", "identifier": account.name, "password": account.secret})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1582,12 +1595,12 @@ func TestSQLPasskeyPrimaryMatrixIntegration(t *testing.T) {
 	} {
 		t.Run("excluded_"+excluded.label, func(t *testing.T) {
 			subRemote := nextRemote()
-			pw := sqlRequestFrom(t, one, f.browser, subRemote, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": excluded.acct.name, "password": excluded.acct.secret})), nil, "", false)
+			pw := sqlRequestFrom(t, one, f.browser, subRemote, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": excluded.acct.name, "password": excluded.acct.secret})), nil, "", false)
 			requireLoginHTTPDenial(t, pw, http.StatusUnauthorized)
 			// Named options for privileged, former-governed, and pending-enrollment
 			// accounts must emit an indistinguishable 200 decoy ceremony (never 401)
 			// and reject verification cleanly without committing authority.
-			namedOpts := sqlRequestFrom(t, one, f.browser, subRemote, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte(loginHTTPBody(t, map[string]string{"email": *excluded.acct.user.Email})), nil, "", false)
+			namedOpts := sqlRequestFrom(t, one, f.browser, subRemote, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "email", "identifier": *excluded.acct.user.Email})), nil, "", false)
 			var decoy protocol.CredentialAssertion
 			if namedOpts.Code != http.StatusOK || json.Unmarshal(namedOpts.Body.Bytes(), &decoy) != nil || decoy.Response.UserVerification != protocol.VerificationRequired {
 				t.Fatalf("excluded account %s named options leaked status %d (want 200 decoy)", excluded.label, namedOpts.Code)
@@ -1751,7 +1764,7 @@ func TestSQLPasskeyAndPreauthUnknownCommitIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			api := sqlReplica(t, f, p, nil)
-			r := sqlRequest(t, api, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false)
+			r := sqlRequest(t, api, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": acct.name, "password": acct.secret})), nil, "", false)
 			p.Close()
 			if armed.Load() || r.Code != http.StatusServiceUnavailable || !strings.Contains(r.Body.String(), "unknown") || strings.Contains(r.Body.String(), "preauthentication") || len(r.Result().Cookies()) != 0 {
 				t.Fatalf("preauth unknown commit committed=%v: armed=%v status=%d body=%s", committed, armed.Load(), r.Code, r.Body.String())
@@ -1807,7 +1820,7 @@ func TestSQLPrimaryRedisAndDatabaseOutageIntegration(t *testing.T) {
 	if res := sqlRequest(t, one, f.browser, "HEAD", "/api/v1/users/me", nil, forgedCookie, "", false); res.Code != http.StatusUnauthorized {
 		t.Fatalf("forged Redis session admitted: %d", res.Code)
 	}
-	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent || len(res.Result().Cookies()) != 1 {
+	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent || len(res.Result().Cookies()) != 1 {
 		t.Fatalf("password login failed with Redis down: %d", res.Code)
 	}
 	start := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
@@ -1821,7 +1834,7 @@ func TestSQLPrimaryRedisAndDatabaseOutageIntegration(t *testing.T) {
 
 	// Withdraw PostgreSQL primary fence: both password and passkey must fail closed with 503.
 	writable.Store(false)
-	outagePW := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false)
+	outagePW := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": acct.name, "password": acct.secret})), nil, "", false)
 	if outagePW.Code != http.StatusServiceUnavailable || len(outagePW.Result().Cookies()) != 0 {
 		t.Fatalf("password login did not fail closed on DB outage: %d", outagePW.Code)
 	}
@@ -1830,9 +1843,15 @@ func TestSQLPrimaryRedisAndDatabaseOutageIntegration(t *testing.T) {
 		t.Fatalf("passkey login did not fail closed on DB outage: %d", outagePK.Code)
 	}
 
+	for _, email := range []string{*acct.user.Email, "missing@fixture.invalid"} {
+		body := map[string]string{"identifier_type": "email", "identifier": email, "password": acct.secret}
+		requireLoginHTTPDenial(t, sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, body)), nil, "", false), 503)
+		delete(body, "password")
+		requireLoginHTTPDenial(t, sqlRequest(t, two, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte(loginHTTPBody(t, body)), nil, "", false), 503)
+	}
 	// Restore PostgreSQL primary fence: both password and passkey recover cleanly.
 	writable.Store(true)
-	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent {
+	if res := sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": acct.name, "password": acct.secret})), nil, "", false); res.Code != http.StatusNoContent {
 		t.Fatalf("password login failed after DB recovery: %d", res.Code)
 	}
 	start = sqlRequest(t, one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
