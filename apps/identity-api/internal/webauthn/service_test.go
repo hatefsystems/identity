@@ -1446,7 +1446,7 @@ func TestBeginLoginAnswersUnusableAccountsWithMock(t *testing.T) {
 }
 
 // TestBeginLoginMockIsIndistinguishableFromReal compares a decoy against a
-// genuine ceremony field by field. Only the challenge and the credential IDs may
+// genuine ceremony field by field. Only the random challenge may
 // differ; anything else would be a usable enumeration signal.
 func TestBeginLoginMockIsIndistinguishableFromReal(t *testing.T) {
 	fx := newFixture(t)
@@ -1522,23 +1522,37 @@ func topLevelKeys(t *testing.T, options *protocol.CredentialAssertion) map[strin
 // Repeated requests reveal neither stable credential IDs nor descriptor lists.
 func TestBeginLoginRepeatedOptions(t *testing.T) {
 	fx := newFixture(t)
-	fx.register(t, fx.auth)
 	seen := map[string]bool{}
-	for _, email := range []string{*fx.user.Email, "ghost@example.com", *fx.user.Email, " GHOST@Example.COM "} {
-		options, err := fx.svc.BeginLogin(fx.ctx(), email)
-		if err != nil {
-			t.Fatal(err)
+	var reference []byte
+	for count := range 3 {
+		if count > 0 {
+			fx.register(t, newSoftAuthenticator(t))
 		}
-		challenge := challengeOf(options.Response.Challenge)
-		if seen[challenge] || len(options.Response.AllowedCredentials) != 0 {
-			t.Fatal("options disclosed a stable identifier")
+		for _, email := range []string{*fx.user.Email, "ghost@example.com", *fx.user.Email, " GHOST@Example.COM "} {
+			options, err := fx.svc.BeginLogin(fx.ctx(), email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			challenge := challengeOf(options.Response.Challenge)
+			if seen[challenge] || len(options.Response.Challenge) != 32 || options.Response.UserVerification != protocol.VerificationRequired {
+				t.Fatal("invalid challenge or UV policy")
+			}
+			seen[challenge] = true
+			options.Response.Challenge = make([]byte, 32)
+			wire, err := json.Marshal(options)
+			if err != nil || bytes.Contains(wire, []byte("allowCredentials")) {
+				t.Fatal("invalid or descriptor-bearing options", err)
+			}
+			if reference == nil {
+				reference = wire
+			} else if !bytes.Equal(reference, wire) {
+				t.Fatalf("public options differed with %d credentials", count)
+			}
 		}
-		seen[challenge] = true
 	}
 }
 
-// TestBeginLoginAppliesTimingFloor proves both branches are padded to the same
-// budget, so the server-side work difference is not measurable.
+// Both branches enforce a minimum duration; slower work remains observable.
 func TestBeginLoginAppliesTimingFloor(t *testing.T) {
 	fx := newFixture(t)
 	fx.register(t, fx.auth)

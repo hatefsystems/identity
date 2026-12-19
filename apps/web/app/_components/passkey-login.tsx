@@ -29,6 +29,7 @@ export function PasskeyLogin({
   const t = useTranslations();
   const message = useMessage();
   const router = useRouter();
+  const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
   const [kind, setKind] = useState<IdentifierKind | 'discoverable'>('discoverable');
   const [identifier, setIdentifier] = useState('');
   const [hydrated, setHydrated] = useState(false);
@@ -84,7 +85,7 @@ export function PasskeyLogin({
     let client: PortalClient | undefined;
     try {
       requireWebAuthn();
-      if (process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql') client = new PortalClient();
+      if (sqlSessions) client = new PortalClient();
       await browserKey(true, controller.signal);
       throwIfAborted(controller.signal);
       client ??= new PortalClient();
@@ -156,7 +157,7 @@ export function PasskeyLogin({
     <div className="space-y-4">
       {introduction && (
         <p className="rounded-md bg-muted/50 p-4 text-sm leading-relaxed">
-          {t('auth.passkey.intro')}
+          {t(sqlSessions ? 'auth.passkey.sqlIntro' : 'auth.passkey.intro')}
         </p>
       )}
       <p
@@ -177,29 +178,45 @@ export function PasskeyLogin({
           {message(error)}
         </p>
       )}
-      {process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql' && hydrated && <>
-        <label className="block space-y-2">
-          <span>{t('auth.login.passkeyIdentifierKind')}</span>
-          <select className="block min-h-11 w-full rounded-md border border-input bg-background px-3" value={kind} disabled={pending}
-            onChange={event => {
-              if (active.current) return;
-              const value = event.target.value;
-              if (value !== 'username' && value !== 'email' && value !== 'discoverable') return;
-              setKind(value);
-              setIdentifier('');
-              setError('');
-              setStatus('');
-            }}>
-            <option value="discoverable">{t('auth.login.discoverable')}</option>
-            <option value="username">{t('auth.login.username')}</option>
-            <option value="email">{t('auth.login.email')}</option>
-          </select>
-        </label>
-        {kind !== 'discoverable' && <AuthField label={t(kind === 'email' ? 'auth.login.email' : 'auth.login.username')}
-          hint={t(kind === 'email' ? 'auth.login.emailHint' : 'auth.login.usernameHint')}
-          type="text" inputMode={kind === 'email' ? 'email' : 'text'} value={identifier} disabled={pending}
-          autoComplete="username" autoCapitalize="none" spellCheck={false} onChange={event => setIdentifier(event.target.value)} />}
-      </>}
+      {sqlSessions && hydrated && (
+        <>
+          <label className="block space-y-2">
+            <span>{t('auth.login.passkeyIdentifierKind')}</span>
+            <select
+              className="block min-h-11 w-full rounded-md border border-input bg-background px-3"
+              value={kind}
+              disabled={pending}
+              onChange={(event) => {
+                if (active.current) return;
+                const value = event.target.value;
+                if (value !== 'username' && value !== 'email' && value !== 'discoverable') return;
+                setKind(value);
+                setIdentifier('');
+                setError('');
+                setStatus('');
+              }}
+            >
+              <option value="discoverable">{t('auth.login.discoverable')}</option>
+              <option value="username">{t('auth.login.username')}</option>
+              <option value="email">{t('auth.login.email')}</option>
+            </select>
+          </label>
+          {kind !== 'discoverable' && (
+            <AuthField
+              label={t(kind === 'email' ? 'auth.login.email' : 'auth.login.username')}
+              hint={t(kind === 'email' ? 'auth.login.emailHint' : 'auth.login.usernameHint')}
+              type="text"
+              inputMode={kind === 'email' ? 'email' : 'text'}
+              value={identifier}
+              disabled={pending}
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={(event) => setIdentifier(event.target.value)}
+            />
+          )}
+        </>
+      )}
       <Button
         ref={button}
         type="button"

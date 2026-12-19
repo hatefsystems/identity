@@ -98,6 +98,8 @@ export const authEn = {
     pending: 'Processing your sign-in step...',
     failure: 'This sign-in step could not be completed. Check your details before explicitly trying again.',
     ordinaryMethods: 'Use your username and password or a passkey.',
+    sqlMethods:
+      'Sign in with a passkey, or enter your username or verified primary email and your password.',
     mfaUnavailable: 'Sign-in with an authenticator code is currently unavailable.',
     mfaRequired: 'Complete sign-in with the current six-digit code from your enrolled authenticator app. No session has been issued yet. You can switch to the app and return to this page before verification expires. Enter or paste the current code after returning. Switching apps clears any code you entered.',
     checkingSession: 'Checking your session before opening the portal...',
@@ -178,6 +180,8 @@ export const authEn = {
     use: 'Use a passkey',
     intro:
       'Use a fingerprint, face recognition, device PIN, or a security key for an existing account. Your device chooses the account; no email address is needed.',
+    sqlIntro:
+      'Choose a passkey on your device without entering an identifier. If you enter a username or verified primary email, choose the passkey for that account.',
     pending: 'Complete the passkey prompt. Your session will be checked before opening the portal.',
     verifying: 'Verifying passkey...',
     cancel: 'Cancel sign in',
@@ -327,6 +331,8 @@ export const authFa = {
     pending: 'در حال پردازش مرحلهٔ ورود...',
     failure: 'این مرحلهٔ ورود کامل نشد. پیش از تلاش دوبارهٔ صریح، اطلاعات خود را بررسی کنید.',
     ordinaryMethods: 'با نام کاربری و گذرواژه یا کلید عبور وارد شوید.',
+    sqlMethods:
+      'با کلید عبور وارد شوید، یا نام کاربری یا ایمیل اصلی تأییدشدهٔ خود را همراه با گذرواژه وارد کنید.',
     mfaUnavailable: 'ورود با کد برنامهٔ رمزساز در حال حاضر در دسترس نیست.',
     mfaRequired: 'ورود را با کد شش‌رقمی فعلی برنامهٔ رمزساز ثبت‌شدهٔ خود تکمیل کنید. هنوز نشستی صادر نشده است. می‌توانید برنامهٔ رمزساز را باز کنید و پیش از پایان مهلت تأیید به همین صفحه بازگردید. پس از بازگشت، کد فعلی را وارد یا جای‌گذاری کنید. با جابه‌جایی بین برنامه‌ها، کدی که وارد کرده‌اید پاک می‌شود.',
     checkingSession: 'در حال بررسی نشست پیش از بازکردن درگاه...',
@@ -406,6 +412,8 @@ export const authFa = {
     use: 'استفاده از کلید عبور',
     intro:
       'برای حساب موجود از اثر انگشت، تشخیص چهره، پین دستگاه یا کلید امنیتی استفاده کنید. دستگاه شما حساب را انتخاب می‌کند؛ نیازی به ایمیل نیست.',
+    sqlIntro:
+      'می‌توانید بدون وارد کردن شناسه، کلید عبور را روی دستگاه خود انتخاب کنید. اگر نام کاربری یا ایمیل اصلی تأییدشده را وارد می‌کنید، کلید عبور همان حساب را انتخاب کنید.',
     pending: 'درخواست کلید عبور را تکمیل کنید. پیش از بازشدن درگاه، نشست شما بررسی می‌شود.',
     verifying: 'در حال تأیید کلید عبور...',
     cancel: 'لغو ورود',

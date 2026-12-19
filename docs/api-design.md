@@ -1121,8 +1121,10 @@ notification status or new writer is active under this proposal.
 
 ### CP02 SQL session mode
 
-The staged T16A server accepts ordinary username/password login when enabled,
-named and discoverable passkey login with assertion UV, profile bootstrap,
+The staged SQL server requires `USERNAME_ENABLED=true` and an admitted username
+policy even when password login is disabled, because named passkeys also support
+username selection. It accepts explicit username or verified primary email with
+a password when enabled, named and discoverable passkeys with assertion UV, profile bootstrap,
 session listing, owner-scoped revocation and logout. Successful direct login
 returns 204, a host-only Strict Secure HttpOnly cookie and single canonical UUID
 headers `X-Portal-Subject` and `X-Portal-Session`. An MFA-required primary

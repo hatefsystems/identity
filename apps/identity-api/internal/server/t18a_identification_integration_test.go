@@ -94,7 +94,12 @@ func TestT18AExplicitIdentificationAndAnonymousOptionsIntegration(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	mfa := f.account(t, "dual", true)
+	mfaAccount := func() realLoginAccount {
+		a := f.account(t, "dual", true)
+		mutate("INSERT INTO session_auth.factor_generation VALUES($1,1,true)", a.user.ID)
+		return a
+	}
+	mfa := mfaAccount()
 	mfaAuth := passkeys.authenticator(t, mfa)
 	unverified := f.account(t, "dual", false)
 	unverifiedAuth := passkeys.authenticator(t, unverified)
@@ -243,6 +248,36 @@ func TestT18AExplicitIdentificationAndAnonymousOptionsIntegration(t *testing.T) 
 	// Even re-verification of the same address changes the exact provenance.
 	f.contact(t, replaced.user.ID, contactproof.Email, newEmail)
 	requireLoginHTTPDenial(t, finish(replacedAuth, opts), 401)
+	// Separate accounts keep each real TOTP step single-use. Complete on the
+	// other replica with the original browser and unchanged email provenance.
+	for _, method := range []string{session.MethodPassword, session.MethodPasskey} {
+		a := mfaAccount()
+		var primary *httptest.ResponseRecorder
+		if method == session.MethodPassword {
+			primary = passwordLogin("email", *a.user.Email, a.secret)
+		} else {
+			auth := passkeys.authenticator(t, a)
+			options, _ := begin("email", *a.user.Email)
+			primary = finish(auth, options)
+		}
+		var pending struct {
+			Handle string `json:"preauthentication"`
+		}
+		if primary.Code != 200 || primary.Header().Get("Set-Cookie") != "" || primary.Header().Get(portalSessionHeader) != "" ||
+			primary.Header().Get("X-Portal-Subject") != "" || json.Unmarshal(primary.Body.Bytes(), &pending) != nil || pending.Handle == "" {
+			t.Fatalf("%s did not issue bounded preauthentication", method)
+		}
+		fields := map[string]string{"preauthentication": pending.Handle, "code": realLoginCode(t, a)}
+		direct(request(one, loginMFAPath, fields), a)
+		var preserved bool
+		err := f.pool.QueryRow(f.ctx, `SELECT p.method=$2 AND p.uv=$3 AND c.mechanism='totp'
+			AND p.verified<=c.factor_at AND c.factor_at<=c.completed
+			FROM session_auth.completion c JOIN session_auth.primary_evidence p USING(attempt_id,account)
+			WHERE c.account=$1`, a.user.ID, method, method == session.MethodPasskey).Scan(&preserved)
+		if err != nil || !preserved {
+			t.Fatalf("%s MFA lost original primary evidence: %v", method, err)
+		}
+	}
 	pw := passwordLogin("email", *mfa.user.Email, mfa.secret)
 	if pw.Code != 200 || pw.Header().Get("Set-Cookie") != "" {
 		t.Fatal("email primary bypassed independent MFA")
