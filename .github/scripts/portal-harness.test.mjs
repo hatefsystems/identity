@@ -2371,7 +2371,13 @@ test('destructive ledger fixtures retire only a healthy, drained, cleanly exited
 
 test('CI preserves image/CSP coverage and gates release on the real portal suite', () => {
   const workflow = readFileSync(new URL('../workflows/identity-api.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /web-csp\.browser\.mjs/);
+  const { nx } = JSON.parse(readFileSync(new URL('../../apps/web/package.json', import.meta.url), 'utf8'));
+  const cspTarget = nx.targets['test-csp-browser'];
+  assert.equal(cspTarget.command, 'node .github/scripts/web-csp.browser.mjs');
+  assert.deepEqual(cspTarget.dependsOn, []);
+  assert.equal(cspTarget.cache, false);
+  assert.equal(cspTarget.parallelism, false);
+  assert.match(workflow, /nx run web:test-csp-browser --skipNxCache --args='identity-web:ci'/);
   assert.match(workflow, /smoke-image\.mjs api identity-api:ci/);
   assert.match(workflow, /nx run web:test-portal-browser --skipNxCache/);
   const portal = workflow.slice(workflow.indexOf('  portal-browser:'), workflow.indexOf('  admin-browser:'));

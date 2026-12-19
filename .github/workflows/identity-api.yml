@@ -577,7 +577,7 @@ jobs:
       - name: Smoke-test standalone web image and browser CSP
         env:
           WEB_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/auth-browser-evidence
-        run: npm exec -- nx exec -p web -- node "$GITHUB_WORKSPACE/.github/scripts/web-csp.browser.mjs" identity-web:ci
+        run: npm exec -- nx run web:test-csp-browser --skipNxCache --args='identity-web:ci'
 
       - name: Upload masked public and auth browser evidence
         if: always()

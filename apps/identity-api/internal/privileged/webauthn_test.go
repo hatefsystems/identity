@@ -255,7 +255,8 @@ func jsonBytes(t *testing.T, data any) []byte {
 }
 
 func TestWebAuthnAdmissionAndSignedUV(t *testing.T) {
-	now := time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC)
+	// The upstream packed attestation verifier checks certificate validity against the wall clock.
+	now := time.Now().UTC().Truncate(time.Second)
 	metadataSigner := newCertificateFixture(t, now)
 	attestationSigner := newCertificateFixture(t, now)
 	f := newWebAuthnFixture(t, now)
@@ -359,7 +360,7 @@ func TestCredentialKeyDigestUsesPublicKeyIdentity(t *testing.T) {
 }
 
 func TestSecurityReviewHardening(t *testing.T) {
-	now := time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	metadataSigner := newCertificateFixture(t, now)
 	attestationSigner := newCertificateFixture(t, now)
 	f := newWebAuthnFixture(t, now)
@@ -376,6 +377,9 @@ func TestSecurityReviewHardening(t *testing.T) {
 	}
 	flags := protocol.FlagUserPresent | protocol.FlagUserVerified
 	lists := []*x509.RevocationList{attestationSigner.issue(t, 1, false)}
+	if _, err := VerifyRegistration(f.makeResponse(t, &attestationSigner, "packed", f.ceremony.Origin, flags), f.ceremony, snapshot, profile, lists, now); err != nil {
+		t.Fatalf("valid registration fixture: %v", err)
+	}
 
 	// Cross-origin and topOrigin clientDataJSON must be rejected on both registration and assertion.
 	for _, tc := range []struct {
