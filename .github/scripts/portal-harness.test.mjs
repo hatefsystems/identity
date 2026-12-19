@@ -396,6 +396,16 @@ test('browser failures never print request headers, bodies or locator values', (
   const helperMessage = browserFailure(helperFailure, 'profile-sessions');
   assert.match(helperMessage, /at browser-localization\.mjs:187:9/);
   assert.doesNotMatch(helperMessage, /PRIVATE|cookie=|secret/);
+  for (const file of ['geography-browser.mjs', 'geography-harness.mjs']) {
+    const message = browserFailure(
+      { stack: `PRIVATE query\n at run (${file}:15:8)` },
+      'geography-browser'
+    );
+    assert.equal(
+      message,
+      `Portal browser operation failed during geography-browser at ${file}:15:8; sensitive exception details suppressed.`
+    );
+  }
 });
 
 test('document diagnostics expose only fixed markers and bounded counts, never private content', () => {

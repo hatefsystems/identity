@@ -232,7 +232,7 @@ func TestReadOnlyFreshStatusAndZeroRetry(t *testing.T) {
 	for _, run := range []func() error{
 		func() error { _, err := p.Up(ctx); return err },
 		func() error { _, err := p.UpTo(ctx, 1); return err },
-		func() error { _, err := p.DownTo(ctx, 26); return err },
+		func() error { _, err := p.DownTo(ctx, 27); return err },
 		func() error { _, err := p.Status(ctx); return err },
 	} {
 		if err := run(); err != nil {
@@ -241,6 +241,9 @@ func TestReadOnlyFreshStatusAndZeroRetry(t *testing.T) {
 	}
 	if _, err := p.UpByOne(ctx); !errors.Is(err, goose.ErrNoNextVersion) {
 		t.Fatalf("up-by-one noop: %v", err)
+	}
+	if _, err := p.DownTo(ctx, 26); err == nil || !strings.Contains(err.Error(), "explicit login identification policy is forward-only") {
+		t.Fatalf("login policy downgrade was not refused as expected: %v", err)
 	}
 	if version, err := p.GetDBVersion(ctx); err != nil || version != 27 {
 		t.Fatalf("installed version: %d, %v", version, err)

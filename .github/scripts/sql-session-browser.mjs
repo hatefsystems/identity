@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
 import {
@@ -204,6 +205,32 @@ async function passkeyMFA(browser, harness, locale, account) {
   }
 }
 
+// Both locales share one subnet. Options, verify and their nonce challenges
+// all count, so let the previous locale's SQL charges expire between journeys.
+async function waitForPasskeyWindow(harness) {
+  const remaining = () =>
+    Number(
+      harness.sqlControl.query(`
+        SELECT greatest(0, ceil(extract(epoch FROM max(expires) - clock_timestamp()) * 1000))
+        FROM session_auth.admission_charge WHERE budget = 'webauthn-subnet'`)
+    );
+  const ms = remaining();
+  assert(Number.isInteger(ms) && ms >= 0 && ms <= 60_000, 'Unexpected WebAuthn admission window');
+  if (ms > 0) await delay(ms);
+  assert.equal(remaining(), 0, 'Previous locale still has live WebAuthn charges');
+}
+
+async function waitForPasskeyDenial(page) {
+  await page
+    .getByRole('alert')
+    .filter({
+      hasText: localizedText(
+        'Verification failed or expired. Use a current authenticator code or start a new passkey verification.'
+      ),
+    })
+    .waitFor();
+}
+
 async function explicitPasskey(browser, harness, locale, account) {
   setBrowserLocale(locale);
   const { context, observed } = await newContext(browser, harness);
@@ -285,9 +312,7 @@ async function explicitPasskey(browser, harness, locale, account) {
     } finally {
       await page.unroute(harness.origin + passkeyVerify, expireAttempt);
     }
-    await page.getByRole('alert').filter({
-      hasText: localizedText('Verification failed or expired. Use a current authenticator code or start a new passkey verification.'),
-    }).waitFor();
+    await waitForPasskeyDenial(page);
     assert(
       requested.every((path) => path === passkeyOptions || path === passkeyVerify),
       'Expired passkey triggered implicit fallback'
@@ -325,7 +350,10 @@ async function explicitIdentification(browser, harness, locale, account, other) 
     const page = await password.context.newPage();
     await watchPrivateMount(page);
     await visit(page, harness.origin, '/login');
-    const selector = page.getByLabel(localizedText('Password sign-in identifier'), { exact: true });
+    const selector = page.getByRole('combobox', {
+      name: localizedText('Password sign-in identifier'),
+      exact: true,
+    });
     await selector.selectOption('email');
     const email = page.getByLabel(localizedText('Verified email address'), { exact: true });
     assert.equal(await email.getAttribute('inputmode'), 'email');
@@ -349,7 +377,10 @@ async function explicitIdentification(browser, harness, locale, account, other) 
     await watchPrivateMount(page);
     await addAuthenticator(page, account.credentials[0]);
     await visit(page, harness.origin, '/login/webauthn');
-    const selector = page.getByLabel(localizedText('Passkey sign-in identifier'), { exact: true });
+    const selector = page.getByRole('combobox', {
+      name: localizedText('Passkey sign-in identifier'),
+      exact: true,
+    });
     const kind = locale === 'en' ? 'username' : 'email';
     await selector.selectOption(kind);
     const identifier = page.getByLabel(localizedText(kind === 'username' ? 'Username' : 'Verified email address'), { exact: true });
@@ -368,7 +399,7 @@ async function explicitIdentification(browser, harness, locale, account, other) 
       return response;
     };
     await run(other[kind], 401);
-    await page.getByRole('alert').waitFor();
+    await waitForPasskeyDenial(page);
     assert(await selector.inputValue() === kind, 'Denial changed the identifier kind');
     assert(!(await named.context.cookies(harness.origin)).some(cookie => cookie.name === '__Host-session'));
     assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
@@ -809,6 +840,7 @@ try {
   const primaryPasskey = [];
   const explicit = [];
   for (const test of cases) {
+    if (primaryPasskey.length > 0) await waitForPasskeyWindow(harness);
     primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
     explicit.push(await explicitIdentification(browser, harness, test.locale, test.explicit, test.second));
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
