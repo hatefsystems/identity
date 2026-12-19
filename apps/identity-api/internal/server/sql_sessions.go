@@ -19,6 +19,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
@@ -131,7 +132,7 @@ func (s *Server) sqlPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	delivery, err := s.deps.SQLSessions.Login.Password(r.Context(), fields["username"], fields["password"], clientip.FromRequest(r), proof, metadata(r))
+	delivery, err := s.deps.SQLSessions.Login.Password(r.Context(), identification.Selection{Kind: identification.Kind(fields["identifier_type"]), Value: fields["identifier"]}, fields["password"], clientip.FromRequest(r), proof, metadata(r))
 	if err != nil {
 		s.writeLoginError(w, err)
 		return

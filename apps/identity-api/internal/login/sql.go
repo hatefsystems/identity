@@ -2,6 +2,7 @@ package login
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -25,22 +27,16 @@ type SQLLogin struct {
 	MFA       *SQLMFA
 }
 
-// Password reserves an admitted username attempt before verifying the password.
-func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof *dpop.Proof, meta session.Metadata) (session.SQLDelivery, error) {
-	if s == nil || s.Admission == nil || s.Authority == nil || s.Usernames == nil || proof == nil || proof.HTM != "POST" {
+// Password reserves an admitted explicit identifier attempt before verifying the password.
+func (s *SQLLogin) Password(ctx context.Context, selection identification.Selection, secret, ip string, proof *dpop.Proof, meta session.Metadata) (session.SQLDelivery, error) {
+	if s == nil || s.Admission == nil || s.Authority == nil || s.Authority.VerifyContact == nil || !selection.Kind.Valid() || proof == nil || proof.HTM != "POST" {
 		return session.SQLDelivery{}, ErrUnavailable
 	}
 	key, err := session.DecodeThumbprint(proof.JKT)
 	if err != nil {
 		return session.SQLDelivery{}, ErrInvalidCredentials
 	}
-	canon := name
-	if v, e := s.Usernames.NormalizeLookup(name); e == nil {
-		canon = v.SecurityName()
-	}
-	if canon == "" {
-		canon = " "
-	}
+	canon := selection.BudgetValue(s.Usernames)
 	allowed, err := s.Admission.Charge(ctx, session.BudgetScope{Budget: "login-subnet", Value: ratelimit.Subnet(ip)}, session.BudgetScope{Budget: "login-identifier", Value: canon})
 	if err != nil {
 		return session.SQLDelivery{}, ErrUnavailable
@@ -52,10 +48,11 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 	hash := session.RequestDigest(s.Admission.Realm, "POST /api/v1/auth/login", key, proof.JTI)
 	var user db.User
 	var account uuid.NullUUID
-	var usernameBinding []byte
+	var sourceBinding []byte
+	var association identification.Binding
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		subject, err := s.Usernames.LookupTx(ctx, tx, name)
-		if err != nil && !errors.Is(err, username.ErrNotFound) && !errors.Is(err, username.ErrInvalidUsername) {
+		subject, err := selection.LookupTx(ctx, tx, s.Usernames)
+		if err != nil {
 			return err
 		}
 		user, err = session.LockSQLSourceScopeTx(ctx, tx, uuid.NullUUID{UUID: subject, Valid: subject != uuid.Nil})
@@ -64,23 +61,27 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		}
 		q := db.New(tx)
 		p := db.BeginSessionAttemptParams{AttemptID: id, RequestHash: hash, Flow: "decoy", PolicyRevision: session.SQLPolicyRevision, Key: key, Binding: hash}
-		if secret != "" && user.ID != uuid.Nil && user.Status == "active" && !user.DeletedAt.Valid && !user.PrivilegedGoverned && user.PasswordHash != nil {
-			privileged, err := q.UserHasPrivilegedRole(ctx, user.ID)
-			if err != nil {
-				return err
+		if secret != "" && user.PasswordHash != nil {
+			eligibility := s.Authority.CheckOrdinaryEligibility(ctx, q, user, user.AuthVersion)
+			if eligibility != nil && !errors.Is(eligibility, session.ErrAccountIneligible) {
+				return eligibility
 			}
-			if !privileged {
-				p.Flow = "password"
-				account = uuid.NullUUID{UUID: user.ID, Valid: true}
-				p.Account = account
-				p.Version = &user.AuthVersion
-				normalized, err := s.Usernames.NormalizeLookup(name)
+			if eligibility == nil {
+				association, err = selection.BindTx(ctx, tx, user, s.Usernames, s.Authority.BindEmail)
 				if err != nil {
 					return err
 				}
-				binding := normalized.Key()
-				usernameBinding = binding[:]
-				p.Binding = usernameBinding
+				if association.Valid() {
+					p.Flow = "password"
+					account = uuid.NullUUID{UUID: user.ID, Valid: true}
+					p.Account = account
+					p.Version = &user.AuthVersion
+					sourceBinding, err = json.Marshal(association)
+					if err != nil {
+						return err
+					}
+					p.Binding = sourceBinding
+				}
 			}
 		}
 		p.Opened, err = q.SessionDecisionTime(ctx)
@@ -115,19 +116,22 @@ func (s *SQLLogin) Password(ctx context.Context, name, secret, ip string, proof 
 		return session.SQLDelivery{}, ErrInvalidCredentials
 	}
 	decision := session.PrimaryDecision{Source: id, Reservation: reservation, Subject: user.ID, Key: key, Version: user.AuthVersion,
-		RequiresMFA: user.IsMfaEnabled, Verified: verified, Method: session.MethodPassword, SourceBinding: usernameBinding, PasswordHash: *user.PasswordHash, Metadata: meta}
+		RequiresMFA: user.IsMfaEnabled, Verified: verified, Method: session.MethodPassword, SourceBinding: sourceBinding, PasswordHash: *user.PasswordHash, Metadata: meta}
 	var delivery session.SQLDelivery
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		owner, err := s.Usernames.LookupTx(ctx, tx, name)
-		if errors.Is(err, username.ErrNotFound) || errors.Is(err, username.ErrInvalidUsername) {
-			return ErrInvalidCredentials
+		if selection.Kind == identification.Username {
+			owner, err := selection.LookupTx(ctx, tx, s.Usernames)
+			if err != nil {
+				return err
+			}
+			if owner != user.ID {
+				return ErrInvalidCredentials
+			}
+			if err := s.Authority.GuardIdentifierSourceTx(ctx, tx, id); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			return err
-		}
-		if owner != user.ID {
-			return ErrInvalidCredentials
-		}
+		var err error
 		delivery, err = s.Authority.DecidePrimaryTx(ctx, tx, decision)
 		if err != nil {
 			return err

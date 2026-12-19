@@ -1142,7 +1142,7 @@ requirements still apply.
 
 | Section                         | Requirement                                                                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T18A - Bind Explicit Email Identification and Hide Passkey Inventories. Status: Planned.                                                                            |
+| ID/title                        | T18A - Bind Explicit Email Identification and Hide Passkey Inventories. Status: Implemented, verification in progress.                                                                            |
 | Objective                       | Admit intentional current verified unique primary-email identification without credential-count enumeration.                                                        |
 | Scope                           | Explicit identifier kind, shared username normalization, eligible email association and discoverable/named passkey option/error shape.                              |
 | Explicit out of scope           | Legacy-email label, mobile identification, identifier guessing/fallback, owner/status/credential inventory disclosure or universal timing-immunity claim.           |

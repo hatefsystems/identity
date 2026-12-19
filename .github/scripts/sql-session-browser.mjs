@@ -318,6 +318,69 @@ async function explicitPasskey(browser, harness, locale, account) {
   }
 }
 
+async function explicitIdentification(browser, harness, locale, account, other) {
+  setBrowserLocale(locale);
+  const password = await newContext(browser, harness);
+  try {
+    const page = await password.context.newPage();
+    await watchPrivateMount(page);
+    await visit(page, harness.origin, '/login');
+    const selector = page.getByLabel(localizedText('Password sign-in identifier'), { exact: true });
+    await selector.selectOption('email');
+    const email = page.getByLabel(localizedText('Verified email address'), { exact: true });
+    assert.equal(await email.getAttribute('inputmode'), 'email');
+    assert.equal(await email.getAttribute('autocomplete'), 'username');
+    await email.fill(account.email);
+    await page.getByLabel(localizedText('Password'), { exact: true }).fill(account.password);
+    const complete = page.waitForResponse(r => new URL(r.url()).pathname === loginRoute && !r.headers()['dpop-nonce']);
+    await page.getByRole('button', { name: localizedText('Sign in with password'), exact: true }).press('Enter');
+    const response = await complete;
+    assert.equal(response.status(), 204);
+    assert(response.request().postDataJSON().identifier_type === 'email', 'Password selected wrong identifier kind');
+    assert((await response.allHeaders())['x-portal-subject'] === account.user_id, 'Email password selected wrong account');
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+    await clean(page, password.observed);
+  } finally { await password.context.close(); }
+
+  const named = await newContext(browser, harness);
+  try {
+    const page = await named.context.newPage();
+    await watchPrivateMount(page);
+    await addAuthenticator(page, account.credentials[0]);
+    await visit(page, harness.origin, '/login/webauthn');
+    const selector = page.getByLabel(localizedText('Passkey sign-in identifier'), { exact: true });
+    const kind = locale === 'en' ? 'username' : 'email';
+    await selector.selectOption(kind);
+    const identifier = page.getByLabel(localizedText(kind === 'username' ? 'Username' : 'Verified email address'), { exact: true });
+    const button = page.getByRole('button', { name: localizedText('Use a passkey'), exact: true });
+    const run = async (value, status) => {
+      await identifier.fill(value);
+      const options = page.waitForResponse(r => new URL(r.url()).pathname === passkeyOptions && r.status() === 200);
+      const verified = page.waitForResponse(r => new URL(r.url()).pathname === passkeyVerify && !r.headers()['dpop-nonce']);
+      await button.press('Enter');
+      const supplied = await options;
+      const body = supplied.request().postDataJSON();
+      assert(body.identifier_type === kind && body.identifier === value, 'Named options changed the explicit selection');
+      assert(!Object.hasOwn((await supplied.json()).publicKey, 'allowCredentials'), 'Anonymous options exposed descriptors');
+      const response = await verified;
+      assert.equal(response.status(), status, 'Named passkey disposition');
+      return response;
+    };
+    await run(other[kind], 401);
+    await page.getByRole('alert').waitFor();
+    assert(await selector.inputValue() === kind, 'Denial changed the identifier kind');
+    assert(!(await named.context.cookies(harness.origin)).some(cookie => cookie.name === '__Host-session'));
+    assert.equal(await page.evaluate(() => globalThis.__sqlPrivateMount), false);
+    const response = await run(account[kind], 204);
+    assert((await response.allHeaders())['x-portal-subject'] === account.user_id, 'Named passkey selected wrong account');
+    await page.waitForURL(harness.origin + '/dashboard');
+    await ready(page);
+    await clean(page, named.observed);
+  } finally { await named.context.close(); }
+  return { locale, emailPassword: true, namedPasskey: true, substitutionDenied: true, descriptorsAbsent: true };
+}
+
 async function watchPrivateMount(page) {
   await page.addInitScript(() => {
     const selector = '[data-testid="portal-ready"]';
@@ -733,6 +796,7 @@ try {
     first: fixtureAccount(harness),
     second: fixtureAccount(harness),
     passkey: harness.fixture('login-seed', { scenario: 'passkey-only', totp: false, role: 'ordinary' }),
+    explicit: harness.fixture('login-seed', { scenario: 'dual', totp: false, role: 'ordinary' }),
     passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
     mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
     uncertainMFA: harness.fixture('login-seed', {
@@ -743,8 +807,10 @@ try {
   }));
   const locales = [];
   const primaryPasskey = [];
+  const explicit = [];
   for (const test of cases) {
     primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
+    explicit.push(await explicitIdentification(browser, harness, test.locale, test.explicit, test.second));
     await mfaCompletion(browser, harness, test.locale, test.mfa, false);
     await passkeyMFA(browser, harness, test.locale, test.passkeyMFA);
     await mfaCompletion(
@@ -772,6 +838,7 @@ try {
     identity,
     locales,
     primaryPasskey,
+    explicitIdentification: explicit,
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

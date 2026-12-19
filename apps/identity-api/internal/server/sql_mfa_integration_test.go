@@ -43,7 +43,7 @@ func TestSQLMFAActualCompletionIntegration(t *testing.T) {
 	}
 	one, two := replica(), replica()
 	pending := func(s *Server) string {
-		r := sqlRequest(t, s, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+		r := sqlRequest(t, s, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})), nil, "", false)
 		if r.Code != 200 || r.Header().Get("Set-Cookie") != "" {
 			t.Fatalf("primary %d", r.Code)
 		}
@@ -134,7 +134,7 @@ func TestSQLMFAUnknownCommitIntegration(t *testing.T) {
 			srv := sqlReplica(t, f, p, func(context.Context, pgx.Tx, session.FreshLogin) error { armed.Store(true); return nil })
 			srv.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: f.cipher.Decrypt}
 			srv = New(srv.cfg, srv.logger, srv.deps)
-			primary := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+			primary := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})), nil, "", false)
 			var v struct {
 				Handle string `json:"preauthentication"`
 			}
@@ -182,7 +182,7 @@ func TestSQLMFACompetingCompletionsIntegration(t *testing.T) {
 		srv.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: f.cipher.Decrypt}
 		srv = New(srv.cfg, srv.logger, srv.deps)
 		replicas = append(replicas, srv)
-		r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+		r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})), nil, "", false)
 		var v struct {
 			Handle string `json:"preauthentication"`
 		}
@@ -275,7 +275,7 @@ func TestSQLMFARechecksMatchedFactorIntegration(t *testing.T) {
 			}
 			srv.deps.SQLSessions.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: decrypt}
 			srv = New(srv.cfg, srv.logger, srv.deps)
-			r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+			r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})), nil, "", false)
 			var v struct {
 				Handle string `json:"preauthentication"`
 			}
@@ -324,7 +324,7 @@ func TestSQLMFAExpiryBehindAccountLockIntegration(t *testing.T) {
 	}
 	t.Cleanup(p.Close)
 	srv := sqlReplica(t, f, p, nil)
-	r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"username": a.name, "password": a.secret})), nil, "", false)
+	r := sqlRequest(t, srv, f.browser, "POST", "/api/v1/auth/login", []byte(loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})), nil, "", false)
 	var v struct {
 		Handle string `json:"preauthentication"`
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -24,6 +25,7 @@ import (
 type SQLChallenges struct {
 	Admission *session.SQLAdmission
 	RPID      string
+	Authority *session.SQLAuthority
 }
 
 func challengeDigest(challenge string) ([]byte, error) {
@@ -37,14 +39,17 @@ func challengeDigest(challenge string) ([]byte, error) {
 
 // Save persists the verifier context before returning options.
 func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingChallenge) error {
+	return s.save(ctx, challenge, pc, nil)
+}
+
+func (s *SQLChallenges) save(ctx context.Context, challenge string, pc PendingChallenge, selection *identification.Selection) error {
+	if selection != nil && pc.Flow != FlowLoginMock {
+		return ErrInvalidChallenge
+	}
 	proof := dpop.ProofFromContext(ctx)
 	if s.Admission == nil || proof == nil || proof.JKT != pc.DPoPJKT ||
 		pc.Session.RelyingPartyID != s.RPID || pc.Session.UserVerification != protocol.VerificationRequired {
 		return ErrInvalidChallenge
-	}
-	binding, _, err := encodePendingChallenge(challenge, pc, time.Now())
-	if err != nil {
-		return err
 	}
 	key, err := session.DecodeThumbprint(pc.DPoPJKT)
 	if err != nil {
@@ -54,13 +59,9 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 	if err != nil {
 		return err
 	}
-	src := db.BeginSessionAttemptParams{AttemptID: uuid.New(), Key: key, ChallengeHash: digest, PolicyRevision: session.SQLPolicyRevision, Binding: binding,
+	src := db.BeginSessionAttemptParams{AttemptID: uuid.New(), Key: key, ChallengeHash: digest, PolicyRevision: session.SQLPolicyRevision,
 		RequestHash: session.RequestDigest(s.Admission.Realm, "POST /api/v1/auth/webauthn/login/generate-options", key, proof.JTI)}
 	switch pc.Flow {
-	case FlowLoginNamed:
-		src.Flow = "named"
-		src.Account = uuid.NullUUID{UUID: pc.UserRef, Valid: true}
-		src.Version = &pc.AuthVersion
 	case FlowLoginDiscoverable:
 		if pc.AuthEpoch <= 0 {
 			return ErrInvalidChallenge
@@ -73,26 +74,19 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 		return ErrChallengeFlowMismatch
 	}
 	return s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		u, e := session.LockSQLSourceScopeTx(ctx, tx, src.Account)
-		if errors.Is(e, pgx.ErrNoRows) {
-			return ErrAccountNotActive
-		}
-		if e != nil {
+		if selection != nil {
+			if e := s.bindNamedTx(ctx, tx, *selection, &pc, &src); e != nil {
+				return e
+			}
+		} else if _, e := session.LockSQLSourceScopeTx(ctx, tx, uuid.NullUUID{}); e != nil {
 			return e
 		}
 		q := db.New(tx)
-		if src.Account.Valid {
-			if u.Status != "active" || u.DeletedAt.Valid || u.PrivilegedGoverned || u.AuthVersion != pc.AuthVersion {
-				return ErrAccountNotActive
-			}
-			privileged, e := q.UserHasPrivilegedRole(ctx, u.ID)
-			if e != nil {
-				return e
-			}
-			if privileged {
-				return ErrAccountNotActive
-			}
+		binding, _, e := encodePendingChallenge(challenge, pc, time.Now())
+		if e != nil {
+			return e
 		}
+		src.Binding = binding
 		opened, e := q.SessionDecisionTime(ctx)
 		if e != nil {
 			return e
@@ -118,6 +112,45 @@ func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingCh
 		}
 		return e
 	})
+}
+
+// bindNamedTx selects a candidate, then checks its live association under
+// the established username policy/session policy/account lock order.
+// A source only becomes named after every selection check succeeds.
+func (s *SQLChallenges) bindNamedTx(ctx context.Context, tx pgx.Tx, selection identification.Selection, pc *PendingChallenge, src *db.BeginSessionAttemptParams) error {
+	if s.Authority == nil {
+		return ErrChallengeStoreUnavailable
+	}
+	subject, err := selection.LookupTx(ctx, tx, s.Authority.Usernames)
+	if err != nil {
+		return err
+	}
+	user, err := session.LockSQLSourceScopeTx(ctx, tx, uuid.NullUUID{UUID: subject, Valid: subject != uuid.Nil})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.Authority.CheckOrdinaryEligibility(ctx, db.New(tx), user, user.AuthVersion); err != nil {
+		if errors.Is(err, session.ErrAccountIneligible) {
+			return nil
+		}
+		return err
+	}
+	association, err := selection.BindTx(ctx, tx, user, s.Authority.Usernames, s.Authority.BindEmail)
+	if err != nil || !association.Valid() {
+		return err
+	}
+	pc.Flow = FlowLoginNamed
+	pc.UserRef = user.ID
+	pc.AuthVersion = user.AuthVersion
+	pc.Session.UserID = user.WebauthnUserHandle
+	pc.IdentifierBinding = &association
+	src.Flow = "named"
+	src.Account = uuid.NullUUID{UUID: user.ID, Valid: true}
+	src.Version = &pc.AuthVersion
+	return nil
 }
 
 // Take refuses the legacy counter-only session path.
@@ -192,7 +225,7 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		return session.SQLDelivery{}, err
 	}
 	var delivery session.SQLDelivery
-	_, err = s.verifyReservedLogin(ctx, pending, parsed, func(ctx context.Context, u db.User, cred *lib.Credential, emailBinding string) (LoginResult, error) {
+	_, err = s.verifyReservedLogin(ctx, pending, parsed, func(ctx context.Context, u db.User, cred *lib.Credential, _ string) (LoginResult, error) {
 		verified := time.Now().UTC().Truncate(time.Microsecond)
 		if cred.Authenticator.CloneWarning {
 			return LoginResult{}, ErrCredentialCloned
@@ -200,30 +233,15 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 		p := session.PrimaryDecision{Source: source, Reservation: owner, Subject: u.ID, Key: key, Version: u.AuthVersion, Method: session.MethodPasskey, RequiresMFA: u.IsMfaEnabled, Verified: verified,
 			SourceBinding: sourceBinding, UV: cred.Flags.UserVerified, CredentialID: cred.ID, PublicKey: cred.PublicKey,
 			UserHandle: u.WebauthnUserHandle, BackupEligible: cred.Flags.BackupEligible, Counter: cred.Authenticator.SignCount, Metadata: meta}
-		// Verify the exact named contact binding under the same account lock.
-		authority := *a
-		if emailBinding != "" {
-			authority.VerifyContact = func(ctx context.Context, q *db.Queries, id uuid.UUID) error {
-				if s.bindEmail == nil || a.VerifyContact == nil {
-					return ErrVerification
-				}
-				current, e := q.GetUserByID(ctx, id)
-				if e != nil {
-					return e
-				}
-				binding, e := s.bindEmail(ctx, q, current)
-				if e != nil {
-					return e
-				}
-				if binding != emailBinding {
-					return ErrVerification
-				}
-				return a.VerifyContact(ctx, q, id)
-			}
-		}
 		err := store.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if pending.Flow == FlowLoginNamed {
+				if err := a.GuardIdentifierSourceTx(ctx, tx, source); err != nil {
+					return err
+				}
+			}
+
 			var e error
-			delivery, e = authority.DecidePrimaryTx(ctx, tx, p)
+			delivery, e = a.DecidePrimaryTx(ctx, tx, p)
 			if e != nil {
 				return e
 			}

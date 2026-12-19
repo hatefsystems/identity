@@ -448,7 +448,7 @@ export async function firstPasskeyPasswordSession(page, harness, fixture) {
   await keyStorage(page);
   assertOnlyPreferenceCookies(await page.context().cookies(harness.origin));
   const login = await api(page, '/api/v1/auth/login', { method: 'POST',
-    body: { username: fixture.username, password: fixture.password } });
+    body: { identifier_type: 'username', identifier: fixture.username, password: fixture.password } });
   assert.equal(login.status, 204, 'Owned first-passkey password API login failed');
   const cookie = (await page.context().cookies(harness.origin)).find((cookie) => cookie.name === '__Host-session');
   assert(cookie && cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict' && cookie.path === '/' && cookie.domain === 'localhost',

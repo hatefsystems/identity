@@ -126,7 +126,7 @@ func t22Exchange(t *testing.T, client *http.Client, request *http.Request, want 
 func TestT22HTTPReplicasOneUseIntegration(t *testing.T) {
 	f := newRealPasswordFixture(t, true)
 	a := f.account(t, "password_only", false)
-	login := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 204)
+	login := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, 204)
 	current, cookies := f.session(t, login), login.Result().Cookies()
 	first, second := t22HTTPReplica(t, f, nil), t22HTTPReplica(t, f, nil)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 20 * time.Second}
@@ -185,7 +185,7 @@ func TestT22HTTPWireLostCommitAcknowledgementsIntegration(t *testing.T) {
 			t.Run(operation+"/"+outcome.name, func(t *testing.T) {
 				f := newRealPasswordFixture(t, true)
 				a := f.account(t, "password_only", false)
-				login := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 204)
+				login := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, 204)
 				current, cookies := f.session(t, login), login.Result().Cookies()
 				var fault atomic.Int32
 				first, second := t22HTTPReplica(t, f, &fault), t22HTTPReplica(t, f, nil)

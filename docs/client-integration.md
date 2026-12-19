@@ -288,15 +288,12 @@ the original proof key again before accepting preauthentication and before
 submitting an MFA code. The T21A SQL completion route requires its shared replay
 keys. Missing server provisioning denies completion.
 
-### Planned Authentication and Restricted Repair
+### Explicit Identification and Planned Restricted Repair
 
-SEC01 identification uses immutable mandatory username, or explicitly selected
-current verified uniquely associated primary email. Mobile is a recovery contact,
-not an identifier; discoverable passkey login remains available.
+In staged SQL mode, select an immutable username or current verified uniquely associated primary email explicitly. POST password sign-in with `{identifier_type:"username"|"email",identifier,password}` and named passkey options with `{identifier_type:"username"|"email",identifier}`. Empty passkey options requests start discoverable login. Mobile remains a recovery contact. Preserve identifier type through the ceremony, reject extra or contradictory fields, and never retry using another kind.
 T18 already requires signed, server-verified UP and UV for ordinary passkey
 sign-in. Independent MFA remains mandatory when required by account policy
-(SEC02–SEC03). T18A owns the explicit email identifier and named passkey
-inventory remediation.
+(SEC02–SEC03). T18A uses descriptor-free options for each named and discoverable flow. The native chooser may show the browser or authenticator’s locally available RP credentials, and selection of a different account cannot satisfy a named source. Treat any server-provided credential list as an invalid response. Keep the identifier and original browser key in the existing in-memory ceremony lifetime.
 
 MFA Backup Codes complete only the original eligible-primary-bound MFA challenge;
 ARCs plus fresh old-current eligible verified-contact proof authorize one ordinary
@@ -315,7 +312,7 @@ code regeneration and a repaired primary alone under an MFA policy cannot clear
 it. Changed contacts have a mandatory 24-hour provenance-based cooldown, with
 registration exemption and unknown provenance denied (SEC07-SEC08).
 
-These are target requirements, not new DTOs or current SDK methods. Preserve exact
+The restricted repair capabilities above remain target requirements. Preserve exact
 original deadlines/subject/JKT/purpose/version/contact bindings and explicit
 native/send/verify actions; preference changes never replay work. Unknown results
 create no authority, refund, automatic retry or cached authentication. SQL-earned

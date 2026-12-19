@@ -11,6 +11,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -32,7 +33,7 @@ func readLoginRequest(r *http.Request, operation string) (map[string]string, boo
 	if err != nil || len(body) > 8192 || !uniqueJSONFields(body) {
 		return nil, false
 	}
-	names := []string{"username", "password"}
+	names := []string{"identifier_type", "identifier", "password"}
 	if operation == "mfa" {
 		names = []string{"preauthentication", "code"}
 	}
@@ -52,6 +53,9 @@ func readLoginRequest(r *http.Request, operation string) (map[string]string, boo
 		}
 		values[name] = text
 	}
+	if operation != "mfa" && !identification.Kind(values["identifier_type"]).Valid() {
+		return nil, false
+	}
 	return values, true
 }
 
@@ -70,7 +74,11 @@ func (s *Server) handleLogin(operation string) http.HandlerFunc {
 		var err error
 		switch operation {
 		case "":
-			result, err = s.deps.Login.Password(r.Context(), values["username"], values["password"], proof.JKT, clientip.FromRequest(r))
+			if values["identifier_type"] != string(identification.Username) {
+				s.writeLoginError(w, login.ErrInvalidCredentials)
+				return
+			}
+			result, err = s.deps.Login.Password(r.Context(), values["identifier"], values["password"], proof.JKT, clientip.FromRequest(r))
 		case "mfa":
 			result, err = s.deps.Login.CompleteMFA(r.Context(), values["preauthentication"], proof.JKT, values["code"])
 		}

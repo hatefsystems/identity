@@ -13,30 +13,30 @@ import { PortalClient } from '../_lib/portal/client';
 import { browserKey } from '../_lib/portal/dpop';
 import { PortalError, throwIfAborted } from '../_lib/portal/errors';
 import { invalidateOtherTabs } from '../_lib/portal/invalidation';
-import { LoginCoordinator, type LoginState } from '../_lib/portal/login-coordinator';
+import { LoginCoordinator, type IdentifierKind, type LoginState } from '../_lib/portal/login-coordinator';
 import { safeReturnPath } from '../_lib/portal/validation';
 import type { Message } from '../../i18n/messages';
 import { useMessage } from '../../i18n/use-message';
 
-function validateUsername({ username }: { username: string }): FieldErrors<{ username: string }> {
-  if (!username) return { username: { key: 'auth.login.usernameRequired' } };
+function validateUsername({ username }: { username: string }, kind: IdentifierKind): FieldErrors<{ username: string }> {
+  if (!username) return { username: { key: kind === 'email' ? 'auth.login.emailRequired' : 'auth.login.usernameRequired' } };
   if (new TextEncoder().encode(username).length > 1024 || /[\p{Cc}\p{Cs}]/u.test(username))
-    return { username: { key: 'auth.login.usernameInvalid' } };
+    return { username: { key: kind === 'email' ? 'auth.login.emailInvalid' : 'auth.login.usernameInvalid' } };
   return {};
 }
 
-function PasswordCredentials({ submit }: { submit: (username: string, password: string) => Promise<FormOutcome> }) {
+function PasswordCredentials({ submit, kind }: { submit: (kind: IdentifierKind, username: string, password: string) => Promise<FormOutcome>; kind: IdentifierKind }) {
   const t = useTranslations('auth');
   const form = useAuthForm({ username: '', password: '' }, (values) => ({
-    ...validateUsername(values),
+    ...validateUsername(values, kind),
     ...(!values.password ? { password: { key: 'auth.validation.passwordRequired' as const } } : {}),
-  }), ({ username, password }) => submit(username, password), { clearAfterSubmit: true });
+  }), ({ username, password }) => submit(kind, username, password), { clearAfterSubmit: true });
 
   return <AuthForm {...form}
     label={t('forms.login.label')} submitLabel={t('forms.login.submit')}
     messages={{ pending: t('login.pending'), success: t('forms.login.success'), error: t('login.failure') }}>
-    <AuthField {...form.field('username')} label={t('login.username')} hint={t('login.usernameHint')}
-      autoComplete="username" autoCapitalize="none" spellCheck={false} required />
+    <AuthField {...form.field('username')} label={t(kind === 'email' ? 'login.email' : 'login.username')} hint={t(kind === 'email' ? 'login.emailHint' : 'login.usernameHint')}
+      type="text" inputMode={kind === 'email' ? 'email' : 'text'} autoComplete="username" autoCapitalize="none" spellCheck={false} required />
     <AuthField {...form.field('password')} label={t('fields.password')}
       type="password" autoComplete="current-password" required />
     <div className="flex justify-end">
@@ -53,6 +53,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
   const message = useMessage();
   const router = useRouter();
   const sqlSessions = process.env.NEXT_PUBLIC_SESSION_AUTHORITY_MODE === 'sql';
+  const [kind, setKind] = useState<IdentifierKind>('username');
   const [hydrated, setHydrated] = useState(false);
   const [state, setState] = useState<LoginState>(() => initialCoordinator?.state ?? { stage: 'credentials' });
   const [pending, setPending] = useState(false);
@@ -108,7 +109,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
     if (notice || state.stage !== 'credentials') feedback.current?.focus();
   }, [notice, state.stage]);
 
-  async function perform(operation: 'password' | 'mfa', value: string, username = ''): Promise<FormOutcome> {
+  async function perform(operation: 'password' | 'mfa', value: string, username = '', identifierKind: IdentifierKind = 'username'): Promise<FormOutcome> {
     if (busy.current) return 'error';
     busy.current = true;
     setPending(true);
@@ -132,7 +133,7 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
       }
       const coordinator = lifetime.coordinator;
       try {
-        if (operation === 'password') await coordinator.password(username, value);
+        if (operation === 'password') await coordinator.password(identifierKind, username, value);
         else await coordinator.verifyTotp(value);
       } finally {
         // A lost response from a session-issuing mutation may have changed the cookie.
@@ -184,7 +185,20 @@ export function Login({ coordinator: initialCoordinator, onRestart }: {
           state.stage === 'mfa' ? t('login.mfaRequired') : null}
     </div>
     {hydrated && !terminal && <>
-      {state.stage === 'credentials' && <PasswordCredentials submit={(username, password) => perform('password', password, username)} />}
+      {state.stage === 'credentials' && <>
+        {sqlSessions && <label className="block space-y-2">
+          <span>{t('login.identifierKind')}</span>
+          <select className="block min-h-11 w-full rounded-md border border-input bg-background px-3" value={kind}
+            disabled={pending} onChange={event => {
+              const value = event.target.value;
+              if (!busy.current && (value === 'username' || value === 'email')) setKind(value);
+            }}>
+            <option value="username">{t('login.username')}</option>
+            <option value="email">{t('login.email')}</option>
+          </select>
+        </label>}
+        <PasswordCredentials key={kind} kind={kind} submit={(kind, username, password) => perform('password', password, username, kind)} />
+      </>}
       {state.stage === 'mfa' && <TotpForm clearAfterSubmit clearWhenHidden submit={({ code }) => perform('mfa', code)} />}
     </>}
     {hydrated && state.stage !== 'credentials' && state.stage !== 'session' && <Button type="button" variant="outline"

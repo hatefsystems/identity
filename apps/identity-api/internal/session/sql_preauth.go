@@ -81,6 +81,9 @@ func (a *SQLAuthority) ReservePreauth(ctx context.Context, primary PrimaryDB, ha
 		if err != nil {
 			return err
 		}
+		if err := a.GuardIdentifierSourceTx(ctx, tx, identity.AttemptID); err != nil {
+			return err
+		}
 		u, err := LockSQLAccountTx(ctx, tx, identity.Account, false)
 		if err != nil {
 			return err
@@ -100,6 +103,9 @@ func (a *SQLAuthority) ReservePreauth(ctx context.Context, primary PrimaryDB, ha
 			return ErrAccountIneligible
 		}
 		if err := a.eligibleEvidence(ctx, tx, u, evidence); err != nil {
+			return err
+		}
+		if err := a.verifyIdentifierTx(ctx, tx, u, src); err != nil {
 			return err
 		}
 		h, err := q.LockSessionPreauth(ctx, src.AttemptID)

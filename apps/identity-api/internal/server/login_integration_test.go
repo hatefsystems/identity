@@ -462,7 +462,7 @@ func TestLoginRealServicesPasswordCredentialMatrixIntegration(t *testing.T) {
 			if credential == "passkey_only" {
 				want = 401
 			}
-			response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, want)
+			response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, want)
 			if want == 401 {
 				requireLoginNoCookie(t, response)
 			} else {
@@ -483,7 +483,7 @@ func TestLoginRealServicesPasswordCredentialMatrixIntegration(t *testing.T) {
 		{accounts[0].name, "wrong password"},
 		{*accounts[0].user.Email, accounts[0].secret},
 	} {
-		response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": input.name, "password": input.secret}, 401)
+		response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": input.name, "password": input.secret}, 401)
 		requireLoginNoCookie(t, response)
 		if failureBody == "" {
 			failureBody = response.Body.String()
@@ -510,7 +510,7 @@ func TestLoginRealServicesMandatoryMFAAndCrossStepupReplayIntegration(t *testing
 			var response *httptest.ResponseRecorder
 			switch method {
 			case session.MethodPassword:
-				response = f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 200)
+				response = f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, 200)
 			default:
 				key := passkeys.authenticator(t, a)
 				for _, uv := range []bool{false, true} {
@@ -1390,7 +1390,7 @@ func TestLoginRealServicesAccountChangeBeforeFinalIssuanceIntegration(t *testing
 			deps := f.server.deps
 			deps.SessionManager = newLoginSessionManager(t, f.sessionClient, barrier)
 			srv := New(f.server.cfg, f.server.logger, deps)
-			path, input := "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}
+			path, input := "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}
 			var deadline time.Time
 			if spec.mfa {
 				at := time.Now().UTC()
@@ -1482,10 +1482,10 @@ func TestLoginRealServicesEquivalentUsernameQuotaIntegration(t *testing.T) {
 		}
 	}
 	for attempt := range 10 {
-		requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": spellings[attempt%len(spellings)], "password": "wrong fixture password"}, 401))
+		requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": spellings[attempt%len(spellings)], "password": "wrong fixture password"}, 401))
 	}
 	for _, spelling := range spellings {
-		request := loginHTTPRequest(t, f.browser, "/api/v1/auth/login", loginHTTPBody(t, map[string]string{"username": spelling, "password": a.secret}))
+		request := loginHTTPRequest(t, f.browser, "/api/v1/auth/login", loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": spelling, "password": a.secret}))
 		request.RemoteAddr = "198.51.100.8:4242"
 		response := boundaryServe(t, f.server, request, 429)
 		requireLoginNoCookie(t, response)

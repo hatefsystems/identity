@@ -83,6 +83,9 @@ func (s *SQLLogin) CompleteMFA(ctx context.Context, handle, jkt, code string, me
 	}
 	var delivery session.SQLDelivery
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.Authority.GuardIdentifierSourceTx(ctx, tx, claim.Source); err != nil {
+			return err
+		}
 		u, err := session.LockSQLAccountTx(ctx, tx, claim.Subject, false)
 		if err != nil {
 			return err

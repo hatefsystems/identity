@@ -27,10 +27,9 @@ const (
 	EnvWebAuthnNamedLoginFloor  = "WEBAUTHN_NAMED_LOGIN_FLOOR"
 )
 
-// EnvWebAuthnMockChallengeKey names the one WebAuthn setting that *is* a secret:
-// the key used to derive the decoy credentials returned for user-named logins
-// against identities that cannot log in (Task 4.3). It is injected by the
-// KMS/Infisical alongside the other deployment secrets and never committed.
+// EnvWebAuthnMockChallengeKey retains the existing secret input to the SQL
+// installation fingerprint. Descriptor-free login no longer derives decoy IDs.
+// It remains provisioned alongside the other deployment secrets.
 const EnvWebAuthnMockChallengeKey = "WEBAUTHN_MOCK_CHALLENGE_KEY"
 
 // WebAuthn defaults. The RP ID and origin defaults only apply in development
@@ -49,11 +48,8 @@ const (
 	// without being told which account to look for.
 	defaultWebAuthnResidentKey = "required"
 
-	// defaultWebAuthnNamedLoginFloor is the constant-time budget for a
-	// user-named login options request. It must comfortably exceed the real
-	// path's two database round-trips so both the real and the mock branch
-	// finish inside it, making the difference unobservable, while staying short
-	// enough to be imperceptible to a user.
+	// defaultWebAuthnNamedLoginFloor reduces the observable difference
+	// between named lookups. It is a minimum duration, not timing immunity.
 	defaultWebAuthnNamedLoginFloor = 150 * time.Millisecond
 
 	// maxWebAuthnChallengeTTL bounds the challenge window: a long-lived
@@ -66,9 +62,7 @@ const (
 	// of service, since every request holds a goroutine for its duration.
 	maxWebAuthnNamedLoginFloor = 2 * time.Second
 
-	// minWebAuthnMockChallengeKeyLen is the shortest accepted mock-derivation
-	// key. 32 bytes matches the HMAC-SHA256 block output and puts brute-force
-	// recovery of the key out of reach.
+	// minWebAuthnMockChallengeKeyLen preserves the existing configuration bound.
 	minWebAuthnMockChallengeKeyLen = 32
 )
 
@@ -91,11 +85,9 @@ type WebAuthnConfig struct {
 	// ResidentKey is the residentKey requirement applied at registration
 	// ("required", "preferred", or "discouraged").
 	ResidentKey string
-	// MockChallengeKey is the secret behind the decoy credentials returned by
-	// the user-named login fallback.
+	// MockChallengeKey participates in SQL installation identity.
 	MockChallengeKey []byte
-	// NamedLoginFloor is the constant-time budget for a user-named login
-	// options request.
+	// NamedLoginFloor is the minimum named-options response duration.
 	NamedLoginFloor time.Duration
 }
 
@@ -188,7 +180,7 @@ func LoadWebAuthn(environment string) (WebAuthnConfig, error) {
 	return cfg, nil
 }
 
-// loadMockChallengeKey resolves the secret behind the user-named login decoys.
+// loadMockChallengeKey resolves the existing installation fingerprint secret.
 //
 // Outside development it must be supplied (by the KMS/Infisical) and be long
 // enough to be unguessable, per the no-hardcoded-secrets rule. In development a

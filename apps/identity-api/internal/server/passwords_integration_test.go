@@ -262,23 +262,23 @@ func TestPasswordHTTPRealAddChangeRemoveAndRetainedPasskeyLoginIntegration(t *te
 	f.mutate(t, current, cookies, "add", firstSecret, grant, "", 204)
 	f.assertState(t, a, a.user.AuthVersion+1, &firstSecret)
 	f.mutate(t, oldSession, oldCookies, "remove", "", grant, "", 401)
-	loggedIn := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": firstSecret}, 204)
+	loggedIn := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": firstSecret}, 204)
 	current, cookies = f.session(t, loggedIn), loggedIn.Result().Cookies()
 	f.mutate(t, current, cookies, "change", firstSecret, staleGrant, "", 403)
 	for _, altered := range []string{strings.TrimSpace(firstSecret), strings.ReplaceAll(firstSecret, "e\u0301", "\u00e9")} {
-		requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": altered}, 401))
+		requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": altered}, 401))
 	}
 	secondSecret := "different private fixture secret"
 	grant = f.stepup(t, current, cookies, auth, a)
 	f.mutate(t, current, cookies, "change", secondSecret, grant, "", 204)
 	f.assertState(t, a, a.user.AuthVersion+2, &secondSecret)
-	requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": firstSecret}, 401))
-	loggedIn = f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": secondSecret}, 204)
+	requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": firstSecret}, 401))
+	loggedIn = f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": secondSecret}, 204)
 	current, cookies = f.session(t, loggedIn), loggedIn.Result().Cookies()
 	grant = f.stepup(t, current, cookies, auth, a)
 	f.mutate(t, current, cookies, "remove", "", grant, "", 204)
 	f.assertState(t, a, a.user.AuthVersion+3, nil)
-	requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": secondSecret}, 401))
+	requireLoginNoCookie(t, f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": secondSecret}, 401))
 	optionsResponse := f.request(t, f.browser, "/api/v1/auth/webauthn/login/generate-options", map[string]string{}, 200)
 	var options protocol.CredentialAssertion
 	if json.Unmarshal(optionsResponse.Body.Bytes(), &options) != nil {
@@ -379,7 +379,7 @@ func TestPasswordHTTPProofOnlyChangeNoopAndPurposeIsolationIntegration(t *testin
 	for _, noop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "real change", true: "identical"}[noop], func(t *testing.T) {
 			a := f.account(t, "password_only", false)
-			loggedIn := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": a.secret}, 204)
+			loggedIn := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret}, 204)
 			current, cookies := f.session(t, loggedIn), loggedIn.Result().Cookies()
 			proof := f.proof(t, current, cookies, a.secret)
 			tx, err := f.pool.BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -420,7 +420,7 @@ func TestPasswordHTTPProofOnlyChangeNoopAndPurposeIsolationIntegration(t *testin
 				want = 403
 			}
 			f.mutate(t, current, cookies, "change", secret, "", proof, want)
-			response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": secret}, 204)
+			response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": secret}, 204)
 			if f.session(t, response).AuthVersion != version {
 				t.Fatal("OTP-authorized password did not support actual username login")
 			}
@@ -726,7 +726,7 @@ func TestPasswordHTTPRealCommitLostAcknowledgementIntegration(t *testing.T) {
 	if database.commits != 1 {
 		t.Fatal("unknown result retry committed a second mutation")
 	}
-	loggedIn := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": replacement}, 204)
+	loggedIn := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": replacement}, 204)
 	if f.session(t, loggedIn).AuthVersion != a.user.AuthVersion+1 {
 		t.Fatal("fresh actual login did not recover unknown committed password")
 	}
@@ -764,7 +764,7 @@ func TestPasswordHTTPPrivilegedRetainedPasskeyAndExactCreationBoundsIntegration(
 		grant := f.stepup(t, current, cookies, auth, a)
 		f.mutate(t, current, cookies, operation, secret, grant, "", 204)
 		f.assertState(t, a, a.user.AuthVersion+int64(index)+1, &secret)
-		response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"username": a.name, "password": secret}, 204)
+		response := f.request(t, f.browser, "/api/v1/auth/login", map[string]string{"identifier_type": "username", "identifier": a.name, "password": secret}, 204)
 		current, cookies = f.session(t, response), response.Result().Cookies()
 	}
 	grant := f.stepup(t, current, cookies, auth, a)

@@ -12,6 +12,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 )
 
 // Flow identifies which ceremony a pending challenge was issued for. The
@@ -26,8 +28,7 @@ type Flow uint8
 const (
 	// FlowRegistration is an attestation ceremony for an authenticated account.
 	FlowRegistration Flow = iota
-	// FlowLoginNamed is a user-named assertion ceremony: allowCredentials is
-	// populated from the named account's registered credentials.
+	// FlowLoginNamed is a descriptor-free assertion bound privately to a selected account.
 	FlowLoginNamed
 	// FlowLoginDiscoverable is a usernameless assertion ceremony: the
 	// allowCredentials list is empty and the authenticator selects the identity,
@@ -36,8 +37,7 @@ const (
 	FlowLoginDiscoverable
 	// FlowLoginMock is a decoy assertion ceremony handed to a user-named login
 	// attempt for an identity that cannot log in. It is never completable; its
-	// only purpose is to be byte-indistinguishable from FlowLoginNamed so the
-	// endpoint cannot be used to enumerate accounts.
+	// public options use the same descriptor-free builder as real sources.
 	FlowLoginMock
 	// FlowStepUp is a re-authentication ceremony for an account the caller
 	// already holds a live session for (Task 4.7). It differs from every login
@@ -99,9 +99,10 @@ type PendingChallenge struct {
 	FirstRegistration *FirstRegistrationMetadata `json:"first_registration,omitempty"`
 	// Named ceremonies pin a version; usernameless ceremonies pin a global
 	// epoch so a ban/reactivation during the challenge cannot be overlooked.
-	AuthVersion  int64  `json:"auth_version,string"`
-	AuthEpoch    int64  `json:"auth_epoch,string"`
-	EmailBinding string `json:"email_binding,omitempty"`
+	AuthVersion       int64                   `json:"auth_version,string"`
+	AuthEpoch         int64                   `json:"auth_epoch,string"`
+	EmailBinding      string                  `json:"email_binding,omitempty"`
+	IdentifierBinding *identification.Binding `json:"identifier_binding,omitempty"`
 	// Session is the go-webauthn SessionData produced by BeginRegistration /
 	// BeginLogin and required verbatim by CreateCredential / ValidateLogin.
 	Session gowebauthn.SessionData
@@ -235,6 +236,9 @@ func validatePendingChallenge(challenge string, pc PendingChallenge) error {
 			return ErrInvalidChallenge
 		}
 	} else if pc.UserRef == uuid.Nil || pc.SessionID == "" {
+		return ErrInvalidChallenge
+	}
+	if pc.IdentifierBinding != nil && (pc.Flow != FlowLoginNamed || !pc.IdentifierBinding.Valid() || pc.EmailBinding != "") {
 		return ErrInvalidChallenge
 	}
 	if pc.Flow != FlowRegistration && pc.Name != "" {

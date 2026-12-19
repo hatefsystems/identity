@@ -51,7 +51,7 @@ type CredentialStore interface {
 	// CreateWebauthnCredential inserts a freshly registered credential.
 	CreateWebauthnCredential(ctx context.Context, arg db.CreateWebauthnCredentialParams) (db.WebauthnCredential, error)
 	// ListWebauthnCredentialsByUser returns every credential owned by a user,
-	// used to build the allowCredentials list for a user-named login ceremony.
+	// used for private verification and authenticated credential management.
 	ListWebauthnCredentialsByUser(ctx context.Context, userID uuid.UUID) ([]db.WebauthnCredential, error)
 	// GetWebauthnCredentialForUpdate row-locks a credential (SELECT ... FOR
 

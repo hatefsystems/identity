@@ -945,7 +945,7 @@ describe('SQL session bootstrap', () => {
   });
   const password = (api: PortalClient, signal?: AbortSignal) =>
     api.request('/api/v1/auth/login', emptyResponse, {
-      method: 'POST', anonymous: true, body: { username: 'fixture', password: 'fixture' }, signal,
+      method: 'POST', anonymous: true, body: { identifier_type: 'username', identifier: 'fixture', password: 'fixture' }, signal,
     });
 
   it('carries the warm login across client handoff and pins the first GET', async () => {
