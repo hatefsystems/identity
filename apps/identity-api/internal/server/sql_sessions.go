@@ -21,15 +21,18 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 )
 
 // SQLSessions supplies the database-authoritative browser routes.
 type SQLSessions struct {
 	Login  *login.SQLLogin
+	StepUp *stepup.SQL
 	Cookie *session.CookieCodec
 	Cipher contactproof.Cipher
 	Ready  func(context.Context) error
@@ -90,6 +93,20 @@ func (s *Server) registerSQLSessionRoutes() {
 	if b.Login.MFA != nil {
 		routes.Post("/api/v1/auth/login/mfa", s.sqlMFA)
 	}
+	if b.StepUp != nil && b.Login.MFA != nil && b.StepUp.Admission == b.Login.Admission &&
+		b.StepUp.Authority == b.Login.Authority && b.Login.Authority != nil && b.PrivilegedLogin == nil {
+		actions := routes.With(s.sqlAction)
+		actions.Post("/api/v1/auth/stepup/challenge", s.handleStepUpChallenge())
+		actions.Post("/api/v1/auth/stepup/verify", s.handleStepUpVerify())
+		if s.deps.Passwords != nil {
+			actions.Put(passwordPath, s.handlePasswordMutation())
+			actions.Delete(passwordPath, s.handlePasswordMutation())
+		}
+		if s.deps.WebAuthn != nil {
+			actions.Patch("/api/v1/auth/webauthn/keys/{id}", s.handleWebAuthnRenameKey())
+			actions.Delete("/api/v1/auth/webauthn/keys/{id}", s.handleWebAuthnDeleteKey())
+		}
+	}
 	s.registerPrivilegedRoutes(routes)
 	s.registerPrivilegedAdminRoutes()
 	routes.Head("/api/v1/users/me", s.sqlSessionUse)
@@ -97,6 +114,49 @@ func (s *Server) registerSQLSessionRoutes() {
 	routes.Get("/api/v1/users/me/sessions", s.sqlSessionUse)
 	routes.Delete("/api/v1/users/me/sessions/{id}", s.sqlSessionUse)
 	routes.Post("/api/v1/auth/logout", s.sqlSessionUse)
+}
+
+// sqlAction is admission only. The handler must re-resolve this exact
+// primary/completion after locking and spend its grant in the writer's tx.
+func (s *Server) sqlAction(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := s.deps.SQLSessions
+		if len(r.Header.Values("X-Portal-Bootstrap")) != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			writeJSON(w, http.StatusBadRequest, sessionErrorResponse{Error: "invalid_request"})
+			return
+		}
+		cookies := r.CookiesNamed(b.Cookie.Name())
+		if len(cookies) != 1 {
+			s.writeBrowserSessionError(w, session.ErrNoSession)
+			return
+		}
+		cookie, err := session.CapabilityDigest(cookies[0].Value)
+		if err != nil {
+			s.writeBrowserSessionError(w, err)
+			return
+		}
+		var parent session.Session
+		err = b.Login.Admission.Primary.Transaction(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			var e error
+			parent, e = session.ResolveActionTx(ctx, tx, cookie)
+			return e
+		})
+		if err != nil {
+			s.writeBrowserSessionError(w, err)
+			return
+		}
+		intent, err := sqlIntent(r)
+		if err != nil || intent.String() != parent.ID {
+			writeJSON(w, http.StatusConflict, sessionErrorResponse{Error: "session_changed"})
+			return
+		}
+		proof, ok := s.verifyBrowserProof(w, r, parent.DPoPJKT)
+		if !ok {
+			return
+		}
+		ctx := session.WithSession(dpop.WithProof(r.Context(), proof), parent)
+		b.Cookie.ServeAction(w, r.WithContext(ctx), next)
+	})
 }
 
 func (s *Server) sqlCharge(w http.ResponseWriter, r *http.Request, budget string) bool {

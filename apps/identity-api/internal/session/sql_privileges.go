@@ -121,6 +121,24 @@ func OpenSessionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*p
 	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", SQLRoleContract())
 }
 
+// OpenActionPrimary opts one disposable ordinary installation into the exact
+// session_actions.sql delta. The login-only and CP03 ACLs remain unchanged.
+func OpenActionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pgxpool.Pool, error) {
+	contract := SQLRoleContract()
+	for i := range contract.Tables {
+		t := &contract.Tables[i]
+		switch t.Name {
+		case "public.users":
+			t.UpdateColumns = append(t.UpdateColumns, "password_hash", "auth_version", "updated_at")
+		case "public.webauthn_credentials":
+			t.UpdateColumns = append(t.UpdateColumns, "name")
+			t.Delete = true
+		}
+	}
+	contract.Sequences = []string{"public.account_auth_epoch_seq"}
+	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", contract)
+}
+
 // PrivilegedSessionRoleContract extends the same CP02 login on a disposable
 // installation. The login receives no direct grants on hardware or custody.
 func PrivilegedSessionRoleContract() dbprivilege.Contract {

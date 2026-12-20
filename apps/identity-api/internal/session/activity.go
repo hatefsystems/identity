@@ -30,6 +30,24 @@ func OutcomeCommitted(ctx context.Context) {
 	}
 }
 
+// ServeAction preserves the existing invalidation response without touching
+// idle time or doing any post-commit authority lookup.
+func (c *CookieCodec) ServeAction(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	committed := &atomic.Bool{}
+	ctx := context.WithValue(r.Context(), securityChangeKey{}, committed)
+	writer := &activityWriter{ResponseWriter: w, renew: func() error {
+		if committed.Load() {
+			w.Header().Set(HeaderAuthInvalidated, "true")
+			c.Clear(w)
+		}
+		return nil
+	}}
+	next.ServeHTTP(writer, r.WithContext(ctx))
+	if !writer.wrote {
+		writer.WriteHeader(http.StatusOK)
+	}
+}
+
 // TrackActivity renews only requests which pass the downstream authorization
 // gates. In particular a nonce challenge, failed step-up, RBAC denial, or invalid
 // input cannot keep a session alive. No handler response is released on a failed

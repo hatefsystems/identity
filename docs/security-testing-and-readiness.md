@@ -1840,3 +1840,14 @@ Focused Go race tests and vet, SQL vet, web lint and type checking, 163 focused
 web tests and 195 harness tests passed. The independent static review found
 no blocking findings within the staged SQL scope. Hosted CI and independent
 manual platform/Persian/accessibility acceptance are still pending.
+
+## T22A deciding-transaction checks
+
+The portal browser job runs `t22a-decisions.mjs` against disposable services
+and the race detector. SQL session browser acceptance includes the production
+binary action journeys in `sql-session-actions.mjs`. Historical Redis
+management journeys may use only the `redisbrowserregression` build, which is
+excluded from images and cannot replace production-binary denial or success
+evidence. T22A-C01 stays open until every applicable consumer has blocked-lock
+evidence and the hosted gates pass. See
+[the T22A record](t22a-deciding-transaction-verification.md).

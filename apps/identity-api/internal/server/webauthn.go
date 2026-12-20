@@ -504,6 +504,34 @@ func (s *Server) handleWebAuthnLoginVerify() http.HandlerFunc {
 	}
 }
 
+// SQL admission authenticates the browser, not the mutation. Forward exactly
+// one unspent Step-up capability to the transaction that changes the key.
+func (s *Server) sqlWebAuthnKeyAction(w http.ResponseWriter, r *http.Request, id []byte) (webauthn.SQLKeyAction, bool) {
+	grants, _, count := contactAuthorityHeaders(r.Header)
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || count != 1 || len(grants) != 1 ||
+		grants[0] == "" || len(grants[0]) > 16*1024 || strings.ContainsAny(grants[0], ", \t\r\n") {
+		s.writeWebAuthnDeleteError(w, stepup.ErrInvalidGrant)
+		return webauthn.SQLKeyAction{}, false
+	}
+	if len(id) > 1024 || base64.RawURLEncoding.EncodeToString(id) != chi.URLParam(r, "id") {
+		s.writeWebAuthnDeleteError(w, webauthn.ErrCredentialNotFound)
+		return webauthn.SQLKeyAction{}, false
+	}
+	if r.Method == http.MethodDelete && (r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+		writeJSON(w, http.StatusBadRequest, webauthnErrorResponse{Error: "invalid_request"})
+		return webauthn.SQLKeyAction{}, false
+	}
+	login := s.deps.SQLSessions.Login
+	if login == nil || login.Admission == nil || login.Authority == nil || s.deps.SQLSessions.Cookie == nil {
+		s.writeWebAuthnDeleteError(w, session.ErrStoreUnavailable)
+		return webauthn.SQLKeyAction{}, false
+	}
+	return webauthn.SQLKeyAction{
+		Primary: login.Admission.Primary, Authority: login.Authority,
+		ConsumeStepUpTx: stepup.ConsumeSQLTx, Token: grants[0],
+	}, true
+}
+
 func (s *Server) handleWebAuthnRenameKey() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := s.webauthnSessionUser(w, r)
@@ -519,7 +547,16 @@ func (s *Server) handleWebAuthnRenameKey() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		row, err := s.deps.WebAuthn.RenameCredential(r.Context(), userID, credentialID, name)
+		var row db.WebauthnCredential
+		if s.deps.SQLSessions != nil {
+			action, ok := s.sqlWebAuthnKeyAction(w, r, credentialID)
+			if !ok {
+				return
+			}
+			row, err = s.deps.WebAuthn.RenameSQLCredential(r.Context(), action, credentialID, name)
+		} else {
+			row, err = s.deps.WebAuthn.RenameCredential(r.Context(), userID, credentialID, name)
+		}
 		if err != nil {
 			s.writeWebAuthnDeleteError(w, err)
 			return
@@ -559,7 +596,16 @@ func (s *Server) handleWebAuthnDeleteKey() http.HandlerFunc {
 			return
 		}
 
-		if err := s.deps.WebAuthn.DeleteCredential(r.Context(), userID, credentialID); err != nil {
+		if s.deps.SQLSessions != nil {
+			action, ok := s.sqlWebAuthnKeyAction(w, r, credentialID)
+			if !ok {
+				return
+			}
+			err = s.deps.WebAuthn.DeleteSQLCredential(r.Context(), action, credentialID)
+		} else {
+			err = s.deps.WebAuthn.DeleteCredential(r.Context(), userID, credentialID)
+		}
+		if err != nil {
 			s.writeWebAuthnDeleteError(w, err)
 			return
 		}
@@ -724,6 +770,13 @@ func (s *Server) writeWebAuthnLoginError(w http.ResponseWriter, op string, err e
 // or set a password, then retry.
 func (s *Server) writeWebAuthnDeleteError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, session.ErrSQLCommitUnknown):
+		writeJSON(w, http.StatusServiceUnavailable, webauthnErrorResponse{Error: "outcome_unknown"})
+	case errors.Is(err, session.ErrNoSession), errors.Is(err, session.ErrAccountIneligible):
+		s.writeBrowserSessionError(w, err)
+	case errors.Is(err, stepup.ErrNoGrant), errors.Is(err, stepup.ErrInvalidGrant),
+		errors.Is(err, stepup.ErrGrantConsumed), errors.Is(err, stepup.ErrGrantNotForSession):
+		writeJSON(w, http.StatusForbidden, webauthnErrorResponse{Error: "insufficient_user_authentication"})
 	case errors.Is(err, webauthn.ErrCredentialNotFound):
 		writeJSON(w, http.StatusNotFound, webauthnErrorResponse{Error: "credential_not_found"})
 	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):

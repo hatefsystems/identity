@@ -43,6 +43,7 @@ import {
   runPortalIntegrationTarget,
   secretEnvironmentValues,
   startPortalServices,
+  verifyRedisClosure,
 } from './portal-harness.mjs';
 import { adminLocales, identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
 import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, startMailSink } from './portal-mail-sink.mjs';
@@ -86,6 +87,59 @@ test('portal harness refuses HTTP, remote, and noncanonical origins', () => {
     'https://localhost',
   ])
     assert.throws(() => assertLocalOrigin(value));
+});
+
+test('production Redis checks require absent routes and live login/read controls', async (t) => {
+  const origin = 'https://localhost:43210';
+  const requests = new Set();
+  let mounted;
+  t.mock.method(globalThis, 'fetch', async (url, { method, headers, redirect }) => {
+    assert.equal(new URL(url).origin, 'http://127.0.0.1:43211');
+    assert.equal(headers.Origin, origin);
+    assert.equal(redirect, 'error');
+    const request = `${method} ${new URL(url).pathname}`;
+    requests.add(request);
+    const status = request === mounted ? 401 :
+      request === 'DELETE /api/v1/users/me' ? 405 :
+      request === 'POST /api/v1/auth/login/mfa' ? 400 :
+      ['GET /api/v1/users/me', 'GET /api/v1/users/me/contacts', 'GET /api/v1/auth/webauthn/keys',
+        'GET /api/v1/auth/recovery-codes/status'].includes(request) ? 401 : 404;
+    return new Response(null, { status, headers: { 'Cache-Control': 'private, no-store' } });
+  });
+  await verifyRedisClosure(43211, origin);
+  for (const route of [
+    'DELETE /api/v1/users/me', 'PUT /api/v1/users/me/password', 'DELETE /api/v1/users/me/password',
+    'POST /api/v1/users/me/email/verify', 'POST /api/v1/users/me/phone/verify',
+    'POST /api/v1/auth/stepup/verify', 'POST /api/v1/auth/mfa/verify', 'DELETE /api/v1/auth/mfa',
+    'POST /api/v1/auth/webauthn/register/verify', 'POST /api/v1/auth/enrollment/webauthn/register/verify',
+    'POST /api/v1/auth/recovery-codes/generate', 'POST /api/v1/auth/mfa/verify-recovery-code',
+    'GET /api/v1/admin/capabilities', 'POST /api/v1/admin/legal-holds', 'POST /api/v1/auth/privileged/action-proof/verify',
+    ...['account-deletion', 'password-change', 'first-passkey', 'mfa-enrollment', 'contact-change', 'contact-removal']
+      .flatMap((name) => ['challenge', 'verify'].map((stage) => `POST /api/v1/auth/action-proofs/${name}/${stage}`)),
+  ]) {
+    assert(requests.has(route) && requests.has(`${route}/`), `Missing production closure probe: ${route}`);
+  }
+  for (mounted of ['POST /api/v1/auth/mfa/verify', 'DELETE /api/v1/users/me/', 'POST /api/v1/auth/login/mfa'])
+    await assert.rejects(verifyRedisClosure(43211, origin), /Production Redis route check/);
+});
+
+test('only historical Redis journeys use a temporary tagged build after the production gate', () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const harness = read('.github/scripts/portal-harness.mjs');
+  const production = harness.indexOf('serverBuild(apiBinary, undefined, lifecycle)');
+  const probe = harness.indexOf("start('Production Redis closure', apiBinary");
+  const gate = harness.indexOf('await verifyRedisClosure(apiA, origin)');
+  assert(production > 0 && probe > production && gate > probe && harness.indexOf('startAPIs();') > gate);
+  assert.match(harness, /const historicalRedis = !sqlSessions && !privileged &&/);
+  assert.match(harness, /const browserBinary = historicalRedis \? await buildRedisRegression\(production, cleanup, lifecycle\) : apiBinary/);
+  assert.match(harness, /`API replica \$\{index \+ 1\}`,\s+browserBinary,/);
+  assert.match(harness, /mkdtemp\(resolve\(tmpdir\(\), 'portal-redis-regression-'\)\)/);
+  assert.match(harness, /cleanup\.push\(\(\) => rm\(directory, \{ recursive: true, force: true \}\)\)/);
+  assert.match(read('apps/identity-api/cmd/server/redis_routes.go'), /^\/\/go:build !redisbrowserregression\r?\n/);
+  assert.match(read('apps/identity-api/cmd/server/redis_browser_regression.go'), /^\/\/go:build redisbrowserregression\r?\n/);
+  assert.match(read('apps/identity-api/Dockerfile.dockerignore'), /^apps\/identity-api\/cmd\/server\/redis_browser_regression\*\.go$/m);
+  for (const path of ['apps/identity-api/Dockerfile', 'apps/identity-api/project.json', '.github/workflows/identity-api.yml'])
+    assert.doesNotMatch(read(path), /redisbrowserregression|portal-redis-regression-/);
 });
 
 test('ceremony starts and nonce retries stay on A, completions stay on B', () => {

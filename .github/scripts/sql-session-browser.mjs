@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
+import { sqlSessionActions } from './sql-session-actions.mjs';
 import {
   browserFailure,
   guardBrowserFailures,
@@ -902,6 +903,13 @@ try {
   const locales = [];
   const primaryPasskey = [];
   const explicit = [];
+  const actions = [];
+  // Run against these same production SQL replicas while the fixture owner
+  // marker is still live. Leave the full subnet budget for existing journeys.
+  for (const { locale } of cases) {
+    actions.push(await sqlSessionActions(browser, harness, locale));
+    await waitForPasskeyWindow(harness);
+  }
   for (const test of cases) {
     if (primaryPasskey.length > 0) await waitForPasskeyWindow(harness);
     primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
@@ -934,6 +942,7 @@ try {
     locales,
     primaryPasskey,
     explicitIdentification: explicit,
+    actions,
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

@@ -61,6 +61,7 @@ type Config struct {
 
 // Deps is the existing DB/contact delivery/crypto/rate/session infrastructure.
 type Deps struct {
+	Primary  *session.PrimaryDB
 	DB       Beginner
 	Queries  *db.Queries
 	Codes    *contactcode.Service
@@ -110,7 +111,7 @@ func newService(cfg Config, deps Deps, purpose string) (*Service, error) {
 	if len(cfg.BindingKey) < 32 || len(cfg.BindingKey) > 64 || bytes.Equal(cfg.BindingKey, make([]byte, len(cfg.BindingKey))) {
 		return nil, ErrInvalid
 	}
-	if missing(deps.DB) || deps.Queries == nil || deps.Codes == nil || missing(deps.Cipher) || missing(deps.Limiter) || missing(deps.Sessions) {
+	if !deps.authorityConfigured() || deps.Queries == nil || deps.Codes == nil || missing(deps.Cipher) || missing(deps.Limiter) || deps.Primary != nil && !deps.Codes.HasDurableClaims() {
 		return nil, ErrUnavailable
 	}
 	s := &Service{key: append([]byte(nil), cfg.BindingKey...), deps: deps}
@@ -162,6 +163,14 @@ func (s *Service) liveSnapshot(ctx context.Context, sess session.Session) (conta
 	if err != nil || id == uuid.Nil || sess.UserID != id.String() || sess.Kind != session.KindAuthenticated || !sess.AuthVersionSet || sess.AuthVersion < 0 || sess.ID == "" || len(sess.ID) > 128 || !capability(sess.DPoPJKT) {
 		return contactcode.DeletionBinding{}, session.Session{}, ErrUnauthorized
 	}
+	if sess.SQLSource() != uuid.Nil || s.deps.Primary != nil {
+		// This is the admitted request snapshot only. Every deciding read
+		// uses locked or held and never starts another transaction here.
+		if sess.SQLSource() == uuid.Nil || s.deps.Primary == nil || !time.Now().Before(session.ActionDeadline(sess)) {
+			return contactcode.DeletionBinding{}, session.Session{}, ErrUnauthorized
+		}
+		return contactcode.DeletionBinding{AccountID: id, AuthVersion: sess.AuthVersion, SessionID: sess.ID, JKT: sess.DPoPJKT}, sess, nil
+	}
 	live, err := s.deps.Sessions.LookupByID(ctx, sess.UserID, sess.ID)
 	if err != nil {
 		if errors.Is(err, session.ErrSessionNotFound) || errors.Is(err, session.ErrAccountIneligible) {
@@ -206,6 +215,17 @@ func (s *Service) limitPassword(ctx context.Context, id uuid.UUID, source string
 
 // locked checks fresh account and session authority after the permanent lock order.
 func (s *Service) locked(ctx context.Context, tx pgx.Tx, sess session.Session) (contactcode.DeletionBinding, error) {
+	if sess.SQLSource() != uuid.Nil || s.deps.Primary != nil {
+		binding, err := s.live(ctx, sess)
+		if err != nil {
+			return contactcode.DeletionBinding{}, err
+		}
+		u, err := session.LockActionTx(ctx, tx, sess)
+		if err != nil {
+			return contactcode.DeletionBinding{}, authorityError(err)
+		}
+		return binding, s.eligible(ctx, db.New(tx), u, binding.AccountID, sess.AuthVersion)
+	}
 	id, err := uuid.Parse(sess.UserID)
 	if err != nil || id == uuid.Nil {
 		return contactcode.DeletionBinding{}, ErrUnauthorized
@@ -344,47 +364,48 @@ func (s *Service) challenge(ctx context.Context, sess session.Session, secret, c
 	if !matched {
 		return "", time.Time{}, ErrUnauthorized
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return "", time.Time{}, ErrUnavailable
-	}
-	defer rollback(ctx, tx)
-	var authority username.GuardAuthority
-	if purpose == contactcode.PurposeMFAEnrollment {
-		authority, err = s.policy.Guard(ctx, tx)
+	var destination, contactBinding string
+	err = s.decision(ctx, sess, deadline, false, func(ctx context.Context, tx pgx.Tx) error {
+		var authority username.GuardAuthority
+		if purpose == contactcode.PurposeMFAEnrollment {
+			authority, err = s.policy.Guard(ctx, tx)
+			if err != nil {
+				return ErrUnavailable
+			}
+		}
+		binding, err := s.locked(ctx, tx, sess)
 		if err != nil {
-			return "", time.Time{}, ErrUnavailable
+			return err
 		}
-	}
-	binding, err = s.locked(ctx, tx, sess)
+		q := s.deps.Queries.WithTx(tx)
+		// Also reject an unversioned password replacement during verification.
+		current, err := q.GetUserByID(ctx, binding.AccountID)
+		if err != nil || current.PasswordHash == nil || *current.PasswordHash != *u.PasswordHash {
+			return ErrUnauthorized
+		}
+		if (purpose == contactcode.PurposeFirstPasskey || purpose == contactcode.PurposeMFAEnrollment) && !password.SupportedHash(*current.PasswordHash) {
+			return ErrUnauthorized
+		}
+		if purpose == contactcode.PurposeMFAEnrollment {
+			if _, err := s.mfaEnrollmentCurrent(ctx, tx, sess, authority); err != nil {
+				return err
+			}
+		}
+		e, err := s.contact(ctx, q, binding, channel)
+		if err != nil {
+			return err
+		}
+		mac, err := s.bindParent(ctx, q, sess, binding.AccountID, "", deadline, s.contactBindingFor(binding, purpose, channel, *e))
+		if err != nil {
+			return err
+		}
+		destination, contactBinding = e.Destination, hex.EncodeToString(mac)
+		return nil
+	})
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	q := s.deps.Queries.WithTx(tx)
-	// Also reject an unversioned password replacement during verification.
-	current, err := q.GetUserByID(ctx, binding.AccountID)
-	if err != nil || current.PasswordHash == nil || *current.PasswordHash != *u.PasswordHash {
-		return "", time.Time{}, ErrUnauthorized
-	}
-	if (purpose == contactcode.PurposeFirstPasskey || purpose == contactcode.PurposeMFAEnrollment) && !password.SupportedHash(*current.PasswordHash) {
-		return "", time.Time{}, ErrUnauthorized
-	}
-	if purpose == contactcode.PurposeMFAEnrollment {
-		if _, err := s.mfaEnrollmentCurrent(ctx, tx, sess, authority); err != nil {
-			return "", time.Time{}, err
-		}
-	}
-	e, err := s.contact(ctx, q, binding, channel)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	contactBinding := hex.EncodeToString(s.contactBindingFor(binding, purpose, channel, *e))
-	if err := tx.Commit(ctx); err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
-	}
-	return s.deps.Codes.RequestBoundAction(ctx, binding, purpose, channel, e.Destination, contactBinding, sourceIP, deadline)
+	return s.deps.Codes.RequestBoundAction(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline)
 }
 
 func fixedPurpose(purpose string) bool {
@@ -437,78 +458,84 @@ func (s *Service) verify(ctx context.Context, sess session.Session, challenge, c
 		return "", time.Time{}, err
 	}
 	rec := verified.record
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
-	}
-	defer rollback(ctx, tx)
-	var authority username.GuardAuthority
-	if purpose == contactcode.PurposeMFAEnrollment {
-		authority, err = s.policy.Guard(ctx, tx)
-		if err != nil {
-			return "", time.Time{}, ErrUnavailable
-		}
-	}
-	binding, err = s.locked(ctx, tx, sess)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	q := s.deps.Queries.WithTx(tx)
-	if purpose == contactcode.PurposeMFAEnrollment {
-		if _, err := s.mfaEnrollmentCurrent(ctx, tx, sess, authority); err != nil {
-			return "", time.Time{}, err
-		}
-	}
-	if purpose == contactcode.PurposeFirstPasskey {
-		u, err := q.GetUserByID(ctx, binding.AccountID)
-		if err != nil {
-			return "", time.Time{}, ErrUnavailable
-		}
-		if u.PasswordHash == nil || !password.SupportedHash(*u.PasswordHash) {
-			return "", time.Time{}, ErrUnauthorized
-		}
-	}
-	e, err := s.contact(ctx, q, binding, rec.Channel)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	contactBinding := s.contactBindingFor(binding, purpose, rec.Channel, *e)
-	if rec.Purpose != purpose || rec.AccountID != binding.AccountID || rec.AuthVersion != binding.AuthVersion || rec.SessionID != binding.SessionID || rec.JKT != binding.JKT || rec.Destination != e.Destination || !hmac.Equal([]byte(rec.ContactBinding), []byte(hex.EncodeToString(contactBinding))) {
-		return "", time.Time{}, ErrUnauthorized
-	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
+		return "", time.Time{}, ErrUnavailable
 	}
 	proof := base64.RawURLEncoding.EncodeToString(raw[:])
 	digest := sha256.Sum256([]byte(proof))
-	params := db.CreateAccountDeletionActionProofParams{
-		ProofDigest: digest[:], UserID: binding.AccountID, SessionID: binding.SessionID, Jkt: binding.JKT, AuthVersion: binding.AuthVersion,
-		Channel: rec.Channel, ContactBinding: contactBinding, ExpiresAt: pgtype.Timestamptz{Time: rec.ExpiresAt, Valid: true},
-	}
-	var rows int64
-	switch purpose {
-	case contactcode.PurposeMFAEnrollment:
-		rows, err = q.CreateMFAEnrollmentActionProof(ctx, db.CreateMFAEnrollmentActionProofParams(params))
-	case contactcode.PurposeFirstPasskey:
-		rows, err = q.CreateFirstPasskeyActionProof(ctx, db.CreateFirstPasskeyActionProofParams(params))
-	case contactcode.PurposePasswordChange:
-		rows, err = q.CreatePasswordChangeActionProof(ctx, db.CreatePasswordChangeActionProofParams(params))
-	default:
-		rows, err = q.CreateAccountDeletionActionProof(ctx, params)
-	}
-	if err != nil || rows != 1 {
-		return "", time.Time{}, ErrOutcomeUnknown
-	}
-	// The irreversible claim precedes the account lock; spending that exact
-	// claim now checks SQL deadline/lockout again after all blocking writes.
-	if err := verified.spend(ctx, tx); err != nil {
+	err = s.decision(ctx, sess, rec.ExpiresAt, true, func(ctx context.Context, tx pgx.Tx) error {
+		var authority username.GuardAuthority
+		if purpose == contactcode.PurposeMFAEnrollment {
+			authority, err = s.policy.Guard(ctx, tx)
+			if err != nil {
+				return ErrUnavailable
+			}
+		}
+		binding, err := s.locked(ctx, tx, sess)
+		if err != nil {
+			return err
+		}
+		q := s.deps.Queries.WithTx(tx)
+		if purpose == contactcode.PurposeMFAEnrollment {
+			if _, err := s.mfaEnrollmentCurrent(ctx, tx, sess, authority); err != nil {
+				return err
+			}
+		}
+		if purpose == contactcode.PurposeFirstPasskey {
+			u, err := q.GetUserByID(ctx, binding.AccountID)
+			if err != nil {
+				return ErrUnavailable
+			}
+			if u.PasswordHash == nil || !password.SupportedHash(*u.PasswordHash) {
+				return ErrUnauthorized
+			}
+		}
+		e, err := s.contact(ctx, q, binding, rec.Channel)
+		if err != nil {
+			return err
+		}
+		contactBinding, err := s.bindParent(ctx, q, sess, binding.AccountID, "", rec.ExpiresAt, s.contactBindingFor(binding, purpose, rec.Channel, *e))
+		if err != nil {
+			return err
+		}
+		if rec.Purpose != purpose || rec.AccountID != binding.AccountID || rec.AuthVersion != binding.AuthVersion || rec.SessionID != binding.SessionID || rec.JKT != binding.JKT || rec.Destination != e.Destination || !hmac.Equal([]byte(rec.ContactBinding), []byte(hex.EncodeToString(contactBinding))) {
+			return ErrUnauthorized
+		}
+		// SQL code-family/claim locks precede proof writes.
+		if s.deps.Primary != nil {
+			if err := verified.spend(ctx, tx); err != nil {
+				return err
+			}
+		}
+		params := db.CreateAccountDeletionActionProofParams{
+			ProofDigest: digest[:], UserID: binding.AccountID, SessionID: binding.SessionID, Jkt: binding.JKT, AuthVersion: binding.AuthVersion,
+			Channel: rec.Channel, ContactBinding: contactBinding, ExpiresAt: pgtype.Timestamptz{Time: rec.ExpiresAt, Valid: true},
+		}
+		var rows int64
+		switch purpose {
+		case contactcode.PurposeMFAEnrollment:
+			rows, err = q.CreateMFAEnrollmentActionProof(ctx, db.CreateMFAEnrollmentActionProofParams(params))
+		case contactcode.PurposeFirstPasskey:
+			rows, err = q.CreateFirstPasskeyActionProof(ctx, db.CreateFirstPasskeyActionProofParams(params))
+		case contactcode.PurposePasswordChange:
+			rows, err = q.CreatePasswordChangeActionProof(ctx, db.CreatePasswordChangeActionProofParams(params))
+		default:
+			rows, err = q.CreateAccountDeletionActionProof(ctx, params)
+		}
+		if err != nil || rows != 1 {
+			if s.deps.Primary != nil {
+				return ErrUnavailable
+			}
+			return ErrOutcomeUnknown
+		}
+		if s.deps.Primary == nil {
+			return verified.spend(ctx, tx)
+		}
+		return nil
+	})
+	if err != nil {
 		return "", time.Time{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
 	}
 	return proof, rec.ExpiresAt, nil
 }
@@ -526,7 +553,8 @@ func (s *Service) ConsumePasswordChangeTx(ctx context.Context, tx pgx.Tx, sess s
 }
 
 func (s *Service) consumeTx(ctx context.Context, tx pgx.Tx, sess session.Session, proof, purpose string) error {
-	if s == nil {
+	// Error-only consumers cannot carry the original SQL deadline to commit.
+	if s == nil || sess.SQLSource() != uuid.Nil || s.deps.Primary != nil {
 		return ErrUnavailable
 	}
 	if purpose != contactcode.PurposeAccountDeletion && purpose != contactcode.PurposePasswordChange {
@@ -607,6 +635,12 @@ func (s *Service) CheckPasswordChange(ctx context.Context, sess session.Session,
 	binding, err := s.live(ctx, sess)
 	if err != nil {
 		return err
+	}
+	if s.deps.Primary != nil {
+		return s.deps.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.sqlProof(ctx, tx, sess, binding, proof, contactcode.PurposePasswordChange, readPasswordProof)
+			return err
+		})
 	}
 	q := s.deps.Queries
 	u, err := q.GetUserByID(ctx, binding.AccountID)

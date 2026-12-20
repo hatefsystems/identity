@@ -19,6 +19,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
@@ -49,7 +50,7 @@ func NewContacts(cfg Config, deps Deps) (*Service, error) {
 	if len(cfg.BindingKey) < 32 || len(cfg.BindingKey) > 64 || bytes.Equal(cfg.BindingKey, make([]byte, len(cfg.BindingKey))) {
 		return nil, ErrInvalid
 	}
-	if missing(deps.DB) || deps.Queries == nil || missing(deps.Cipher) || missing(deps.Sessions) || cfg.ContactIssuanceEnabled && (deps.Codes == nil || missing(deps.Limiter)) {
+	if !deps.authorityConfigured() || deps.Queries == nil || missing(deps.Cipher) || cfg.ContactIssuanceEnabled && (!deps.Codes.HasDurableClaims() && deps.Primary != nil || deps.Codes == nil || missing(deps.Limiter)) {
 		return nil, ErrUnavailable
 	}
 	return &Service{key: append([]byte(nil), cfg.BindingKey...), deps: deps, contactIssuance: cfg.ContactIssuanceEnabled}, nil
@@ -95,18 +96,23 @@ func (s *Service) contactManagementMAC(binding contactcode.DeletionBinding, acti
 	return mac.Sum(nil)
 }
 
-func (s *Service) contactAuthorization(ctx context.Context, tx pgx.Tx, binding contactcode.DeletionBinding, auth ContactAuthorization) error {
+func (s *Service) checkContactAuthorization(ctx context.Context, tx pgx.Tx, sess session.Session, binding contactcode.DeletionBinding, auth ContactAuthorization) error {
 	if !validContactAction(auth.Action, auth.Target) || auth.Channel != contactcode.ChannelEmail && auth.Channel != contactcode.ChannelSMS || len(auth.EvidenceMAC) != sha256.Size || auth.SessionID != binding.SessionID || auth.DPoPJKT != binding.JKT || auth.AuthVersion != binding.AuthVersion || auth.ExpiresAt.IsZero() || !auth.ExpiresAt.Equal(auth.ExpiresAt.Truncate(time.Millisecond)) {
 		return ErrUnauthorized
 	}
 	if !time.Now().Before(auth.ExpiresAt) {
 		return ErrContactExpired
 	}
-	evidence, err := s.contact(ctx, s.deps.Queries.WithTx(tx), binding, auth.Channel)
+	q := s.deps.Queries.WithTx(tx)
+	evidence, err := s.contact(ctx, q, binding, auth.Channel)
 	if err != nil {
 		return err
 	}
-	if !hmac.Equal(auth.EvidenceMAC, s.contactManagementMAC(binding, auth.Action, auth.Target, auth.Channel, *evidence)) {
+	mac, err := s.bindParent(ctx, q, sess, binding.AccountID, auth.Target, auth.ExpiresAt, s.contactManagementMAC(binding, auth.Action, auth.Target, auth.Channel, *evidence))
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal(auth.EvidenceMAC, mac) {
 		return ErrUnauthorized
 	}
 	if !time.Now().Before(auth.ExpiresAt) {
@@ -127,7 +133,7 @@ func (s *Service) ContactChallenge(ctx context.Context, sess session.Session, se
 	if !s.contactIssuance || s.deps.Codes == nil || !s.deps.Codes.ContactChannelEnabled(action, channel) {
 		return "", time.Time{}, contactcode.ErrDisabled
 	}
-	binding, err := s.live(ctx, sess)
+	binding, live, err := s.liveSnapshot(ctx, sess)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -153,10 +159,6 @@ func (s *Service) ContactChallenge(ctx context.Context, sess session.Session, se
 		if limit.Before(deadline) {
 			deadline = limit
 		}
-	}
-	live, err := s.deps.Sessions.LookupByID(ctx, sess.UserID, sess.ID)
-	if err != nil || live.AuthVersion != sess.AuthVersion || live.DPoPJKT != sess.DPoPJKT || live.ID != sess.ID || live.UserID != sess.UserID || live.Kind != session.KindAuthenticated || !live.AuthVersionSet {
-		return "", time.Time{}, ErrUnauthorized
 	}
 	for _, limit := range []time.Time{live.AbsoluteExpiry, live.IdleExpiry} {
 		if limit.Before(deadline) {
@@ -185,41 +187,36 @@ func (s *Service) ContactChallenge(ctx context.Context, sess session.Session, se
 	var authorization ContactAuthorization
 	var destination string
 	check := func(ctx context.Context) error {
-		tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-		if err != nil {
-			return ErrUnavailable
-		}
-		defer rollback(ctx, tx)
-		authority, err := s.policy.Guard(ctx, tx)
-		if err != nil {
-			return ErrUnavailable
-		}
-		if _, err := s.locked(ctx, tx, sess); err != nil {
-			return err
-		}
-		binding, err := s.contactCurrent(ctx, tx, sess, action, target, authority)
-		if err != nil {
-			return err
-		}
-		current, err := s.deps.Queries.WithTx(tx).GetUserByID(ctx, binding.AccountID)
-		if err != nil || current.PasswordHash == nil || *current.PasswordHash != *u.PasswordHash {
-			return ErrUnauthorized
-		}
-		if authorization.Action == "" {
-			evidence, err := s.contact(ctx, s.deps.Queries.WithTx(tx), binding, channel)
+		return s.decision(ctx, sess, deadline, false, func(ctx context.Context, tx pgx.Tx) error {
+			authority, err := s.policy.Guard(ctx, tx)
+			if err != nil {
+				return ErrUnavailable
+			}
+			if _, err := s.locked(ctx, tx, sess); err != nil {
+				return err
+			}
+			binding, err := s.contactCurrent(ctx, tx, sess, action, target, authority)
 			if err != nil {
 				return err
 			}
-			destination = evidence.Destination
-			authorization = ContactAuthorization{action, target, channel, s.contactManagementMAC(binding, action, target, channel, *evidence), binding.SessionID, binding.JKT, binding.AuthVersion, deadline}
-		}
-		if err := s.contactAuthorization(ctx, tx, binding, authorization); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return ErrOutcomeUnknown
-		}
-		return nil
+			current, err := s.deps.Queries.WithTx(tx).GetUserByID(ctx, binding.AccountID)
+			if err != nil || current.PasswordHash == nil || *current.PasswordHash != *u.PasswordHash {
+				return ErrUnauthorized
+			}
+			if authorization.Action == "" {
+				evidence, err := s.contact(ctx, s.deps.Queries.WithTx(tx), binding, channel)
+				if err != nil {
+					return err
+				}
+				destination = evidence.Destination
+				mac, err := s.bindParent(ctx, db.New(tx), sess, binding.AccountID, target, deadline, s.contactManagementMAC(binding, action, target, channel, *evidence))
+				if err != nil {
+					return err
+				}
+				authorization = ContactAuthorization{action, target, channel, mac, binding.SessionID, binding.JKT, binding.AuthVersion, deadline}
+			}
+			return s.checkContactAuthorization(ctx, tx, sess, binding, authorization)
+		})
 	}
 	if err := check(ctx); err != nil {
 		return "", time.Time{}, err
@@ -244,53 +241,57 @@ func (s *Service) ContactVerify(ctx context.Context, sess session.Session, chall
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
-	}
-	defer rollback(ctx, tx)
-	guard, err := s.policy.Guard(ctx, tx)
-	if err != nil {
-		return "", time.Time{}, ErrUnavailable
-	}
-	if _, err := s.locked(ctx, tx, sess); err != nil {
-		return "", time.Time{}, err
-	}
-	binding, err = s.contactCurrent(ctx, tx, sess, action, rec.Target, guard)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	mac, err := hex.DecodeString(rec.ContactBinding)
-	if err != nil {
-		return "", time.Time{}, ErrUnauthorized
-	}
-	auth := ContactAuthorization{action, rec.Target, rec.Channel, mac, rec.SessionID, rec.JKT, rec.AuthVersion, rec.ExpiresAt}
-	if err := s.contactAuthorization(ctx, tx, binding, auth); err != nil {
-		return "", time.Time{}, err
-	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
+		return "", time.Time{}, ErrUnavailable
 	}
 	proof := base64.RawURLEncoding.EncodeToString(raw[:])
 	digest := sha256.Sum256([]byte(proof))
-	result, err := tx.Exec(ctx, `INSERT INTO public.contact_management_action_proofs
+	err = s.decision(ctx, sess, rec.ExpiresAt, true, func(ctx context.Context, tx pgx.Tx) error {
+		guard, err := s.policy.Guard(ctx, tx)
+		if err != nil {
+			return ErrUnavailable
+		}
+		if _, err := s.locked(ctx, tx, sess); err != nil {
+			return err
+		}
+		binding, err := s.contactCurrent(ctx, tx, sess, action, rec.Target, guard)
+		if err != nil {
+			return err
+		}
+		mac, err := hex.DecodeString(rec.ContactBinding)
+		if err != nil || rec.AccountID != binding.AccountID || rec.Purpose != action || rec.Action != action {
+			return ErrUnauthorized
+		}
+		auth := ContactAuthorization{action, rec.Target, rec.Channel, mac, rec.SessionID, rec.JKT, rec.AuthVersion, rec.ExpiresAt}
+		if err := s.checkContactAuthorization(ctx, tx, sess, binding, auth); err != nil {
+			return err
+		}
+		if s.deps.Primary != nil {
+			if err := rec.SpendTx(ctx, tx); err != nil {
+				return err
+			}
+		}
+		result, err := tx.Exec(ctx, `INSERT INTO public.contact_management_action_proofs
 		(digest,user_id,session_id,dpop_jkt,auth_version,action,target,channel,contact_mac,expires_at)
 		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz
 		WHERE $10::timestamptz > clock_timestamp() AND $10::timestamptz <= clock_timestamp() + INTERVAL '3 minutes'`,
-		digest[:], binding.AccountID, binding.SessionID, binding.JKT, binding.AuthVersion, auth.Action, auth.Target, auth.Channel, auth.EvidenceMAC, auth.ExpiresAt)
-	if err != nil || result.RowsAffected() != 1 {
-		return "", time.Time{}, ErrOutcomeUnknown
-	}
-	if err := rec.SpendTx(ctx, tx); err != nil {
+			digest[:], binding.AccountID, binding.SessionID, binding.JKT, binding.AuthVersion, auth.Action, auth.Target, auth.Channel, auth.EvidenceMAC, auth.ExpiresAt)
+		if err != nil || result.RowsAffected() != 1 {
+			if s.deps.Primary != nil {
+				return ErrUnavailable
+			}
+			return ErrOutcomeUnknown
+		}
+		if s.deps.Primary == nil {
+			return rec.SpendTx(ctx, tx)
+		}
+		return nil
+	})
+	if err != nil {
 		return "", time.Time{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", time.Time{}, ErrOutcomeUnknown
-	}
-	return proof, auth.ExpiresAt, nil
+	return proof, rec.ExpiresAt, nil
 }
 
 func asciiCode(code string) bool {
@@ -336,7 +337,7 @@ func (s *Service) ConsumeContactStartTx(ctx context.Context, tx pgx.Tx, sess ses
 		return ContactAuthorization{}, ErrInvalid
 	}
 	auth := ContactAuthorization{action, target, channel, append([]byte(nil), mac...), binding.SessionID, binding.JKT, binding.AuthVersion, expiry.Time}
-	if err := s.contactAuthorization(ctx, tx, binding, auth); err != nil {
+	if err := s.checkContactAuthorization(ctx, tx, sess, binding, auth); err != nil {
 		return ContactAuthorization{}, err
 	}
 	var consumedExpiry pgtype.Timestamptz
@@ -359,6 +360,9 @@ func (s *Service) ConsumeContactStartTx(ctx context.Context, tx pgx.Tx, sess ses
 	if !time.Now().Before(auth.ExpiresAt) {
 		return ContactAuthorization{}, ErrContactExpired
 	}
+	if err := checkDeadline(ctx, tx, sess, auth.ExpiresAt); err != nil {
+		return ContactAuthorization{}, authorityError(err)
+	}
 	return auth, nil
 }
 
@@ -375,7 +379,10 @@ func (s *Service) ValidateContactTx(ctx context.Context, tx pgx.Tx, sess session
 	if err != nil {
 		return err
 	}
-	return s.contactAuthorization(ctx, tx, binding, auth)
+	if err := s.checkContactAuthorization(ctx, tx, sess, binding, auth); err != nil {
+		return err
+	}
+	return authorityError(checkDeadline(ctx, tx, sess, auth.ExpiresAt))
 }
 
 // CleanupExpiredContacts deletes at most 1000 expired, unused SQL proofs.
@@ -388,7 +395,11 @@ func (s *Service) CleanupExpiredContacts(ctx context.Context, batchSize int32) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	database := s.deps.DB
+	if s.deps.Primary != nil {
+		database = s.deps.Primary.Pool
+	}
+	tx, err := database.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, ErrUnavailable
 	}

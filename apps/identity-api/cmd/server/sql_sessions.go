@@ -18,15 +18,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/config"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
 
@@ -90,6 +93,23 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if len(codeKeys) > 0 && os.Getenv("SESSION_AUTHORITY_CODE_KEY") == "" {
 		return errors.New("main: current shared TOTP replay key required")
 	}
+	actionMode := os.Getenv("T22A_DISPOSABLE_ACTIONS")
+	var actionTTL time.Duration
+	if actionMode != "" {
+		if actionMode != "true" || cfg.Environment != "test" || privilegedMode != "" || len(codeKeys) == 0 {
+			return errors.New("main: ordinary SQL actions require an isolated test installation with shared MFA")
+		}
+		policy, err := config.LoadStepUp(cfg.Environment)
+		if err != nil {
+			return err
+		}
+		clear(policy.ReplayHMACKey)
+		if policy.PerAccountPerMinute != 5 || policy.PerAccountPerHour != 20 || policy.PerSubnetPerHour != 40 {
+			return errors.New("main: unsupported SQL Step-up admission policy")
+		}
+		actionTTL = policy.TokenTTL
+		fingerprintKeys = append(fingerprintKeys, []byte("T22A disposable ordinary actions"), []byte(actionTTL.String()))
+	}
 	fingerprint := session.InstallationDigest(cfg.PortalOrigin, wc.RPID, wc.ResidentKey, wc.NamedLoginFloor.String(), strconv.FormatBool(passwordEnabled), wc.MockChallengeKey, fingerprintKeys...)
 	if os.Getenv("SESSION_AUTHORITY_MODE") == "sql-fingerprint" {
 		_, err := fmt.Fprintf(os.Stdout, "%x\n", fingerprint)
@@ -101,6 +121,8 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	openSessionPrimary := session.OpenSessionPrimary
 	if privilegedMode == "true" {
 		openSessionPrimary = session.OpenPrivilegedSessionPrimary
+	} else if actionMode == "true" {
+		openSessionPrimary = session.OpenActionPrimary
 	}
 	pool, err := openSessionPrimary(startup, os.Getenv("DATABASE_URL"), id)
 	if err != nil {
@@ -194,6 +216,17 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 		b.PrivilegedEnrollment = enrollment
 	}
 	deps := server.Deps{SQLSessions: b, WebAuthn: passkeys, DPoPValidator: validator, PasswordLoginEnabled: passwordEnabled, AuditRecorder: recorder}
+	if actionMode == "true" {
+		policy := accountpolicy.Policy{Usernames: names, PasswordLoginEnabled: passwordEnabled, ContactCipher: cipher}
+		passkeys.SetAccountPolicy(policy)
+		b.StepUp = &stepup.SQL{Admission: admission, Authority: auth, Keys: codeKeys, Decrypt: cipher.Decrypt, TTL: actionTTL}
+		deps.Passwords, err = passwordmanager.New(passwordmanager.Deps{
+			Primary: &primary, DB: pool, Queries: q, Limiter: admission, Policy: policy,
+		})
+		if err != nil {
+			return err
+		}
+	}
 	if cfg.Admin.Enabled {
 		adminID := id
 		adminID.Role = os.Getenv("T17A_ADMIN_DB_ROLE")

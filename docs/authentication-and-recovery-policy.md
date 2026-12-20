@@ -163,6 +163,18 @@ recheck all of them using primary SQL after acquiring locks and waiting. Consumi
 the grant, factor mutation, code/epoch consequences, barrier set, session/proof
 fences and audit/notification intent form one deciding transaction.
 
+## T22A deciding SQL actions
+
+Disposable ordinary SQL actions revalidate the exact admitted session, browser
+key, authentication version, policy, factor generation and original deadlines
+after lock waits, then spend the exact Step-up source in the same transaction
+as the mutation. A decision made before a wait is not sufficient afterward.
+Redis cannot grant that authority. Contact, MFA, passkey-enrollment, recovery
+generation and deletion HTTP mutations stay closed until their owning tasks
+supply the same deciding contract. T30A owns the deletion transaction. This
+note does not activate production SQL actions. See
+[the T22A record](t22a-deciding-transaction-verification.md).
+
 Password repair updates one password; one-passkey repair adds/replaces the exact
 approved credential while retaining unrelated uncompromised credentials. TOTP
 replacement stages a new secret without deactivating the old one, verifies the

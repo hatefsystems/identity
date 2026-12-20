@@ -109,3 +109,11 @@ static planning evidence; the policy and this refreshed assessment govern curren
 target decisions and source findings, respectively.
 No application, test, configuration, migration, historical `tasks.md`, database,
 dependency or Git-state mutation is part of this scope.
+
+## T22A current boundary
+
+Ordinary SQL password and passkey rename/delete decisions now recheck primary
+session authority after lock waits. That does not close T22A, retire the
+historical Redis-under-lock finding for unmigrated consumers, or authorize
+production activation. Closed consumers remain denied. See
+[the T22A record](t22a-deciding-transaction-verification.md).

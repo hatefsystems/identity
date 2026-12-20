@@ -1085,3 +1085,13 @@ workflow and merged-source comparison; see the
 PR #21 is merged. Reserved readers alone still do not establish future writer
 durability. T22-C01, T13 release acceptance, T41C, privacy/legal limitations and
 production activation gates remain unchanged.
+
+## T22A disposable action grants
+
+`db/roles/session_actions.sql` is applied only for the disposable ordinary
+action login, after `session.sql`. It adds `UPDATE` of `users.password_hash`,
+`users.auth_version` and `users.updated_at`, credential `name` update and
+delete, and usage of `account_auth_epoch_seq`. It does not widen the login,
+cleanup, privileged or administrative logins. Step-up spends use the existing
+`session_auth.proof_use` and `accepted_step` rows. No new table is introduced.
+See [the T22A record](t22a-deciding-transaction-verification.md).

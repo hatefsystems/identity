@@ -97,6 +97,10 @@ var (
 // docs/data-architecture.md §3.1: user id, source IP, client device, and the
 // DPoP key fingerprint when the session is sender-constrained.
 type Session struct {
+	// sql is populated only by primary admission. It is never serialized into
+	// the Redis store, a cookie or the browser session projection.
+	sql actionParent
+
 	// ID is a stable, non-secret public identifier for this session, safe to
 	// expose to the owner for listing and targeted revocation
 	// (GET/DELETE /api/v1/users/me/sessions). It is NOT the session token and

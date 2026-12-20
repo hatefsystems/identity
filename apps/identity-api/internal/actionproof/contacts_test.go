@@ -122,7 +122,7 @@ func TestContactMACBindsActionTargetAndTruthfulCompleteEvidence(t *testing.T) {
 	}
 	mac := f.service.contactManagementMAC(binding, "contact_change", "phone", "email", *evidence)
 	auth := ContactAuthorization{"contact_change", "phone", "email", mac, binding.SessionID, binding.JKT, binding.AuthVersion, time.Now().UTC().Add(time.Minute).Truncate(time.Millisecond)}
-	if err := f.service.contactAuthorization(t.Context(), f.database, binding, auth); err != nil {
+	if err := f.service.checkContactAuthorization(t.Context(), f.database, f.sess, binding, auth); err != nil {
 		t.Fatal("matching complete evidence rejected", err)
 	}
 	for _, field := range []string{"action", "target", "channel", "session", "jkt", "version", "method", "time", "destination"} {
@@ -151,7 +151,7 @@ func TestContactMACBindsActionTargetAndTruthfulCompleteEvidence(t *testing.T) {
 			if bytes.Equal(mac, f.service.contactManagementMAC(binding, auth.Action, auth.Target, auth.Channel, changed)) {
 				t.Fatal("MAC omitted complete evidence", field)
 			}
-		} else if err := f.service.contactAuthorization(t.Context(), f.database, binding, other); err != ErrUnauthorized {
+		} else if err := f.service.checkContactAuthorization(t.Context(), f.database, f.sess, binding, other); err != ErrUnauthorized {
 			t.Fatal("foreign authorization binding accepted", field, err)
 		}
 	}
@@ -161,11 +161,11 @@ func TestContactMACBindsActionTargetAndTruthfulCompleteEvidence(t *testing.T) {
 		}
 	}
 	auth.ExpiresAt = time.Now().Add(-time.Second).Truncate(time.Millisecond)
-	if err := f.service.contactAuthorization(t.Context(), f.database, binding, auth); err != ErrContactExpired {
+	if err := f.service.checkContactAuthorization(t.Context(), f.database, f.sess, binding, auth); err != ErrContactExpired {
 		t.Fatal("expired bounded authorization accepted", err)
 	}
 	auth.EvidenceMAC = make([]byte, 31)
-	if err := f.service.contactAuthorization(t.Context(), f.database, binding, auth); err != ErrUnauthorized {
+	if err := f.service.checkContactAuthorization(t.Context(), f.database, f.sess, binding, auth); err != ErrUnauthorized {
 		t.Fatal("invalid binding confused with expiry", err)
 	}
 }

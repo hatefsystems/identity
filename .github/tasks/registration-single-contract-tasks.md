@@ -1346,7 +1346,7 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 | Section                         | Requirement                                                                                                                                                  |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ID/title                        | T22A - Recheck Fresh Action Authority in the Deciding Transaction. Status: Planned.                                                                          |
+| ID/title                        | T22A - Recheck Fresh Action Authority in the Deciding Transaction. Status: In progress. C01 remains open.                                                    |
 | Objective                       | Prevent stale grant/session/deadline authority from surviving lock waits or being reduced to booleans.                                                       |
 | Scope                           | Existing actionproof/Step-up consumers and immutable earned bindings; final live primary-SQL policy/session/target/version checks and global lock order.     |
 | Explicit out of scope           | Generic proof widening, admin/legal scope downgrade, consumed-grant reconstruction, nested transaction shortcuts or external delivery under account locks.   |

@@ -1205,3 +1205,13 @@ purpose and target. Other read-only operations still require current parent
 freshness and the operation's role and permission checks. See the
 [T17A readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
 for the disposable configuration and open acceptance.
+
+## T22A SQL action routes
+
+When disposable ordinary SQL actions are enabled, the API mounts TOTP
+Step-up challenge and verify, password `PUT`/`DELETE`, and passkey rename and
+delete. The handler admits the SQL session, then the deciding transaction
+spends the unspent Step-up token. Missing, foreign, replayed or expired
+authority is denied. Other sensitive management routes stay unmounted in SQL
+mode. Production Redis composition denies those writes rather than deciding
+them from Redis. See [the T22A record](t22a-deciding-transaction-verification.md).
