@@ -207,6 +207,9 @@ test('browser diagnostics expose only fixed routes, HTTP statuses and numeric so
     [`strict mode violation: ${privateValue}`, 'ambiguous-locator'],
     [`locator.waitFor: Timeout 15000ms exceeded. ${privateValue}`, 'timeout'],
     [`Protocol error (Network.getResponseBody): No resource with given identifier found ${privateValue}`, 'response-body-unavailable'],
+    [`page.goto: net::ERR_CONNECTION_RESET at https://localhost/${privateValue}`, 'navigation-connection-reset'],
+    [`page.goto: net::ERR_NETWORK_CHANGED at https://localhost/${privateValue}`, 'navigation-network-changed'],
+    [`page.goto: net::ERR_${privateValue}`, 'other'],
   ]) {
     const safe = registrationBrowserDiagnostic({ message, stack: privateValue });
     assert.equal(safe.kind, kind);

@@ -1181,7 +1181,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           '/api/v1/admin/legal-holds', '/api/v1/admin/preservation-requests'].includes(path)) ||
         (method === 'DELETE' && /^\/api\/v1\/admin\/legal-holds\/[0-9a-f-]{36}$/.test(path) && status === 503));
       const sqlSessionRead = sqlSessions && method === 'GET' && path === '/api/v1/users/me' && status === 200;
-      assert(adminRead || sqlSessionRead || [
+      const sqlPasskeyOptions = sqlSessions && method === 'POST' && path === '/api/v1/auth/webauthn/login/generate-options' && status === 200;
+      assert(adminRead || sqlSessionRead || sqlPasskeyOptions || [
         'POST /api/v1/auth/recovery-codes/generate',
         'POST /api/v1/auth/webauthn/register/verify',
         'POST /api/v1/auth/stepup/verify',

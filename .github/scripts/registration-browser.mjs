@@ -843,6 +843,7 @@ export function registrationStartupSummary(output) {
 // Public diagnostics must never copy exception messages, request bodies or URLs.
 export function registrationBrowserDiagnostic(error, observed = {}) {
   const message = String(error?.message ?? '');
+  const navigationError = /page\.goto: net::ERR_(ABORTED|CONNECTION_CLOSED|CONNECTION_REFUSED|CONNECTION_RESET|CONTENT_DECODING_FAILED|EMPTY_RESPONSE|NETWORK_CHANGED|NAME_NOT_RESOLVED|SSL_PROTOCOL_ERROR|CERT_AUTHORITY_INVALID|UNSAFE_PORT|TIMED_OUT)\b/.exec(message)?.[1];
   const frames = String(error?.stack ?? '').split('\n').filter((frame) => !/^\s+at fixed[ (]/.test(frame)).join('\n');
   const line = Number(/registration-browser\.mjs:(\d+):\d+/.exec(frames)?.[1]);
   const paths = new Set([...safeLoginResponsePaths, root, ...['validate', 'start', 'email/resend', 'email/verify', 'result',
@@ -851,6 +852,7 @@ export function registrationBrowserDiagnostic(error, observed = {}) {
     kind: /strict mode violation/.test(message) ? 'ambiguous-locator'
       : /No resource with given identifier|No data found|Response body.*unavailable|Network\.getResponseBody/.test(message) ? 'response-body-unavailable'
       : error?.name === 'TimeoutError' || /\bTimeout [0-9]+ms exceeded\b/.test(message) ? 'timeout'
+      : navigationError ? `navigation-${navigationError.toLowerCase().replaceAll('_', '-')}`
       : error?.code === 'ERR_ASSERTION' ? 'assertion' : 'other',
     line: Number.isSafeInteger(line) && line > 0 && line < 10000 ? line : null,
     replies: (Array.isArray(observed.replies) ? observed.replies : []).flatMap((reply) =>

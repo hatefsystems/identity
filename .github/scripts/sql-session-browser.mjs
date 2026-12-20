@@ -284,11 +284,12 @@ async function explicitPasskey(browser, harness, locale, account) {
     const button = page.getByRole('button', { name: localizedText('Use a passkey'), exact: true });
     await button.waitFor();
     assert.deepEqual(requested, [], 'Passkey authentication started without an explicit action');
+    const optionsBody = harness.captureJSON(passkeyOptions, 'POST', 200);
     const options = page.waitForResponse((response) =>
       new URL(response.url()).pathname === passkeyOptions && response.status() === 200);
     await button.press('Enter');
-    const supplied = await options;
-    assert(!Object.hasOwn((await supplied.json()).publicKey, 'allowCredentials'));
+    await options;
+    assert(!Object.hasOwn((await optionsBody).publicKey, 'allowCredentials'));
     await page.waitForFunction(() => globalThis.__t18PromptStarted === true);
     assert.deepEqual(prompts, [true], 'Expected a descriptor-free UV prompt');
     await page.getByRole('button', { name: localizedText('Cancel sign in'), exact: true }).press('Enter');
@@ -437,13 +438,16 @@ async function explicitIdentification(browser, harness, locale, account, other) 
     const button = page.getByRole('button', { name: localizedText('Use a passkey'), exact: true });
     const run = async (value, status) => {
       await identifier.fill(value);
+      // Automatic authenticator presence can finish sign-in and navigate away
+      // before Chromium permits the options response body to be read.
+      const optionsBody = harness.captureJSON(passkeyOptions, 'POST', 200);
       const options = page.waitForResponse(r => new URL(r.url()).pathname === passkeyOptions && r.status() === 200);
       const verified = page.waitForResponse(r => new URL(r.url()).pathname === passkeyVerify && !r.headers()['dpop-nonce']);
       await button.press('Enter');
       const supplied = await options;
       const body = supplied.request().postDataJSON();
       assert(body.identifier_type === kind && body.identifier === value, 'Named options changed the explicit selection');
-      assert(!Object.hasOwn((await supplied.json()).publicKey, 'allowCredentials'), 'Anonymous options exposed descriptors');
+      assert(!Object.hasOwn((await optionsBody).publicKey, 'allowCredentials'), 'Anonymous options exposed descriptors');
       const response = await verified;
       assert.equal(response.status(), status, 'Named passkey disposition');
       return response;
