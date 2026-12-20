@@ -173,7 +173,7 @@ func (s *Service) ConsumeDeletionSQLTx(ctx context.Context, tx pgx.Tx, sess sess
 
 // The generated execrows deletes do not return the original deadline. Use
 // fixed, purpose-specific statements and authenticate the returned row itself.
-const deletePasswordProof = `DELETE FROM public.password_change_action_proofs
+const deletePasswordChangeProof = `DELETE FROM public.password_change_action_proofs
 	WHERE proof_digest=$1 AND user_id=$2 AND session_id=$3 AND jkt=$4 AND auth_version=$5
 	AND action='password_change' AND expires_at > clock_timestamp()
 	RETURNING expires_at,channel,contact_binding`
@@ -183,7 +183,7 @@ const deleteDeletionProof = `DELETE FROM public.account_deletion_action_proofs
 	AND action='account_deletion' AND expires_at > clock_timestamp()
 	RETURNING expires_at,channel,contact_binding`
 
-const readPasswordProof = `SELECT expires_at,channel,contact_binding FROM public.password_change_action_proofs
+const readPasswordChangeProof = `SELECT expires_at,channel,contact_binding FROM public.password_change_action_proofs
 	WHERE proof_digest=$1 AND user_id=$2 AND session_id=$3 AND jkt=$4 AND auth_version=$5
 	AND action='password_change' AND expires_at > clock_timestamp()`
 
@@ -206,7 +206,7 @@ func (s *Service) consumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Sess
 	case contactcode.PurposeAccountDeletion:
 		statement = deleteDeletionProof
 	case contactcode.PurposePasswordChange:
-		statement = deletePasswordProof
+		statement = deletePasswordChangeProof
 	default:
 		return time.Time{}, ErrInvalid
 	}

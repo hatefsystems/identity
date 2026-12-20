@@ -2,7 +2,6 @@ package actionproof
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -10,20 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
-
-// Keep the original tests of the non-SQL binding primitives independent of
-// session admission. Production call sites must supply the admitted session.
-func (s *Service) contactAuthorization(ctx context.Context, tx pgx.Tx, b contactcode.DeletionBinding, a ContactAuthorization) error {
-	return s.checkContactAuthorization(ctx, tx, session.Session{}, b, a)
-}
-
-func (s *Service) mfaEnrollmentBinding(ctx context.Context, q *db.Queries, b contactcode.DeletionBinding, a MFAEnrollmentAuthorization) error {
-	return s.checkMFAEnrollmentBinding(ctx, q, session.Session{}, b, a)
-}
 
 func TestSQLProofParentCommitment(t *testing.T) {
 	f := newPasswordChangeFixture(t)

@@ -638,7 +638,7 @@ func (s *Service) CheckPasswordChange(ctx context.Context, sess session.Session,
 	}
 	if s.deps.Primary != nil {
 		return s.deps.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.sqlProof(ctx, tx, sess, binding, proof, contactcode.PurposePasswordChange, readPasswordProof)
+			_, err := s.sqlProof(ctx, tx, sess, binding, proof, contactcode.PurposePasswordChange, readPasswordChangeProof)
 			return err
 		})
 	}
