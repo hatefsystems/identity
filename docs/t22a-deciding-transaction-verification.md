@@ -114,7 +114,7 @@ review. Do not grant broad table updates or substitute an owner connection.
 
 This section records the `t22a` implementation based on
 `e667f8d1d2500e77d9fa8b9f34bc750b50eaa6d7`. It does not rewrite the baseline
-inventory above. Hosted workflow evidence is separate and is not claimed here.
+inventory above. Hosted results below are bound to a later pushed revision.
 
 ### Authority and consumption
 
@@ -190,17 +190,34 @@ harness source digest is not a substitute for the pushed commit SHA.
 
 Focused race unit tests and vet for the changed Go packages passed, and the
 documentation reference check passed after the new record was indexed.
-`golangci-lint` was not installed locally. Production-binary browser
-acceptance, hosted workflow jobs, independent acceptance and production
-readiness are not established by those local runs.
+`golangci-lint` was not installed locally. Those local runs do not replace
+the hosted gates below.
+
+### Hosted evidence
+
+[Identity API run 50638762266](https://github.com/hatefsystems/identity/actions/runs/50638762266)
+tested `aea062a755515b80d946b9887898a45963aac9e4` on `workflow_dispatch`.
+The checked-out revision in the source-bound artifacts is that same SHA.
+Quality, including golangci-lint v2.12.2, passed after the SQL proof
+statement names were changed so gosec G101 no longer treated them as
+credentials. The earlier run on `cdc9406` failed that lint check.
+
+The portal job's race gate reported 8 top-level tests, 20 passes, 0
+failures, 0 skips, and completed teardown. Admin integration reported 2259
+tests, 0 failures, 0 skips, and completed teardown. Production-binary SQL
+browser acceptance passed in `en` and `fa-IR` for TOTP Step-up, wrong
+session and key denial, login-step replay denial, passkey rename and
+delete, password add, change and remove, spent no-op and rename grants,
+and session invalidation after a security change. Release-image publication
+was skipped. This run does not accept upstream criteria, independent
+device evidence, or production activation.
 
 ## Acceptance boundary
 
 T22A-C01 remains **BLOCKED**. Applicable consumers that are still closed do
-not yet have blocked-lock negative evidence, and the production-binary SQL
-browser journeys have not been accepted on a pushed revision. T22-C01,
-T16A-C01 and T17A-C01 stay open. T22A-B01 remains N/A for the deciding
-transaction itself; the owner still requires production-binary SQL browser
-acceptance for each integrated journey, and that gate is hosted. T27, the
-empty hardware allowlist, T41C and production activation stay unchanged.
-T30A owns deletion-specific remediation.
+not yet have blocked-lock negative evidence. T22-C01, T16A-C01 and
+T17A-C01 stay open. T22A-B01 remains N/A for the deciding transaction
+itself. The hosted production-binary SQL browser journeys for the
+integrated consumers passed on `aea062a`; that result is not independent
+acceptance. T27, the empty hardware allowlist, T41C and production
+activation stay unchanged. T30A owns deletion-specific remediation.

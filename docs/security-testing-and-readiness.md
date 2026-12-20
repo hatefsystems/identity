@@ -1848,6 +1848,7 @@ and the race detector. SQL session browser acceptance includes the production
 binary action journeys in `sql-session-actions.mjs`. Historical Redis
 management journeys may use only the `redisbrowserregression` build, which is
 excluded from images and cannot replace production-binary denial or success
-evidence. T22A-C01 stays open until every applicable consumer has blocked-lock
-evidence and the hosted gates pass. See
-[the T22A record](t22a-deciding-transaction-verification.md).
+evidence. Hosted race, admin integration and production-binary SQL browser
+results for the integrated consumers are recorded in
+[the T22A record](t22a-deciding-transaction-verification.md). T22A-C01 stays
+open until every applicable consumer has blocked-lock evidence.
