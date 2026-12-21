@@ -270,7 +270,9 @@ remain with their established worker roles.
 `TestT22APendingStartReplicaRaceIntegration`,
 `TestT22AMaintenanceCompletionExpiryIntegration`,
 `TestT22AMaintenanceUnknownCommitIntegration`,
-`TestT22AEarningUnknownCommitIntegration` and
+`TestT22AEarningUnknownCommitIntegration`,
+`TestT22AWebAuthnEarningLockIntegration`,
+`TestT22AScopedProofRevocationIntegration` and
 `TestT22AWebAuthnStepUpIntegration` exercise the expanded HTTP/primary paths.
 The production-binary SQL browser harness exercises its native UV, passkey,
 MFA, password-proof, email/phone ownership and phone-removal journeys in both
@@ -296,7 +298,43 @@ attempted registration on the excluded authenticator; the corrected journey
 uses a second virtual authenticator. The focused English production-binary
 maintenance run then passed all eight recorded journeys, including the fixed
 SMS.ir contract and complete teardown. Both locale inventory and final
-source-bound hosted results remain required.
+source-bound hosted results were subsequently exercised as recorded below.
+
+### Hosted continuation evidence — 2026-12-21
+
+[Identity API run 50699831890](https://github.com/hatefsystems/identity/actions/runs/50699831890)
+checked out `637e6f9918f08f8617f87ca30101ceee8cc4db6a`, source digest
+`d3a300dfbd778cfc88c1a404c4393b157df8419c82764928113338d60a80f49a`, attempt 1.
+The portal job passed all 16 T22A top-level tests (68 pass, zero failures or
+skips, completed teardown), and `sql-session-evidence.json` carries the same
+revision, source and generated fingerprints. Both `en` and `fa-IR` passed
+first/additional passkey, MFA proof/UV enrollment and disable, contact email
+ownership, phone ownership through the SMS.ir HTTPS fixture, phone removal
+with the T27 primary-email denial and password proof mutation. The baseline
+SQL browser action and login journeys also passed. Each maintenance locale
+reported completed teardown. The hosted Go toolchain was 1.26.11 with CGO.
+
+The workflow had 32 successful jobs and two failed jobs. The retention
+suite's `TestForwardOnlyMigrationIsRefused` still expected migration 27 as
+its exact terminal version, and the dependent integration inventory correctly
+rejected that partial result. The test now checks the full 0–28 lineage and
+migration 28's explicit forward-only refusal, preserving the full snapshot
+before/after and repeated forward recovery checks. The focused owned PostgreSQL
+race test passed. The local full browser companion was interrupted by its
+execution environment's deadline; the three run-labeled containers and
+network left by that interruption were removed with verified ownership and
+absence. Its result is not acceptance evidence.
+
+The follow-up disposable HTTP/race run added deterministic SID waits for
+all scoped first-key, MFA and contact-proof starts/removal, all six proof
+issuance purposes and a real credential-row wait after native UV verification
+and staged earning. It passed 18 top-level tests (81 pass, zero failures or
+skips, completed teardown) on source digest
+`b0effd801f07043813bc7c9e9bf8b2c865aa9c5b92526c62b9abc70bae1a0f45`.
+The subsequently expanded completion-revocation matrix passed all eight
+proof/UV and phone/email variants in a focused owned PostgreSQL race run with
+complete teardown. The final hosted inventory must include these added cases
+and the corrected retention suite.
 
 T22A-C01 remains **OPEN** pending the final applicable evidence and independent
 review. T23A must supply the durable repair-barrier state and admission hook

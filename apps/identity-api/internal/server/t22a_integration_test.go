@@ -107,6 +107,12 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 		t.Fatal(err)
 	}
 	proofDeps := actionproof.Deps{Primary: &primary, Queries: db.New(pool), Cipher: f.cipher, Codes: codes, Limiter: admission}
+	deletionProof, err := actionproof.New(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x60}, 32)}, proofDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletionProof.SetAccountPolicy(policy)
+	s.deps.AccountDeletionProofs = deletionProof
 	passwordProof, err := actionproof.NewPasswordChange(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x61}, 32)}, proofDeps)
 	if err != nil {
 		t.Fatal(err)

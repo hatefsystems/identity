@@ -243,7 +243,7 @@ func TestReadOnlyFreshStatusAndZeroRetry(t *testing.T) {
 		t.Fatalf("up-by-one noop: %v", err)
 	}
 	if _, err := p.DownTo(ctx, 27); err == nil || !strings.Contains(err.Error(), "ordinary action ceremony migration is forward-only") {
-		t.Fatalf("login policy downgrade was not refused as expected: %v", err)
+		t.Fatalf("ordinary action ceremony downgrade was not refused as expected: %v", err)
 	}
 	if version, err := p.GetDBVersion(ctx); err != nil || version != 28 {
 		t.Fatalf("installed version: %d, %v", version, err)

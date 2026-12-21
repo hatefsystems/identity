@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -267,13 +268,18 @@ func (f *t22aFixture) revokedWhileWaiting(t *testing.T, a t22aActor, req *http.R
 	if _, err := hold.Exec(f.ctx, "UPDATE session_auth.browser_session SET revoked=clock_timestamp() WHERE sid=$1", a.sid); err != nil {
 		t.Fatal(err)
 	}
+	return f.commitWhileWaiting(t, hold, req, "LockNormalSID")
+}
+
+func (f *t22aFixture) commitWhileWaiting(t *testing.T, hold pgx.Tx, req *http.Request, marker string) *httptest.ResponseRecorder {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 	defer cancel()
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
 	for {
 		var waiting bool
-		err := f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND $2::int=ANY(pg_blocking_pids(pid)) AND position('LockNormalSID' in query)>0)`, f.role, hold.Conn().PgConn().PID()).Scan(&waiting)
+		err := f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND $2::int=ANY(pg_blocking_pids(pid)) AND position($3 in query)>0)`, f.role, hold.Conn().PgConn().PID(), marker).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,9 +288,9 @@ func (f *t22aFixture) revokedWhileWaiting(t *testing.T, a t22aActor, req *http.R
 		}
 		select {
 		case r := <-result:
-			t.Fatal("action ended before observing SID lock", r.Code)
+			t.Fatal("action ended before observing required lock", marker, r.Code)
 		case <-ctx.Done():
-			t.Fatal("SID wait not observed")
+			t.Fatal("required wait not observed", marker)
 		case <-time.After(time.Millisecond):
 		}
 	}
@@ -325,6 +331,39 @@ func TestT22AMaintenanceRevocationIntegration(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct{ name, purpose, target, method, path, body string }{
+		{"first passkey proof start", firstPasskeyProofPath, "", "POST", "/api/v1/auth/webauthn/register/generate-options", `{"name":"New key"}`},
+		{"MFA proof start", mfaEnrollmentProofPath, "", "POST", "/api/v1/auth/mfa/generate", ""},
+		{"email proof start", contactChangeProofPath, "email", "POST", "/api/v1/users/me/email/send-code", `{"email":"revoked-proof@fixture.invalid"}`},
+		{"phone proof start", contactChangeProofPath, "phone", "POST", "/api/v1/users/me/phone/send-code", `{"phone":"+989129998888"}`},
+		{"phone proof removal", contactRemovalProofPath, "phone", "DELETE", "/api/v1/users/me/phone", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := f.withoutMFA(t, "password_only")
+			proof := f.earnProof(t, a, tc.purpose, tc.target)
+			f.delivery.mu.Lock()
+			count := f.delivery.calls
+			f.delivery.mu.Unlock()
+			r := f.revokedWhileWaiting(t, a, f.maintenanceRequest(t, f.two, a, tc.method, tc.path, tc.body, proof))
+			maintenanceDenied(t, r)
+			f.stateVersion(t, a, false)
+			var remaining, pending int
+			err := f.pool.QueryRow(f.ctx, `SELECT
+				(SELECT count(*) FROM first_passkey_enrollment_action_proofs WHERE user_id=$1)+
+				(SELECT count(*) FROM mfa_enrollment_action_proofs WHERE user_id=$1)+
+				(SELECT count(*) FROM contact_management_action_proofs WHERE user_id=$1),
+				(SELECT count(*) FROM mfa_totp_enrollments WHERE user_id=$1)+
+				(SELECT count(*) FROM contact_change_attempts WHERE user_id=$1)+
+				(SELECT count(*) FROM session_auth.attempt WHERE account=$1 AND flow='ordinary_registration')`, a.user.ID).Scan(&remaining, &pending)
+			f.delivery.mu.Lock()
+			dispatched := count != f.delivery.calls
+			f.delivery.mu.Unlock()
+			if err != nil || remaining != 1 || pending != 0 || dispatched {
+				t.Fatal("revoked scoped start consumed proof, dispatched or committed pending state", remaining, pending, err)
+			}
+		})
+	}
+
 }
 
 func maintenanceDenied(t *testing.T, r *httptest.ResponseRecorder) {
@@ -345,22 +384,27 @@ func maintenanceDenied(t *testing.T, r *httptest.ResponseRecorder) {
 // exchanged for new authority on another replica.
 func TestT22AMaintenanceCompletionRevocationIntegration(t *testing.T) {
 	f := newT22AFixture(t, time.Minute)
-	for _, operation := range []string{"first passkey", "additional passkey", "MFA", "contact"} {
-		t.Run(operation, func(t *testing.T) {
-			credential := "dual"
-			if operation == "first passkey" {
-				credential = "password_only"
-			}
-			a := f.withoutMFA(t, credential)
+	for _, tc := range []struct{ name, operation, credential, purpose, target string }{
+		{"first passkey proof", "passkey", "password_only", firstPasskeyProofPath, ""},
+		{"additional passkey UV", "passkey", "dual", "", ""},
+		{"MFA UV", "MFA", "dual", "", ""},
+		{"MFA proof", "MFA", "password_only", mfaEnrollmentProofPath, ""},
+		{"email UV", "contact", "dual", "", "email"},
+		{"email proof", "contact", "password_only", contactChangeProofPath, "email"},
+		{"phone UV", "contact", "dual", "", "phone"},
+		{"phone proof", "contact", "password_only", contactChangeProofPath, "phone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := f.withoutMFA(t, tc.credential)
 			var proof string
-			if credential == "password_only" {
-				proof = f.earnProof(t, a, firstPasskeyProofPath, "")
+			if tc.purpose != "" {
+				proof = f.earnProof(t, a, tc.purpose, tc.target)
 			} else {
 				f.earnUV(t, &a, 1)
 			}
 			var path, body string
-			switch operation {
-			case "first passkey", "additional passkey":
+			switch tc.operation {
+			case "passkey":
 				r := t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", "/api/v1/auth/webauthn/register/generate-options", `{"name":"New key"}`, proof))
 				var options protocol.CredentialCreation
 				if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &options) != nil {
@@ -369,7 +413,7 @@ func TestT22AMaintenanceCompletionRevocationIntegration(t *testing.T) {
 				path = "/api/v1/auth/webauthn/register/verify"
 				body = string(newSignupAuthenticator(t, &options).credential(t, &options, true))
 			case "MFA":
-				r := t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", "/api/v1/auth/mfa/generate", "", ""))
+				r := t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", "/api/v1/auth/mfa/generate", "", proof))
 				var setup mfa.SetupResponse
 				if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &setup) != nil {
 					t.Fatal("MFA start", r.Code)
@@ -381,24 +425,32 @@ func TestT22AMaintenanceCompletionRevocationIntegration(t *testing.T) {
 				path = "/api/v1/auth/mfa/verify"
 				body = loginHTTPBody(t, map[string]string{"enrollment_id": setup.EnrollmentID, "code": code})
 			case "contact":
-				r := t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", "/api/v1/users/me/email/send-code", `{"email":"pending-revocation@fixture.invalid"}`, ""))
+				destination := uuid.NewString() + "@fixture.invalid"
+				if tc.target == "phone" {
+					destination = "+989129998888"
+					if tc.purpose != "" {
+						destination = "+989129998889"
+					}
+				}
+				root := "/api/v1/users/me/" + tc.target
+				r := t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", root+"/send-code", loginHTTPBody(t, map[string]string{tc.target: destination}), proof))
 				var pending phoneSendCodeResponse
 				if r.Code != 200 && r.Code != 202 || json.Unmarshal(r.Body.Bytes(), &pending) != nil {
 					t.Fatal("contact start", r.Code)
 				}
-				path = "/api/v1/users/me/email/verify"
+				path = root + "/verify"
 				body = loginHTTPBody(t, map[string]string{"verification_id": pending.VerificationID, "code": f.delivery.last()})
 			}
 			a.grant = ""
 			r := f.revokedWhileWaiting(t, a, f.maintenanceRequest(t, f.two, a, "POST", path, body, ""))
 			maintenanceDenied(t, r)
 			u := f.stateVersion(t, a, false)
-			if u.IsMfaEnabled || u.Email == nil || *u.Email != *a.user.Email {
+			if u.IsMfaEnabled || u.Email == nil || *u.Email != *a.user.Email || !bytes.Equal(u.PhoneEncrypted, a.user.PhoneEncrypted) {
 				t.Fatal("revoked completion altered security state")
 			}
 			count, err := db.New(f.pool).CountWebauthnCredentialsByUser(f.ctx, u.ID)
 			want := int64(1)
-			if credential == "password_only" {
+			if tc.credential == "password_only" {
 				want = 0
 			}
 			if err != nil || count != want {
@@ -797,6 +849,79 @@ func TestT22AEarningUnknownCommitIntegration(t *testing.T) {
 		if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM password_change_action_proofs WHERE user_id=$1", p.user.ID).Scan(&count); err != nil || count != want {
 			t.Fatal("unexpected proof commit", err)
 		}
+	}
+}
+
+func TestT22AWebAuthnEarningLockIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	a := f.withoutMFA(t, "dual")
+	r := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/stepup/challenge", []byte("{}"), a.cookie, a.sid, false)
+	var offered stepUpChallengeResponse
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &offered) != nil || offered.WebAuthn == nil {
+		t.Fatal("UV options", r.Code)
+	}
+	body, err := json.Marshal(map[string]any{"method": stepup.MethodWebAuthn, "assertion": json.RawMessage(a.key.assertionWithCount(t, offered.WebAuthn, 1))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after int
+	const earns = "SELECT count(*) FROM session_auth.proof_use WHERE realm='session_auth/stepup/webauthn/earned/v1'"
+	if err := f.pool.QueryRow(f.ctx, earns).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := f.pool.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(f.ctx) }()
+	// An independently committed assertion advances the ordinary key's counter
+	// while the native verifier still sees the previously committed generation.
+	if _, err = hold.Exec(f.ctx, "UPDATE webauthn_credentials SET sign_count=1 WHERE id=$1", a.key.id); err != nil {
+		t.Fatal(err)
+	}
+	r = f.commitWhileWaiting(t, hold, f.maintenanceRequest(t, f.two, a, "POST", stepUpVerifyPath, string(body), ""), "LockWebauthnCredentialsByUser")
+	maintenanceDenied(t, r)
+	maintenanceDenied(t, sqlRequest(t, f.one, f.browser, "POST", stepUpVerifyPath, body, a.cookie, a.sid, false))
+	if err := f.pool.QueryRow(f.ctx, earns).Scan(&after); err != nil || after != before {
+		t.Fatal("stale native assertion committed an earning grant", err)
+	}
+	f.stateVersion(t, a, false)
+}
+
+func TestT22AScopedProofRevocationIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	for _, tc := range []struct{ path, target string }{
+		{accountDeletionProofPath, ""}, {passwordChangeProofPath, ""}, {firstPasskeyProofPath, ""},
+		{mfaEnrollmentProofPath, ""}, {contactChangeProofPath, "email"}, {contactRemovalProofPath, "phone"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			a := f.withoutMFA(t, "password_only")
+			fields := map[string]string{"password": a.secret, "channel": "email"}
+			if tc.target != "" {
+				fields["target"] = tc.target
+			}
+			r := sqlRequest(t, f.one, f.browser, "POST", tc.path+"/challenge", []byte(loginHTTPBody(t, fields)), a.cookie, a.sid, false)
+			var challenge struct {
+				Challenge string `json:"challenge"`
+			}
+			if r.Code != 202 || json.Unmarshal(r.Body.Bytes(), &challenge) != nil || challenge.Challenge == "" {
+				t.Fatal("scoped proof challenge", r.Code)
+			}
+			body := loginHTTPBody(t, map[string]string{"challenge": challenge.Challenge, "code": f.delivery.last()})
+			r = f.revokedWhileWaiting(t, a, f.maintenanceRequest(t, f.two, a, "POST", tc.path+"/verify", body, ""))
+			maintenanceDenied(t, r)
+			var issued int
+			err := f.pool.QueryRow(f.ctx, `SELECT
+				(SELECT count(*) FROM account_deletion_action_proofs WHERE user_id=$1)+
+				(SELECT count(*) FROM password_change_action_proofs WHERE user_id=$1)+
+				(SELECT count(*) FROM first_passkey_enrollment_action_proofs WHERE user_id=$1)+
+				(SELECT count(*) FROM mfa_enrollment_action_proofs WHERE user_id=$1)+
+				(SELECT count(*) FROM contact_management_action_proofs WHERE user_id=$1)`, a.user.ID).Scan(&issued)
+			if err != nil || issued != 0 {
+				t.Fatal("revoked proof issuance committed authority", err)
+			}
+			f.stateVersion(t, a, false)
+		})
 	}
 }
 

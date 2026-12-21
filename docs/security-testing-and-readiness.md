@@ -1849,8 +1849,10 @@ and TOTP earning, scoped proof HTTP issuance and spending, pending first and
 additional passkeys, MFA setup/verify/disable, contact ownership and removal,
 blocked-lock revocation/expiry, replica contention and lost COMMIT acknowledgements.
 SQL session browser acceptance exercises the untagged production API binary in
-both locales with synthetic authenticators and owned SMTP. The SMS.ir transport
-and independently observed provider acceptance retain their own boundaries.
+both locales with synthetic authenticators and owned SMTP and SMS.ir contract
+fixtures. Each maintenance locale retains the actual contact quotas and verifies
+teardown. Live provider receipts and physical authenticator acceptance remain
+independent.
 The historical `redisbrowserregression` build stays excluded from images and
 cannot supply production-binary acceptance.
 
