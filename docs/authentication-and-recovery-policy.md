@@ -167,13 +167,16 @@ fences and audit/notification intent form one deciding transaction.
 
 Disposable ordinary SQL actions revalidate the exact admitted session, browser
 key, authentication version, policy, factor generation and original deadlines
-after lock waits, then spend the exact Step-up source in the same transaction
-as the mutation. A decision made before a wait is not sufficient afterward.
-Redis cannot grant that authority. Contact, MFA, passkey-enrollment, recovery
-generation and deletion HTTP mutations stay closed until their owning tasks
-supply the same deciding contract. T30A owns the deletion transaction. This
-note does not activate production SQL actions. See
-[the T22A record](t22a-deciding-transaction-verification.md).
+after lock waits. Actual TOTP and native UV Step-up grants and the scoped
+password/contact proofs are spent in the caller-owned transaction. Password and
+key mutations, MFA enrollment/disable and contact maintenance use that authority;
+passkey registration, MFA enrollment and contact change store the immutable
+spent reference and original bound with their pending operation. Completion
+rechecks that exact reference and consumes the pending operation before the
+final version and intent commit. Present primary email removal stays denied.
+Recovery-code generation, restricted repair and deletion mutations remain owned
+by T28A, T23A/T28B-C/T29 and T30A. The ordinary action installation stays gated
+for disposable verification; see [the T22A record](t22a-deciding-transaction-verification.md).
 
 Password repair updates one password; one-passkey repair adds/replaces the exact
 approved credential while retaining unrelated uncompromised credentials. TOTP

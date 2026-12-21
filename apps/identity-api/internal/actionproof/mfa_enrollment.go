@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
@@ -26,6 +27,7 @@ type MFAEnrollmentAuthorization struct {
 	ExpiresAt      time.Time
 	Channel        string
 	ContactBinding []byte
+	SourceDigest   [32]byte
 }
 
 // NewMFAEnrollment can read bounded pending authority with issuance disabled.
@@ -141,7 +143,7 @@ func (s *Service) ConsumeMFAEnrollmentStartTx(ctx context.Context, tx pgx.Tx, se
 	if !row.ExpiresAt.Valid || row.ExpiresAt.InfinityModifier != 0 {
 		return MFAEnrollmentAuthorization{}, ErrInvalid
 	}
-	if err := s.checkMFAEnrollmentBinding(ctx, q, sess, binding, MFAEnrollmentAuthorization{row.ExpiresAt.Time, row.Channel, row.ContactBinding}); err != nil {
+	if err := s.checkMFAEnrollmentBinding(ctx, q, sess, binding, MFAEnrollmentAuthorization{ExpiresAt: row.ExpiresAt.Time, Channel: row.Channel, ContactBinding: row.ContactBinding}); err != nil {
 		return MFAEnrollmentAuthorization{}, err
 	}
 	consumed, err := q.ConsumeMFAEnrollmentActionProofStart(ctx, db.ConsumeMFAEnrollmentActionProofStartParams{
@@ -160,7 +162,13 @@ func (s *Service) ConsumeMFAEnrollmentStartTx(ctx context.Context, tx pgx.Tx, se
 	if err := checkDeadline(ctx, tx, sess, consumed.ExpiresAt.Time); err != nil {
 		return MFAEnrollmentAuthorization{}, authorityError(err)
 	}
-	return MFAEnrollmentAuthorization{consumed.ExpiresAt.Time, consumed.Channel, append([]byte(nil), consumed.ContactBinding...)}, nil
+	if err := recordScopedSpend(ctx, tx, sess, contactcode.PurposeMFAEnrollment, "", digest, consumed.ExpiresAt.Time); err != nil {
+		return MFAEnrollmentAuthorization{}, err
+	}
+	if sess.SQLSource() == uuid.Nil {
+		digest = [32]byte{}
+	}
+	return MFAEnrollmentAuthorization{ExpiresAt: consumed.ExpiresAt.Time, Channel: consumed.Channel, ContactBinding: append([]byte(nil), consumed.ContactBinding...), SourceDigest: digest}, nil
 }
 
 // ValidateMFAEnrollmentTx revalidates frozen pending authority without proof lookup.
@@ -177,6 +185,9 @@ func (s *Service) ValidateMFAEnrollmentTx(ctx context.Context, tx pgx.Tx, sess s
 		return err
 	}
 	if err := s.checkMFAEnrollmentBinding(ctx, s.deps.Queries.WithTx(tx), sess, binding, authorization); err != nil {
+		return err
+	}
+	if err := validateScopedSpend(ctx, tx, sess, contactcode.PurposeMFAEnrollment, "", authorization.SourceDigest, authorization.ExpiresAt); err != nil {
 		return err
 	}
 	return authorityError(checkDeadline(ctx, tx, sess, authorization.ExpiresAt))

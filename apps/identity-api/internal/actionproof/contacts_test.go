@@ -121,7 +121,7 @@ func TestContactMACBindsActionTargetAndTruthfulCompleteEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	mac := f.service.contactManagementMAC(binding, "contact_change", "phone", "email", *evidence)
-	auth := ContactAuthorization{"contact_change", "phone", "email", mac, binding.SessionID, binding.JKT, binding.AuthVersion, time.Now().UTC().Add(time.Minute).Truncate(time.Millisecond)}
+	auth := ContactAuthorization{Action: "contact_change", Target: "phone", Channel: "email", EvidenceMAC: mac, SessionID: binding.SessionID, DPoPJKT: binding.JKT, AuthVersion: binding.AuthVersion, ExpiresAt: time.Now().UTC().Add(time.Minute).Truncate(time.Millisecond)}
 	if err := f.service.checkContactAuthorization(t.Context(), f.database, f.sess, binding, auth); err != nil {
 		t.Fatal("matching complete evidence rejected", err)
 	}

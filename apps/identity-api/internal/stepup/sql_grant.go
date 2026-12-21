@@ -60,13 +60,18 @@ func sqlExpiry(token string) (time.Time, error) {
 // original deadline), the immutable parent, current factor and policy. No
 // secret or mutable activity timestamp is stored as part of the lookup key.
 func sqlSourceID(token string, sess session.Session, attempt uuid.UUID, generation int64, contact [32]byte) uuid.UUID {
+	digest := sqlSourceDigest(token, sess, attempt, generation, contact)
+	return uuid.UUID(digest[:16])
+}
+
+func sqlSourceDigest(token string, sess session.Session, attempt uuid.UUID, generation int64, contact [32]byte) [32]byte {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "session_auth/stepup/totp/v1\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d",
 		token, sess.UserID, sess.ID, attempt, sess.DPoPJKT, sess.AuthVersion, generation, session.SQLPolicyRevision)
 	policy := session.AuthorityDigest()
 	_, _ = h.Write(policy[:])
 	_, _ = h.Write(contact[:])
-	return uuid.UUID(h.Sum(nil)[:16])
+	return [32]byte(h.Sum(nil))
 }
 
 // The earning authority verifies current contact evidence. Commit to those
@@ -115,6 +120,25 @@ func validSQLStep(issued, accepted time.Time, step int64, until, expiry, now tim
 // the matching operation in this transaction and include the returned bound
 // in its final CheckDecisionDeadlineTx. This is not UV or a scoped proof.
 func ConsumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token string) (time.Time, error) {
+	grant, err := ConsumeSQLGrantTx(ctx, tx, sess, token)
+	return grant.Deadline, err
+}
+
+// ConsumeSQLGrantTx returns a reference to the exact spent evidence for a
+// caller-owned pending operation. Persist the binding in the same transaction.
+func ConsumeSQLGrantTx(ctx context.Context, tx pgx.Tx, sess session.Session, token string) (session.ActionGrant, error) {
+	var grant session.ActionGrant
+	_, err := consumeSQLTx(ctx, tx, sess, token, &grant)
+	if err != nil {
+		return session.ActionGrant{}, err
+	}
+	return grant, nil
+}
+
+func consumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token string, grant *session.ActionGrant) (time.Time, error) {
+	if len(token) == base64.RawURLEncoding.EncodedLen(sqlUVBytes) {
+		return consumeUVTx(ctx, tx, sess, token, grant)
+	}
 	expiry, err := sqlExpiry(token)
 	if err != nil {
 		return time.Time{}, err
@@ -182,5 +206,7 @@ func ConsumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token st
 	if !validSQLStep(sess.CreatedAt, accepted, step, until, expiry, now.Time) || !now.Time.Before(deadline) {
 		return time.Time{}, ErrInvalidGrant
 	}
+	*grant = session.ActionGrant{Method: session.ActionGrantTOTP, Parent: sess.SQLSource(), Source: source,
+		Evidence: tag, Contact: contact, Generation: generation, Accepted: accepted, Expires: expiry, Deadline: deadline}
 	return deadline, nil
 }

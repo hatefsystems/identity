@@ -95,17 +95,94 @@ export function firstPasskeyMail(message, { recipient, from }) {
   return { kind: 'first-passkey', recipient, code: matched[1], expires_at: matched[2] };
 }
 
+// SQL action acceptance admits only these purpose-specific templates, with the
+// same owned-address, strict header, deadline and no-transcript rules.
+const actionMailTemplates = new Map([
+  [
+    'Your password-change code',
+    [
+      'password-change',
+      'a password change',
+      'This code authorizes one password change and expires at ',
+      '. It cannot sign you in, add or remove a password, delete your account, verify a signup or change your contacts. If you did not request a password change, do not share or enter this code.',
+    ],
+  ],
+  [
+    'Your authenticator enrollment code',
+    [
+      'mfa-enrollment',
+      'an authenticator',
+      'This code authorizes one authenticator enrollment start and expires at ',
+      '. It cannot disable an authenticator, sign you in, change your password, add a passkey, delete your account, verify a signup or change your contacts. If you did not request an authenticator, do not share or enter this code.',
+    ],
+  ],
+  [
+    'Your contact-change authorization code',
+    [
+      'contact-change',
+      'a contact change',
+      'This code authorizes one contact-change start and expires at ',
+      '. It cannot remove a contact, prove ownership of a new address, sign you in or verify a signup. If you did not request this change, do not share or enter this code.',
+    ],
+  ],
+  [
+    'Your contact-removal authorization code',
+    [
+      'contact-removal',
+      'contact removal',
+      'This code authorizes one contact removal and expires at ',
+      '. It cannot replace a contact, prove ownership of a new address, sign you in or verify a signup. If you did not request this removal, do not share or enter this code.',
+    ],
+  ],
+  [
+    'Verify your new contact email',
+    [
+      'contact-ownership',
+      'this new contact email',
+      'This code proves ownership of this exact new email address and expires at ',
+      '. It is not authorization to modify an account, remove a contact, sign in or verify a signup. If you did not request this address, do not share or enter this code.',
+    ],
+  ],
+]);
+
+export function maintenanceMail(message, { recipient, from }) {
+  assert(Buffer.byteLength(message) <= limit, 'Unbounded fixture maintenance mail');
+  const [headers] = message.split('\r\n\r\n', 2);
+  const subject = /^Subject: ([^\r\n]+)\r?$/m.exec(headers)?.[1];
+  const template = actionMailTemplates.get(subject);
+  assert(template, 'Unexpected fixture maintenance purpose');
+  assert.equal(
+    headers,
+    `From: <${from}>\r\nTo: <${recipient}>\r\nSubject: ${subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit`
+  );
+  const [kind, requested, prefix, suffix] = template;
+  const match =
+    /^Enter this code only in the browser where you requested [^\r\n]+:\r\n([0-9]{6})\r\n\r\n/.exec(
+      message.slice(headers.length + 4)
+    );
+  assert(match, 'Missing exact fixture maintenance code');
+  const deadline = /expires at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)/.exec(
+    message.slice(headers.length + 4)
+  )?.[1];
+  assert(deadline && Number.isFinite(Date.parse(deadline)), 'Missing fixture maintenance deadline');
+  assert.equal(
+    message.slice(headers.length + 4),
+    `Enter this code only in the browser where you requested ${requested}:\r\n${match[1]}\r\n\r\n${prefix}${deadline}${suffix}\r\n`
+  );
+  return { kind, recipient, code: match[1], expires_at: deadline };
+}
+
 // Implicit TLS only: no plaintext listener, external relay, transcript, or spool.
 // Fault injection is recipient-scoped, and cannot deliver outside this run.
-export async function startMailSink({ key, cert, username, password, from, runID, origin, acceptLogin = false, acceptFirstPasskey = false, onSecrets = () => {} }) {
+export async function startMailSink({ key, cert, username, password, from, runID, origin, acceptLogin = false, acceptFirstPasskey = false, acceptMaintenance = false, onSecrets = () => {} }) {
   assert(/^[a-f0-9]{32}$/.test(runID), 'Mail sink requires a fixture run');
   const publicOrigin = new URL(origin);
   assert(publicOrigin.hostname === 'localhost' && publicOrigin.protocol === 'https:' &&
     publicOrigin.port && publicOrigin.origin === origin,
     'Mail sink requires a local HTTPS portal');
   assert(username && password && from.endsWith(`@${runID}.example.test`), 'Mail sink requires owned credentials');
-  assert(typeof acceptLogin === 'boolean' && typeof acceptFirstPasskey === 'boolean', 'Mail purposes must be explicit');
-  const acceptCode = acceptLogin || acceptFirstPasskey;
+  assert(typeof acceptLogin === 'boolean' && typeof acceptFirstPasskey === 'boolean' && typeof acceptMaintenance === 'boolean', 'Mail purposes must be explicit');
+  const acceptCode = acceptLogin || acceptFirstPasskey || acceptMaintenance;
   const connections = new Set();
   const messages = [];
   const faults = new Map();
@@ -149,7 +226,9 @@ export async function startMailSink({ key, cert, username, password, from, runID
             const notice = acceptFirstPasskey && /^Subject: Your first-passkey enrollment code\r?$/m.test(message)
               ? firstPasskeyMail(message, { recipient, from })
               : acceptLogin && /^Subject: Your account sign-in code\r?$/m.test(message)
-                ? loginMail(message, { recipient, from }) : deletionMail(message, { origin, recipient, from });
+                ? loginMail(message, { recipient, from })
+                : acceptMaintenance && actionMailTemplates.has(/^Subject: ([^\r\n]+)\r?$/m.exec(message)?.[1])
+                  ? maintenanceMail(message, { recipient, from }) : deletionMail(message, { origin, recipient, from });
             onSecrets([notice.recipient, notice.code, notice.token, notice.link].filter(Boolean));
             const remaining = faults.get(recipient) || 0;
             const accepted = remaining === 0;
@@ -224,7 +303,7 @@ export async function startMailSink({ key, cert, username, password, from, runID
       faults.set(recipient, (faults.get(recipient) || 0) + 1);
     },
     async waitFor(recipient, count = 1, kind = 'deletion') {
-      assert(owned(recipient) && count >= 1 && count <= 16 && ['deletion', 'login', 'first-passkey'].includes(kind), 'Invalid fixture mail wait');
+      assert(owned(recipient) && count >= 1 && count <= 16 && ['deletion', 'login', 'first-passkey', ...Array.from(actionMailTemplates.values(), (value) => value[0])].includes(kind), 'Invalid fixture mail wait');
       const end = Date.now() + 15_000;
       while (Date.now() < end) {
         const accepted = messages.filter((message) => message.recipient === recipient && message.accepted &&

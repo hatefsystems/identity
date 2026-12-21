@@ -1843,12 +1843,18 @@ manual platform/Persian/accessibility acceptance are still pending.
 
 ## T22A deciding-transaction checks
 
-The portal browser job runs `t22a-decisions.mjs` against disposable services
-and the race detector. SQL session browser acceptance includes the production
-binary action journeys in `sql-session-actions.mjs`. Historical Redis
-management journeys may use only the `redisbrowserregression` build, which is
-excluded from images and cannot replace production-binary denial or success
-evidence. Hosted race, admin integration and production-binary SQL browser
-results for the integrated consumers are recorded in
-[the T22A record](t22a-deciding-transaction-verification.md). T22A-C01 stays
-open until every applicable consumer has blocked-lock evidence.
+The portal browser job executes `t22a-decisions.mjs` against owned PostgreSQL
+and Redis with the race detector. The expanded inventory covers ordinary UV
+and TOTP earning, scoped proof HTTP issuance and spending, pending first and
+additional passkeys, MFA setup/verify/disable, contact ownership and removal,
+blocked-lock revocation/expiry, replica contention and lost COMMIT acknowledgements.
+SQL session browser acceptance exercises the untagged production API binary in
+both locales with synthetic authenticators and owned SMTP. The SMS.ir transport
+and independently observed provider acceptance retain their own boundaries.
+The historical `redisbrowserregression` build stays excluded from images and
+cannot supply production-binary acceptance.
+
+The exact-source results and remaining dependency gates are recorded in
+[the T22A record](t22a-deciding-transaction-verification.md). T22A-C01 remains
+open until the applicable source-bound acceptance and independent review are
+complete; T23A must provide actual repair-barrier enforcement.

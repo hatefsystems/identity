@@ -14,9 +14,10 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/webauthn"
 )
 
-// SQL earns ordinary TOTP Step-up only. The caller's mutation transaction
+// SQL earns ordinary TOTP and native UV Step-up. The caller's mutation transaction
 // spends the resulting opaque capability; it is never a detached Grant.
 type SQL struct {
 	Admission *session.SQLAdmission
@@ -24,6 +25,7 @@ type SQL struct {
 	Keys      []session.CodeKey
 	Decrypt   func(context.Context, []byte) ([]byte, error)
 	TTL       time.Duration
+	Passkeys  *webauthn.Service
 }
 
 func (s *SQL) ready() bool {
@@ -82,16 +84,52 @@ func (s *SQL) Challenge(ctx context.Context, sess session.Session) (*ChallengeRe
 	if !s.ready() {
 		return nil, session.ErrStoreUnavailable
 	}
+	var totpEnabled bool
 	err := s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := s.lockFactor(ctx, tx, sess); err != nil {
+		if err := s.Authority.GuardIdentifierSourceTx(ctx, tx, sess.SQLSource()); err != nil {
 			return err
+		}
+		u, err := session.LockActionTx(ctx, tx, sess)
+		if err != nil {
+			return err
+		}
+		q := db.New(tx)
+		if err := s.Authority.CheckOrdinaryEligibility(ctx, q, u, sess.AuthVersion); err != nil {
+			return err
+		}
+		if u.IsMfaEnabled && len(u.MfaTotpSecretEncrypted) > 0 {
+			if _, err := q.CurrentTOTPGeneration(ctx, u.ID); err != nil {
+				return err
+			}
+			totpEnabled = true
 		}
 		return session.CheckDecisionDeadlineTx(ctx, tx, session.ActionDeadline(sess))
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &ChallengeResult{Methods: []string{MethodTOTP}}, nil
+	result := &ChallengeResult{}
+	if s.Passkeys != nil {
+		userID, err := uuid.Parse(sess.UserID)
+		if err != nil {
+			return nil, session.ErrNoSession
+		}
+		options, err := s.Passkeys.BeginStepUp(ctx, userID, sess.ID)
+		if err != nil && !errors.Is(err, webauthn.ErrNoCredentials) {
+			return nil, err
+		}
+		if options != nil {
+			result.Methods = append(result.Methods, MethodWebAuthn)
+			result.WebAuthn = options
+		}
+	}
+	if totpEnabled {
+		result.Methods = append(result.Methods, MethodTOTP)
+	}
+	if len(result.Methods) == 0 {
+		return nil, ErrNoFactorAvailable
+	}
+	return result, nil
 }
 
 // reserve burns the submitted code across all TOTP purposes. A failed match,
@@ -122,12 +160,15 @@ func (s *SQL) Verify(ctx context.Context, sess session.Session, p VerifyParams) 
 	if !s.ready() {
 		return "", time.Time{}, session.ErrStoreUnavailable
 	}
-	if p.Method != MethodTOTP || len(p.Assertion) != 0 {
+	if p.Method != MethodTOTP && (p.Method != MethodWebAuthn || s.Passkeys == nil) || p.Method == MethodTOTP && len(p.Assertion) != 0 {
 		return "", time.Time{}, ErrUnsupportedMethod
 	}
 	if sess.SQLSource() == uuid.Nil || p.UserID == uuid.Nil || p.UserID.String() != sess.UserID ||
 		p.SessionID != sess.ID || p.DPoPJKT != sess.DPoPJKT {
 		return "", time.Time{}, session.ErrNoSession
+	}
+	if p.Method == MethodWebAuthn {
+		return s.verifyUV(ctx, sess, p)
 	}
 	if _, err := totp.CanonicalizeCode(p.Code); err != nil {
 		return "", time.Time{}, ErrInvalidCredentials

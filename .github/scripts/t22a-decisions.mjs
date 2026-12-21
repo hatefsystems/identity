@@ -14,6 +14,16 @@ const toolchain = await probeRaceToolchain(lifecycle);
 const owned = await startPortalServices({ lifecycle });
 const outcomes = { pass: 0, fail: 0, skip: 0 };
 const tests = new Set();
+const expected = [
+  'TestT22APasswordActionsIntegration', 'TestT22AGrantBindingsAndReplicaRaceIntegration',
+  'TestT22ARevocationAfterAdmissionIntegration', 'TestT22AExpiryDuringCredentialAndIntentWaitIntegration',
+  'TestT22AIntentRollbackIntegration', 'TestT22AUnknownCommitIntegration',
+  'TestT22AWebAuthnStepUpIntegration', 'TestT22AOpposingActorTargetOrder', 'TestT22ASQLPasswordChangeProofIntegration',
+  'TestT22AMaintenanceConsumersIntegration', 'TestT22AMaintenanceRevocationIntegration',
+  'TestT22AMaintenanceCompletionRevocationIntegration', 'TestT22AMaintenanceUnknownCommitIntegration',
+  'TestT22APendingStartReplicaRaceIntegration', 'TestT22AMaintenanceCompletionExpiryIntegration',
+  'TestT22AEarningUnknownCommitIntegration',
+];
 let cleanup;
 try {
   const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));
@@ -37,7 +47,8 @@ try {
   assert.equal((await finished)[0], 0);
   assert.equal(outcomes.skip, 0);
   assert.equal(outcomes.fail, 0);
-  assert(outcomes.pass > 0 && tests.size > 0, 'Missing T22A race inventory');
+  assert.deepEqual([...tests].sort(), [...expected].sort(), 'Incomplete T22A race inventory');
+  assert(outcomes.pass >= expected.length, 'Missing T22A race results');
 } finally {
   lifecycle.beginTeardown();
   try {

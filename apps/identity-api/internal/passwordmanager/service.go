@@ -184,6 +184,9 @@ func (s *Service) transaction(ctx context.Context, preflight bool, run func(cont
 
 func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session, id uuid.UUID) (db.User, error) {
 	if s.deps.Primary != nil {
+		if err := (&session.SQLAuthority{Usernames: s.deps.Policy.Usernames}).GuardIdentifierSourceTx(ctx, tx, sess.SQLSource()); err != nil {
+			return db.User{}, err
+		}
 		return session.LockActionTx(ctx, tx, sess)
 	}
 	if err := pglock.LockAccount(ctx, tx, id); err != nil {

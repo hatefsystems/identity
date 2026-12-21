@@ -173,3 +173,17 @@ func RecheckActionTx(ctx context.Context, tx pgx.Tx, s Session) error {
 	}
 	return nil
 }
+
+// LockActionContactEvidenceTx pins the two current associations in stable
+// channel order for contact and factor-maintenance writers. Call after SID
+// admission, before contact-code, pending-operation or credential locks.
+func LockActionContactEvidenceTx(ctx context.Context, tx pgx.Tx, account uuid.UUID) error {
+	rows, err := tx.Query(ctx, "SELECT channel FROM public.contact_verification_evidence WHERE user_id=$1 ORDER BY channel FOR UPDATE", account)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	return rows.Err()
+}

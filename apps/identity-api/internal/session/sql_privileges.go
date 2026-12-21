@@ -129,12 +129,32 @@ func OpenActionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pg
 		t := &contract.Tables[i]
 		switch t.Name {
 		case "public.users":
-			t.UpdateColumns = append(t.UpdateColumns, "password_hash", "auth_version", "updated_at")
+			t.UpdateColumns = append(t.UpdateColumns, "password_hash", "auth_version", "updated_at", "is_mfa_enabled", "mfa_totp_secret_encrypted", "webauthn_user_handle", "email", "phone_encrypted", "phone_blind_index", "lifecycle_revision")
 		case "public.webauthn_credentials":
 			t.UpdateColumns = append(t.UpdateColumns, "name")
+			t.InsertColumns = strings.Fields("id user_id public_key attestation_type sign_count user_present user_verified backup_eligible backup_state aaguid name")
 			t.Delete = true
+		case "public.contact_verification_evidence":
+			t.InsertColumns = strings.Fields("user_id channel evidence_encrypted")
+			t.UpdateColumns = []string{"evidence_encrypted"}
+			t.Delete = true
+		case "session_auth.factor_generation":
+			t.InsertColumns = strings.Fields("account generation enabled")
+			t.UpdateColumns = strings.Fields("generation enabled")
 		}
 	}
+	contract.Tables = append(contract.Tables, dbprivilege.Table{Name: "public.mfa_totp_enrollments", Select: true, Delete: true,
+		InsertColumns: strings.Fields("user_id session_id purpose secret_encrypted expires_at auth_version jkt authorization_method channel contact_binding sql_authority"),
+		UpdateColumns: []string{"failed_attempts"}})
+	for _, name := range []string{"account_deletion_action_proofs", "password_change_action_proofs", "first_passkey_enrollment_action_proofs", "mfa_enrollment_action_proofs"} {
+		contract.Tables = append(contract.Tables, dbprivilege.Table{Name: "public." + name, Select: true, Delete: true, InsertColumns: strings.Fields("proof_digest user_id session_id jkt auth_version action channel contact_binding expires_at")})
+	}
+	contract.Tables = append(contract.Tables,
+		dbprivilege.Table{Name: "session_auth.contact_code", Select: true, InsertColumns: strings.Fields("domain digest binding verifier lock_tag lockout_ms deadline max_attempts"), UpdateColumns: strings.Fields("state attempts claim")},
+		dbprivilege.Table{Name: "public.contact_management_action_proofs", Select: true, Delete: true, InsertColumns: strings.Fields("digest user_id session_id dpop_jkt auth_version action target channel contact_mac expires_at")},
+		dbprivilege.Table{Name: "public.contact_change_attempts", Select: true, Delete: true, InsertColumns: strings.Fields("digest user_id session_id dpop_jkt auth_version target authorization_method authorization_expires_at channel contact_mac original_state_digest destination_encrypted expires_at sql_authority")},
+		dbprivilege.Table{Name: "public.event_outbox", InsertColumns: strings.Fields("id subject payload created_at next_attempt_at lifecycle_user_id lifecycle_revision")})
+	contract.Guards = append(contract.Guards, dbprivilege.Guard{Table: "session_auth.contact_code", Name: "contact_code_transition", Function: "session_auth.guard_contact_code()", Type: 23})
 	contract.Sequences = []string{"public.account_auth_epoch_seq"}
 	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", contract)
 }

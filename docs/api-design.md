@@ -1208,10 +1208,15 @@ for the disposable configuration and open acceptance.
 
 ## T22A SQL action routes
 
-When disposable ordinary SQL actions are enabled, the API mounts TOTP
-Step-up challenge and verify, password `PUT`/`DELETE`, and passkey rename and
-delete. The handler admits the SQL session, then the deciding transaction
-spends the unspent Step-up token. Missing, foreign, replayed or expired
-authority is denied. Other sensitive management routes stay unmounted in SQL
-mode. Production Redis composition denies those writes rather than deciding
-them from Redis. See [the T22A record](t22a-deciding-transaction-verification.md).
+The disposable ordinary SQL action installation mounts TOTP and native UV
+Step-up, password `PUT`/`DELETE`, passkey rename/delete and registration,
+MFA setup/verification/disable, and contact read/change/removal. Existing
+purpose-specific proof issuance requires its own configured delivery switches.
+A start accepts the original unspent grant or applicable scoped proof; the
+SQL transaction persists the exact pending authority and original deadline.
+Finishing an operation uses that pending binding with the original live
+session and browser key. Missing, foreign, replayed, expired or changed
+authority is denied. T27 denies present primary email removal. Recovery code,
+restricted repair and deletion mutations remain closed. Production Redis
+composition denies sensitive management writes and ordinary SQL action
+activation remains independently gated. See [the T22A record](t22a-deciding-transaction-verification.md).

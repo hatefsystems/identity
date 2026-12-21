@@ -172,7 +172,14 @@ func (s *Server) handleWebAuthnRegisterOptions() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		options, expiresAt, err := s.deps.WebAuthn.BeginAuthorizedRegistration(r.Context(), userID, current.ID, name, authorization)
+		var options *protocol.CredentialCreation
+		var expiresAt time.Time
+		var err error
+		if current.SQLSource() != uuid.Nil {
+			options, expiresAt, err = s.deps.WebAuthn.BeginSQLRegistration(r.Context(), current, name, authorization)
+		} else {
+			options, expiresAt, err = s.deps.WebAuthn.BeginAuthorizedRegistration(r.Context(), userID, current.ID, name, authorization)
+		}
 		if err != nil {
 			s.writeWebAuthnRegistrationError(w, "begin registration", err)
 			return
@@ -213,7 +220,15 @@ func (s *Server) webAuthnRegistrationAuthorization(w http.ResponseWriter, r *htt
 		authorization.Proof = proofs[0]
 		return authorization, true
 	}
-	if s.deps.StepUp == nil || grants[0] == "" || strings.Contains(grants[0], ",") || len(grants[0]) > 16*1024 {
+	if grants[0] == "" || strings.Contains(grants[0], ",") || len(grants[0]) > 16*1024 {
+		writeJSON(w, http.StatusForbidden, webauthnErrorResponse{Error: "insufficient_user_authentication"})
+		return webauthn.RegistrationAuthorization{}, false
+	}
+	if current.SQLSource() != uuid.Nil {
+		authorization.SQLToken = grants[0]
+		return authorization, true
+	}
+	if s.deps.StepUp == nil {
 		writeJSON(w, http.StatusForbidden, webauthnErrorResponse{Error: "insufficient_user_authentication"})
 		return webauthn.RegistrationAuthorization{}, false
 	}
@@ -255,7 +270,13 @@ func (s *Server) handleWebAuthnRegisterVerify() http.HandlerFunc {
 		}
 
 		current, _ := session.FromContext(r.Context())
-		row, err := s.deps.WebAuthn.FinishRegistration(r.Context(), userID, current.ID, body)
+		var row db.WebauthnCredential
+		var err error
+		if current.SQLSource() != uuid.Nil {
+			row, err = s.deps.WebAuthn.FinishSQLRegistration(r.Context(), current, body)
+		} else {
+			row, err = s.deps.WebAuthn.FinishRegistration(r.Context(), userID, current.ID, body)
+		}
 		if err != nil {
 			s.writeWebAuthnRegistrationError(w, "finish registration", err)
 			return

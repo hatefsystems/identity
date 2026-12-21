@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,6 +48,12 @@ func (s *Service) decision(ctx context.Context, sess session.Session, deadline t
 		}
 		var rejected error
 		err := s.deps.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := s.policy.ManagementGuard(ctx, tx); err != nil {
+				return err
+			}
+			if err := (&session.SQLAuthority{Usernames: s.policy.Usernames}).GuardIdentifierSourceTx(ctx, tx, sess.SQLSource()); err != nil {
+				return err
+			}
 			rejected = run(ctx, tx)
 			if rejected != nil {
 				return rejected
@@ -214,6 +221,9 @@ func (s *Service) consumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Sess
 	if err != nil {
 		return time.Time{}, err
 	}
+	if err := recordScopedSpend(ctx, tx, sess, purpose, "", sha256.Sum256([]byte(proof)), expiry); err != nil {
+		return time.Time{}, err
+	}
 	if err := checkDeadline(ctx, tx, sess, expiry); err != nil {
 		return time.Time{}, authorityError(err)
 	}
@@ -255,4 +265,58 @@ func (s *Service) sqlProof(ctx context.Context, tx pgx.Tx, sess session.Session,
 		return time.Time{}, ErrUnauthorized
 	}
 	return expiry.Time, nil
+}
+
+// A spent scoped proof retains its exact original source without retaining the
+// client capability. Pending consumers authenticate the same ledger reference.
+func scopedSpendTag(sess session.Session, purpose, target string, digest [32]byte, expires time.Time) []byte {
+	return session.RequestDigest("session_auth/actionproof/spend/v1", purpose+":"+target,
+		digest[:], fmt.Sprintf("%s:%s:%s:%d:%s", sess.SQLSource(), sess.ID, sess.DPoPJKT, sess.AuthVersion, expires.UTC().Format(time.RFC3339Nano)))
+}
+
+func recordScopedSpend(ctx context.Context, tx pgx.Tx, sess session.Session, purpose, target string, digest [32]byte, deadline time.Time) error {
+	if sess.SQLSource() == uuid.Nil {
+		return nil
+	}
+	key, err := session.DecodeThumbprint(sess.DPoPJKT)
+	if err != nil {
+		return ErrUnauthorized
+	}
+	q := db.New(tx)
+	at, err := q.SessionDecisionTime(ctx)
+	if err != nil || !at.Time.Before(deadline) {
+		return ErrUnauthorized
+	}
+	n, err := q.InsertBrowserProof(ctx, db.InsertBrowserProofParams{Realm: "session_auth/actionproof/spend/v1", Key: key,
+		JtiHash: scopedSpendTag(sess, purpose, target, digest, deadline), Accepted: at, ValidThrough: pgtype.Timestamptz{Time: deadline, Valid: true}})
+	if err != nil {
+		return ErrUnavailable
+	}
+	if n != 1 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func validateScopedSpend(ctx context.Context, tx pgx.Tx, sess session.Session, purpose, target string, digest [32]byte, deadline time.Time) error {
+	if sess.SQLSource() == uuid.Nil {
+		return nil
+	}
+	if digest == ([32]byte{}) {
+		return ErrUnauthorized
+	}
+	key, err := session.DecodeThumbprint(sess.DPoPJKT)
+	if err != nil {
+		return ErrUnauthorized
+	}
+	var found bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM session_auth.proof_use WHERE realm=$1 AND key=$2 AND jti_hash=$3 AND valid_through=$4 AND accepted<valid_through AND valid_through>clock_timestamp())`,
+		"session_auth/actionproof/spend/v1", key, scopedSpendTag(sess, purpose, target, digest, deadline), deadline).Scan(&found)
+	if err != nil {
+		return ErrUnavailable
+	}
+	if !found {
+		return ErrUnauthorized
+	}
+	return nil
 }

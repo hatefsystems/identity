@@ -212,12 +212,99 @@ and session invalidation after a security change. Release-image publication
 was skipped. This run does not accept upstream criteria, independent
 device evidence, or production activation.
 
-## Acceptance boundary
+## Acceptance boundary at the initial delivery
 
-T22A-C01 remains **BLOCKED**. Applicable consumers that are still closed do
+At `13bdb5e`, T22A-C01 remained **BLOCKED**. Applicable consumers that are still closed do
 not yet have blocked-lock negative evidence. T22-C01, T16A-C01 and
 T17A-C01 stay open. T22A-B01 remains N/A for the deciding transaction
 itself. The hosted production-binary SQL browser journeys for the
 integrated consumers passed on `aea062a`; that result is not independent
 acceptance. T27, the empty hardware allowlist, T41C and production
 activation stay unchanged. T30A owns deletion-specific remediation.
+
+
+## Continued integration on `t22a`
+
+The owner authorized continuation of the ordinary SQL action consumers within the
+existing disposable installation. The initial consumer inventory and hosted
+results above remain historical evidence. Migration 28 extends the existing
+`session_auth.attempt` ledger with two ordinary action-only flows, and adds
+immutable SQL-authority fields to contact and MFA pending rows. Their allowed
+states cannot establish the primary/completion graph or issue a sign-in session.
+The existing expiration, erasure, and replay ledgers retain ownership of those
+facts. Legacy regression pending rows carry no SQL authority and SQL completion
+rejects them.
+
+### Deciding transactions and pending state
+
+| Consumer | Continued implementation |
+| --- | --- |
+| Native WebAuthn Step-up | SQL options pin the exact ordinary parent, account, SID, version, browser key, RP and exclusive deadline. A committed reservation precedes native assertion verification. Actual UV and the precise credential registration are checked, the counter is advanced, and the earning commitment is stored with its original verification instant and expiry. The opaque grant commits the ceremony and credential digest. A spend or subsequent pending read matches the actual source on the primary and rechecks contact evidence and credential registration. |
+| Scoped action proofs | Existing six purposes retain their original contract and code-claim admission. A fresh SQL password/contact check follows quota reservation before delivery. Consuming a proof records its exact digest, purpose/target, immutable parent and original expiry in the durable spend ledger. Pending completion checks that original ledger reference and MAC; it never reconstructs the deleted bearer capability. |
+| First and additional passkey enrollment | The start spends the actual scoped proof or Step-up grant and inserts the bounded SQL attestation ceremony in one transaction. The first-key slot is serialized per account. Completion reserves the exact ceremony before native verification, then rechecks the parent, pending authority, credential inventory and resulting policy. Actual UV is required. New credential, handle if needed, version fence and security intent commit together. |
+| MFA enrollment, verification and disable | The start spends UV or the enrollment-only proof and stores the encrypted pending secret with its original authority. Completion commits the submitted-code burn and attempt charge before matching outside account locks. It rechecks the pending row, exact earned authority and original bound, records the matched step under the new shared TOTP generation, enables the factor, advances the account version and enqueues its intent. Disable consumes actual UV or TOTP Step-up in the mutation transaction, preserves mandatory policy and spends authorized no-ops. |
+| Contact change and removal | The pending start binds the exact original contact state, target, encrypted new destination, authority reference and deadlines. Provider work occurs only after committed start and fresh primary admission. Completion consumes its independently admitted ownership claim and exact pending row in the caller transaction, rechecks the old authorization and T14 evidence, applies resulting-state policy, and commits contact, version and existing intents. Present primary email removal remains denied by T27. |
+
+The ordinary action writers use `PrimaryDB.Transaction` with its existing
+acquisition, lock and statement limits. The username/policy and account/user/SID
+locks precede contact association locks, code claims, action and pending rows,
+credential/factor/replay writes and intents. Reads after waits are fresh primary
+statements. New durable starts and one-use spends share commit, and every final
+mutation drains deferred constraints and compares primary time against the
+minimum original bound. Unknown COMMIT outcomes return no tentative options,
+secret, proof, token or mutation success. Acknowledged code burns and submitted
+attempt charges survive a later rollback. No external provider is called under
+account locks.
+
+`session_actions.sql` and `OpenActionPrimary` inventory the disposable role's
+column-level writes and required trigger protections. Login-only, cleanup and
+CP03 roles remain separately admitted. Expired public pending and scoped proof
+rows are reclaimed in bounded primary transactions; source and replay cleanup
+remain with their established worker roles.
+
+### Continued acceptance and dependencies
+
+`TestT22AMaintenanceConsumersIntegration`,
+`TestT22AMaintenanceRevocationIntegration`,
+`TestT22AMaintenanceCompletionRevocationIntegration`,
+`TestT22APendingStartReplicaRaceIntegration`,
+`TestT22AMaintenanceCompletionExpiryIntegration`,
+`TestT22AMaintenanceUnknownCommitIntegration`,
+`TestT22AEarningUnknownCommitIntegration` and
+`TestT22AWebAuthnStepUpIntegration` exercise the expanded HTTP/primary paths.
+The production-binary SQL browser harness exercises its native UV, passkey,
+MFA, password-proof, email/phone ownership and phone-removal journeys in both
+locales using scoped SMTP and SMS.ir contract fixtures and virtual authenticators.
+The SMS.ir sender retains its fixed HTTPS endpoint. The acceptance process uses
+an owned loopback-only CONNECT proxy and run-owned TLS certificate, with no
+forwarding to external hosts and exactly one receipt per phone-change journey.
+Each maintenance locale uses fresh owned services to preserve the existing
+one-hour contact quota. The hosted Linux process uses its run-owned CA bundle.
+Live provider receipt and physical-device acceptance stay independent.
+
+The continued local integration run on 2026-12-21 reported 16 top-level
+real-PostgreSQL/HTTP tests, 68 pass results, zero failures or skips and
+completed owned-service teardown. The tested tree had source digest
+`ea5d497b74b466c5367bfb683455e1a72195643d86952e63eca23fb9231cce9c`
+and Go 1.26.5 with CGO race detection. This preceded the SMS browser fixture
+addition; the backend source and generated SQL contracts were unchanged.
+Both Go lint configurations, SQLC vet, focused Go race tests and the
+initial script-policy inventory passed. A subsequent focused real-PostgreSQL
+race run passed all five password mutations and reauthentication checks after
+an initial browser reauthentication 503. The first added-key browser probe
+attempted registration on the excluded authenticator; the corrected journey
+uses a second virtual authenticator. The focused English production-binary
+maintenance run then passed all eight recorded journeys, including the fixed
+SMS.ir contract and complete teardown. Both locale inventory and final
+source-bound hosted results remain required.
+
+T22A-C01 remains **OPEN** pending the final applicable evidence and independent
+review. T23A must supply the durable repair-barrier state and admission hook
+before SEC07 can be demonstrated against actual repair. T28A owns recovery-code
+issuance, T28B/C and T29 own restricted repair authority, and T30A owns the
+production deletion transaction. The existing scoped deletion-proof reader and
+spend contract cannot reopen deletion. T27/T27A retain contact lifecycle and
+recovery eligibility/cooldown decisions. T16A-C01, T22-C01, T17A-C01, physical
+hardware acceptance, T41C/CP05 and deployed-ingress acceptance remain independent.
+The empty privileged hardware allowlist, T27 gate, ordinary SQL action test-mode
+fence and production Redis route denials remain enforced.

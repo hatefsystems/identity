@@ -45,6 +45,10 @@ func buildContactSMSSenders(environment string) (smsotp.Sender, smsotp.Sender, e
 // The unified writer is available for read/removal even without code providers.
 // Configured finite code/proof readers remain installed when issuance is off.
 func buildContactMaintenance(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service, policy accountpolicy.Policy) (*contactmanager.Service, *actionproof.Service, error) {
+	return buildContactMaintenanceForPrimary(environment, pool, admission, sessions, nil, nil, session.ActionGrantAuthority{}, sms, policy)
+}
+
+func buildContactMaintenanceForPrimary(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, primary *session.PrimaryDB, authority *session.SQLAuthority, grants session.ActionGrantAuthority, sms *smsotp.Service, policy accountpolicy.Policy) (*contactmanager.Service, *actionproof.Service, error) {
 	cfg, err := config.LoadContactManagement(environment)
 	if err != nil {
 		return nil, nil, err
@@ -67,7 +71,7 @@ func buildContactMaintenance(environment string, pool *pgxpool.Pool, admission *
 	if err != nil {
 		return nil, nil, err
 	}
-	deps := contactmanager.Deps{DB: pool, Queries: db.New(pool), Sessions: sessions, Cipher: cipher, Policy: policy}
+	deps := contactmanager.Deps{DB: pool, Primary: primary, Authority: authority, Grants: grants, Queries: db.New(pool), Sessions: sessions, Cipher: cipher, Policy: policy}
 	// Reads and provider-free removals do not need the phone blind-index key.
 	if os.Getenv(config.EnvBlindIndexPepper) != "" {
 		pepper, err := config.LoadBlindIndexPepper()
@@ -131,7 +135,7 @@ func buildContactMaintenance(environment string, pool *pgxpool.Pool, admission *
 	}
 	var proofs *actionproof.Service
 	if len(cfg.BindingKey) > 0 {
-		proofs, err = actionproof.NewContacts(actionproof.Config{BindingKey: cfg.BindingKey, ContactIssuanceEnabled: cfg.ProofsEnabled}, actionproof.Deps{DB: pool, Queries: db.New(pool), Codes: codes, Cipher: cipher, Limiter: limiter, Sessions: sessions})
+		proofs, err = actionproof.NewContacts(actionproof.Config{BindingKey: cfg.BindingKey, ContactIssuanceEnabled: cfg.ProofsEnabled}, actionproof.Deps{DB: pool, Primary: primary, Queries: db.New(pool), Codes: codes, Cipher: cipher, Limiter: limiter, Sessions: sessions})
 		if err != nil {
 			return nil, nil, err
 		}

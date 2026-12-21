@@ -5,7 +5,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
-import { anonymousReclaim, browserFailure, firstPasskeyActionProof, fixtureSecretValues, guardBrowserFailures, legalCoordinateRequest, legalIdempotencyKey, legalReferenceRequest, portalCleanup, portalRoute, startPortalHarness } from './portal-harness.mjs';
+import { anonymousReclaim, browserFailure, firstPasskeyActionProof, maintenanceActionProof, fixtureSecretValues, guardBrowserFailures, legalCoordinateRequest, legalIdempotencyKey, legalReferenceRequest, portalCleanup, portalRoute, startPortalHarness } from './portal-harness.mjs';
 
 let checkpoint = 'startup';
 import { webDocumentNonce } from './smoke-image.mjs';
@@ -79,7 +79,7 @@ function observe(context, harness) {
       const actionProof = request.headers()['x-action-proof'];
       if (actionProof !== undefined) {
         try {
-          firstPasskeyActionProof(url.pathname + url.search + url.hash, request.method(), actionProof);
+          (harness.sqlSessions ? maintenanceActionProof : firstPasskeyActionProof)(url.pathname + url.search + url.hash, request.method(), actionProof);
           assert(!request.headers()['x-step-up-auth']);
         } catch { state.failures.push('First-passkey proof escaped its exact options boundary'); }
       }
@@ -309,9 +309,9 @@ async function signIn(page, origin, path = '/login/webauthn', { harness, fixture
 
 // This independent boundary probe signs with the actual persisted CryptoKey.
 // User flows above/below still use the production adapter and real authenticators.
-async function api(page, path, { method = 'GET', body, sessionID, stepUpToken, actionProof, idempotencyKey } = {}) {
+async function api(page, path, { method = 'GET', body, sessionID, stepUpToken, actionProof, idempotencyKey, sqlAction = false } = {}) {
   legalIdempotencyKey(path, method, idempotencyKey);
-  firstPasskeyActionProof(path, method, actionProof);
+  (sqlAction ? maintenanceActionProof : firstPasskeyActionProof)(path, method, actionProof);
   assert(actionProof === undefined || stepUpToken === undefined, 'Mixed probe enrollment authority');
   assert(stepUpToken === undefined || (typeof stepUpToken === 'string' && stepUpToken.length > 0 &&
     stepUpToken.length <= 8192 && !/[\r\n]/.test(stepUpToken)), 'Invalid bounded step-up probe');
@@ -447,17 +447,21 @@ export async function firstPasskeyPasswordSession(page, harness, fixture) {
   }
   await keyStorage(page);
   assertOnlyPreferenceCookies(await page.context().cookies(harness.origin));
+  const response = harness.sqlSessions ? operationResponse(page, '/api/v1/auth/login', 'POST') : null;
   const login = await api(page, '/api/v1/auth/login', { method: 'POST',
     body: { identifier_type: 'username', identifier: fixture.username, password: fixture.password } });
+  const intent = response ? (await (await response).allHeaders())['x-portal-session'] : undefined;
+  if (harness.sqlSessions) { assert(intent); harness.secrets.push(intent); }
   assert.equal(login.status, 204, 'Owned first-passkey password API login failed');
   const cookie = (await page.context().cookies(harness.origin)).find((cookie) => cookie.name === '__Host-session');
   assert(cookie && cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict' && cookie.path === '/' && cookie.domain === 'localhost',
     'Owned first-passkey login did not issue a strict authentication cookie');
   await visit(page, harness.origin, '/dashboard');
   await page.getByTestId('portal-ready').waitFor();
-  const profile = await api(page, '/api/v1/users/me');
+  const profile = await api(page, '/api/v1/users/me', { sessionID: intent });
   assert.equal(profile.status, 200, 'Owned first-passkey password session could not bootstrap');
   assert.equal(profile.body.id, fixture.user_id, 'First-passkey login authenticated another fixture');
+  if (harness.sqlSessions) { assert.equal(profile.body.session.id, intent); return profile.body; }
   const state = harness.fixture('login-session-state', { user_id: fixture.user_id, session_id: profile.body.session.id });
   assert.equal(state.auth_version, fixture.auth_version, 'First-passkey login captured a different authority version');
   assert.equal(state.primary_method, 'password', 'First-passkey probe did not earn a password-only session');

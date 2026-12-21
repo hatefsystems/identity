@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
@@ -21,6 +22,7 @@ type FirstPasskeyAuthorization struct {
 	ExpiresAt      time.Time
 	Channel        string
 	ContactBinding []byte
+	SourceDigest   [32]byte
 }
 
 // Transactional callers already hold all parent locks. Only the non-consuming
@@ -97,7 +99,7 @@ func (s *Service) CheckFirstPasskey(ctx context.Context, sess session.Session, p
 	if !row.ExpiresAt.Valid || row.ExpiresAt.InfinityModifier != 0 {
 		return ErrInvalid
 	}
-	return s.firstPasskeyBinding(ctx, q, sess, binding, FirstPasskeyAuthorization{row.ExpiresAt.Time, row.Channel, row.ContactBinding})
+	return s.firstPasskeyBinding(ctx, q, sess, binding, FirstPasskeyAuthorization{ExpiresAt: row.ExpiresAt.Time, Channel: row.Channel, ContactBinding: row.ContactBinding})
 }
 
 func firstPasskeyTransaction(ctx context.Context, tx pgx.Tx) error {
@@ -142,7 +144,7 @@ func (s *Service) ConsumeFirstPasskeyStartTx(ctx context.Context, tx pgx.Tx, ses
 	if !row.ExpiresAt.Valid || row.ExpiresAt.InfinityModifier != 0 {
 		return FirstPasskeyAuthorization{}, ErrInvalid
 	}
-	if err := s.firstPasskeyBinding(ctx, q, sess, binding, FirstPasskeyAuthorization{row.ExpiresAt.Time, row.Channel, row.ContactBinding}); err != nil {
+	if err := s.firstPasskeyBinding(ctx, q, sess, binding, FirstPasskeyAuthorization{ExpiresAt: row.ExpiresAt.Time, Channel: row.Channel, ContactBinding: row.ContactBinding}); err != nil {
 		return FirstPasskeyAuthorization{}, err
 	}
 	consumed, err := q.ConsumeFirstPasskeyActionProofStart(ctx, db.ConsumeFirstPasskeyActionProofStartParams{
@@ -161,7 +163,13 @@ func (s *Service) ConsumeFirstPasskeyStartTx(ctx context.Context, tx pgx.Tx, ses
 	if err := checkDeadline(ctx, tx, sess, consumed.ExpiresAt.Time); err != nil {
 		return FirstPasskeyAuthorization{}, authorityError(err)
 	}
-	return FirstPasskeyAuthorization{consumed.ExpiresAt.Time, consumed.Channel, append([]byte(nil), consumed.ContactBinding...)}, nil
+	if err := recordScopedSpend(ctx, tx, sess, contactcode.PurposeFirstPasskey, "", digest, consumed.ExpiresAt.Time); err != nil {
+		return FirstPasskeyAuthorization{}, err
+	}
+	if sess.SQLSource() == uuid.Nil {
+		digest = [32]byte{}
+	}
+	return FirstPasskeyAuthorization{ExpiresAt: consumed.ExpiresAt.Time, Channel: consumed.Channel, ContactBinding: append([]byte(nil), consumed.ContactBinding...), SourceDigest: digest}, nil
 }
 
 // ValidateFirstPasskeyTx is a read-only final recheck of frozen pending authority,
@@ -179,6 +187,9 @@ func (s *Service) ValidateFirstPasskeyTx(ctx context.Context, tx pgx.Tx, sess se
 		return err
 	}
 	if err := s.firstPasskeyBinding(ctx, q, sess, binding, authorization); err != nil {
+		return err
+	}
+	if err := validateScopedSpend(ctx, tx, sess, contactcode.PurposeFirstPasskey, "", authorization.SourceDigest, authorization.ExpiresAt); err != nil {
 		return err
 	}
 	return authorityError(checkDeadline(ctx, tx, sess, authorization.ExpiresAt))

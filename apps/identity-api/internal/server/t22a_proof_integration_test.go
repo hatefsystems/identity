@@ -55,6 +55,8 @@ func t22aProofPrimary(t *testing.T, f *realLoginFixture) session.PrimaryDB {
 			{Name: "public.username_lookup_keys", Select: true},
 			{Name: "public.username_active_policy", Select: true, UpdateColumns: []string{"guard"}},
 			{Name: "session_auth.policy", Select: true},
+			{Name: "session_auth.attempt", Select: true},
+			{Name: "session_auth.proof_use", Select: true, InsertColumns: strings.Fields("realm key jti_hash accepted valid_through")},
 			{Name: "session_auth.factor_generation", Select: true},
 			{Name: "session_auth.primary_evidence", Select: true},
 			{Name: "session_auth.completion", Select: true},
@@ -154,6 +156,7 @@ func TestT22ASQLPasswordChangeProofIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		proofs.SetAccountPolicy(accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: replica.deps.SQLSessions.Login.Usernames, ContactCipher: f.cipher})
 		handle, until, err := proofs.ChallengePasswordChange(f.ctx, parent, a.secret, contactcode.ChannelEmail, "203.0.113.8")
 		if err != nil || handle == "" || until.After(session.ActionDeadline(parent)) {
 			t.Fatal("password challenge did not preserve parent deadline", err)

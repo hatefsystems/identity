@@ -17,6 +17,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
@@ -96,13 +97,56 @@ func (s *Server) registerSQLSessionRoutes() {
 	if b.StepUp != nil && b.Login.MFA != nil && b.StepUp.Admission == b.Login.Admission &&
 		b.StepUp.Authority == b.Login.Authority && b.Login.Authority != nil && b.PrivilegedLogin == nil {
 		actions := routes.With(s.sqlAction)
-		actions.Post("/api/v1/auth/stepup/challenge", s.handleStepUpChallenge())
+		chargeChallenge := func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if s.sqlCharge(w, r, "webauthn-subnet") {
+					next.ServeHTTP(w, r)
+				}
+			})
+		}
+		actions.With(chargeChallenge).Post("/api/v1/auth/stepup/challenge", s.handleStepUpChallenge())
 		actions.Post("/api/v1/auth/stepup/verify", s.handleStepUpVerify())
+		for _, proof := range []struct {
+			enabled       bool
+			path, purpose string
+		}{
+			{s.deps.AccountDeletionProofs != nil, accountDeletionProofPath, contactcode.PurposeAccountDeletion},
+			{s.deps.PasswordChangeProofs != nil, passwordChangeProofPath, contactcode.PurposePasswordChange},
+			{s.deps.FirstPasskeyProofs != nil, firstPasskeyProofPath, contactcode.PurposeFirstPasskey},
+			{s.deps.MFAEnrollmentProofs != nil, mfaEnrollmentProofPath, contactcode.PurposeMFAEnrollment},
+		} {
+			if proof.enabled {
+				actions.Post(proof.path+"/challenge", s.handleFixedProofCeremony(false, proof.purpose))
+				actions.Post(proof.path+"/verify", s.handleFixedProofCeremony(true, proof.purpose))
+			}
+		}
+		if s.deps.Contacts != nil {
+			actions.Get("/api/v1/users/me/contacts", s.handleCurrentContacts())
+			for _, target := range []string{"phone", "email"} {
+				path := "/api/v1/users/me/" + target
+				actions.Post(path+"/verify", s.handleContactFinish(target))
+				actions.Post(path+"/send-code", s.handleContactStart(target))
+				actions.Delete(path, s.handleContactRemove(target))
+			}
+		}
+		if s.deps.ContactManagementProofs != nil {
+			for _, proof := range []struct{ path, action string }{{contactChangeProofPath, contactChangeAction}, {contactRemovalProofPath, contactRemovalAction}} {
+				actions.Post(proof.path+"/challenge", s.handleContactProof(false, proof.action))
+				actions.Post(proof.path+"/verify", s.handleContactProof(true, proof.action))
+			}
+		}
+		if s.deps.MFA != nil {
+			actions.Post("/api/v1/auth/mfa/generate", s.handleMFAGenerate())
+			actions.Post("/api/v1/auth/mfa/verify", s.handleMFAVerify())
+			actions.Delete("/api/v1/auth/mfa", s.handleMFADisable())
+		}
 		if s.deps.Passwords != nil {
 			actions.Put(passwordPath, s.handlePasswordMutation())
 			actions.Delete(passwordPath, s.handlePasswordMutation())
 		}
 		if s.deps.WebAuthn != nil {
+			actions.With(chargeChallenge).Post("/api/v1/auth/webauthn/register/generate-options", s.handleWebAuthnRegisterOptions())
+			actions.Post("/api/v1/auth/webauthn/register/verify", s.handleWebAuthnRegisterVerify())
 			actions.Patch("/api/v1/auth/webauthn/keys/{id}", s.handleWebAuthnRenameKey())
 			actions.Delete("/api/v1/auth/webauthn/keys/{id}", s.handleWebAuthnDeleteKey())
 		}

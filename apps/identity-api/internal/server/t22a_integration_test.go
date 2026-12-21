@@ -22,13 +22,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 )
 
@@ -72,16 +78,82 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 	s := sqlReplica(t, f.realLoginFixture, pool, nil)
 	b := s.deps.SQLSessions
 	b.Login.MFA = &login.SQLMFA{Keys: []session.CodeKey{{Version: 1, Key: bytes.Repeat([]byte{6}, 32)}}, Decrypt: f.cipher.Decrypt}
-	b.StepUp = &stepup.SQL{Admission: b.Login.Admission, Authority: b.Login.Authority, Keys: b.Login.MFA.Keys, Decrypt: b.Login.MFA.Decrypt, TTL: f.ttl}
+	b.StepUp = &stepup.SQL{Admission: b.Login.Admission, Authority: b.Login.Authority, Keys: b.Login.MFA.Keys, Decrypt: b.Login.MFA.Decrypt, TTL: f.ttl, Passkeys: s.deps.WebAuthn}
 	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: b.Login.Usernames, ContactCipher: f.cipher}
 	s.deps.WebAuthn.SetAccountPolicy(policy)
+	s.deps.WebAuthn.SetSQLRegistrationGrants(session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx})
+	primary := b.Login.Admission.Primary
+	admission, err := contactadmission.New(primary, bytes.Repeat([]byte{0x46}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := contactcode.NewSQLStore(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := smsotp.NewUserStore(pool, f.cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sms, err := smsotp.NewContactDelivery(smsotp.Config{HashPepper: bytes.Repeat([]byte{9}, 32), GlobalPerDay: 10000}, users, f.cipher, phoneFakeIndexer{}, loginSMSCapture{f.delivery})
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := loginEmailCapture{f.delivery}
+	codes, err := contactcode.New(contactcode.Config{HashKey: bytes.Repeat([]byte{0x45}, 32), PerDestinationPerMinute: 5,
+		PasswordChangeEmail: email, FirstPasskeyEmail: email, MFAEnrollmentEmail: email, DeletionEmail: email,
+		ContactChangeEmail: email, ContactRemovalEmail: email, ContactOwnershipEmail: email}, store, sms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofDeps := actionproof.Deps{Primary: &primary, Queries: db.New(pool), Cipher: f.cipher, Codes: codes, Limiter: admission}
+	passwordProof, err := actionproof.NewPasswordChange(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x61}, 32)}, proofDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passwordProof.SetAccountPolicy(policy)
+	s.deps.PasswordChangeProofs = passwordProofHTTPAdapter{passwordProof}
+	firstProof, err := actionproof.NewFirstPasskey(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x62}, 32)}, proofDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstProof.SetAccountPolicy(policy)
+	s.deps.FirstPasskeyProofs = firstProof
+	s.deps.WebAuthn.SetFirstPasskeyDependencies(firstProof, nil, policy.Usernames)
+	mfaProof, err := actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x63}, 32)}, proofDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfaProof.SetAccountPolicy(policy)
+	s.deps.MFAEnrollmentProofs = mfaProof
+	contactProof, err := actionproof.NewContacts(actionproof.Config{BindingKey: bytes.Repeat([]byte{0x64}, 32), ContactIssuanceEnabled: true}, proofDeps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contactProof.SetAccountPolicy(policy)
+	s.deps.ContactManagementProofs = contactProof
+	s.deps.Contacts, err = contactmanager.New(contactmanager.Deps{Primary: &primary, Authority: b.Login.Authority, Queries: db.New(pool), Cipher: f.cipher, Codes: codes,
+		Indexer: phoneFakeIndexer{}, Proofs: contactProof, Policy: policy, Grants: session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	passwords, err := passwordmanager.New(passwordmanager.Deps{
-		Primary: &b.Login.Admission.Primary, DB: pool, Queries: db.New(pool), Limiter: b.Login.Admission, Policy: policy,
+		Primary: &primary, DB: pool, Queries: db.New(pool), Limiter: b.Login.Admission, Policy: policy, Proofs: passwordProof,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.deps.Passwords = passwords
+	s.deps.MFA, err = mfa.New(mfa.Config{}, db.New(pool), f.cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.MFA.SetAccountPolicy(policy)
+	s.deps.MFA.SetEnrollmentProofs(mfaProof)
+	if err := s.deps.MFA.SetSQLMaintenance(mfa.SQLMaintenance{Primary: b.Login.Admission.Primary, Authority: b.Login.Authority, Keys: b.Login.MFA.Keys,
+		Grants: session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}}); err != nil {
+		t.Fatal(err)
+	}
 	return New(s.cfg, s.logger, s.deps)
 }
 
@@ -90,6 +162,7 @@ type t22aActor struct {
 	cookie              *http.Cookie
 	sid, keyPath, grant string
 	loginCode, nextCode string
+	key                 *signupAuthenticator
 }
 
 // Earn the parent via both real HTTP ceremonies. A passwordless account uses
@@ -137,7 +210,7 @@ func (f *t22aFixture) signIn(t *testing.T, credential string) t22aActor {
 	if r.Code != 204 || len(r.Result().Cookies()) != 1 || sid == "" || r.Header().Get("X-Portal-Subject") != a.user.ID.String() {
 		t.Fatal("MFA completion", r.Code)
 	}
-	return t22aActor{realLoginAccount: a, cookie: r.Result().Cookies()[0], sid: sid, loginCode: code, nextCode: next,
+	return t22aActor{realLoginAccount: a, cookie: r.Result().Cookies()[0], sid: sid, loginCode: code, nextCode: next, key: key,
 		keyPath: "/api/v1/auth/webauthn/keys/" + base64.RawURLEncoding.EncodeToString(key.id)}
 }
 
@@ -283,6 +356,16 @@ func TestT22APasswordActionsIntegration(t *testing.T) {
 				want = nil
 			}
 			(&realPasswordFixture{realLoginFixture: f.realLoginFixture}).assertState(t, a.realLoginAccount, a.user.AuthVersion+1, want)
+			loginSecret, status := secret, 200
+			if tc.operation == "remove" {
+				loginSecret, status = a.secret, 401
+			}
+			loginBody := loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": loginSecret})
+			relogin := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/login", []byte(loginBody), nil, "", false)
+			if relogin.Code != status {
+				t.Fatal("post-mutation password login", relogin.Code)
+			}
+
 		})
 	}
 }
@@ -529,12 +612,13 @@ func TestT22AIntentRollbackIntegration(t *testing.T) {
 }
 
 type t22aCommitFault struct {
-	armed    atomic.Bool
-	attempts atomic.Int32
+	statement string
+	armed     atomic.Bool
+	attempts  atomic.Int32
 }
 
 func (f *t22aCommitFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "-- name: EnqueueSecurityChange ") || strings.Contains(data.SQL, "-- name: RenameWebauthnCredential ") {
+	if f.statement != "" && strings.Contains(data.SQL, f.statement) || f.statement == "" && (strings.Contains(data.SQL, "-- name: EnqueueSecurityChange ") || strings.Contains(data.SQL, "-- name: RenameWebauthnCredential ")) {
 		f.attempts.Add(1)
 		f.armed.Store(true)
 	}
@@ -599,5 +683,58 @@ func TestT22AUnknownCommitIntegration(t *testing.T) {
 		(&realPasswordFixture{realLoginFixture: f.realLoginFixture}).assertState(t, a.realLoginAccount, a.user.AuthVersion+1, nil)
 		t22aDenied(t, t22aServe(f.one, a.prepare(t, f.one, f.browser, "DELETE", a.keyPath, "")))
 		f.check(t, a, 1, "password", "removed")
+	}
+}
+
+// A native UV ceremony from one replica earns authority on another. The
+// same assertion and then the same action grant must each have one winner.
+func TestT22AWebAuthnStepUpIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	a := f.signIn(t, "dual")
+	challenge := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/stepup/challenge", []byte("{}"), a.cookie, a.sid, false)
+	var options stepUpChallengeResponse
+	if challenge.Code != 200 || json.Unmarshal(challenge.Body.Bytes(), &options) != nil || options.WebAuthn == nil ||
+		len(options.Methods) != 2 || options.Methods[0] != stepup.MethodWebAuthn || options.Methods[1] != stepup.MethodTOTP {
+		t.Fatal("native UV options unavailable", challenge.Code)
+	}
+	body, err := json.Marshal(map[string]any{"method": stepup.MethodWebAuthn, "assertion": json.RawMessage(a.key.assertionWithCount(t, options.WebAuthn, 2))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A step-up assertion cannot enter the normal primary login flow.
+	var submitted struct {
+		Assertion json.RawMessage `json:"assertion"`
+	}
+	if err := json.Unmarshal(body, &submitted); err != nil {
+		t.Fatal(err)
+	}
+	requireLoginHTTPDenial(t, sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", submitted.Assertion, nil, "", false), 401)
+	result := sqlRequest(t, f.two, f.browser, "POST", stepUpVerifyPath, body, a.cookie, a.sid, false)
+	var grant stepUpVerifyResponse
+	if result.Code != 200 || json.Unmarshal(result.Body.Bytes(), &grant) != nil || grant.Token == "" {
+		t.Fatal("native assertion failed", result.Code)
+	}
+	a.grant = grant.Token
+	t22aDenied(t, sqlRequest(t, f.one, f.browser, "POST", stepUpVerifyPath, body, a.cookie, a.sid, false))
+	one, two := a.prepare(t, f.one, f.browser, "PATCH", a.keyPath, `{"name":"UV office"}`), a.prepare(t, f.two, f.browser, "PATCH", a.keyPath, `{"name":"UV home"}`)
+	results := make(chan *httptest.ResponseRecorder, 2)
+	go func() { results <- t22aServe(f.one, one) }()
+	go func() { results <- t22aServe(f.two, two) }()
+	winners := 0
+	for range 2 {
+		r := <-results
+		if r.Code == 200 {
+			winners++
+		} else {
+			t22aDenied(t, r)
+		}
+	}
+	if winners != 1 {
+		t.Fatal("UV grant was not single-use", winners)
+	}
+	var counter int64
+	var version int64
+	if err := f.pool.QueryRow(f.ctx, `SELECT c.sign_count,u.auth_version FROM webauthn_credentials c JOIN users u ON u.id=c.user_id WHERE c.id=$1`, a.key.id).Scan(&counter, &version); err != nil || counter != 2 || version != a.user.AuthVersion {
+		t.Fatal("UV counter or cosmetic mutation version mismatch", err)
 	}
 }

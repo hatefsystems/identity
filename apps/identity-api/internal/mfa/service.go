@@ -82,6 +82,7 @@ type Authorization struct {
 	Method                 string
 	ExpiresAt              time.Time
 	Proof                  string
+	SQLToken               string
 }
 
 // Config carries MFA service configuration.
@@ -116,6 +117,7 @@ type Service struct {
 	policy                accountpolicy.Policy
 	sessions              SessionReader
 	proofs                EnrollmentProofs
+	sql                   *SQLMaintenance
 }
 
 // Option configures optional service behavior.
@@ -184,6 +186,9 @@ func New(cfg Config, users UserStore, encryptor Encryptor, opts ...Option) (*Ser
 // TOTP secret, envelope-encrypts it, persists it in the database, and returns
 // the setup details including the otpauth:// URI for QR code mapping.
 func (s *Service) GenerateSetup(ctx context.Context, sess session.Session, auth Authorization) (*SetupResponse, error) {
+	if s.sql != nil {
+		return s.generateSQL(ctx, sess, auth)
+	}
 	live, err := s.live(ctx, sess)
 	if err != nil {
 		return nil, err
@@ -337,6 +342,9 @@ func (s *Service) GenerateSetup(ctx context.Context, sess session.Session, auth 
 // VerifyAndEnable verifies the submitted 6-digit passcode against the pending
 // stored TOTP secret and flips is_mfa_enabled to true.
 func (s *Service) VerifyAndEnable(ctx context.Context, sess session.Session, enrollmentID, code string) error {
+	if s.sql != nil {
+		return s.verifySQL(ctx, sess, enrollmentID, code)
+	}
 	if _, err := totp.CanonicalizeCode(code); err != nil {
 		return ErrInvalidCode
 	}
@@ -494,6 +502,9 @@ func (s *Service) VerifyAndEnable(ctx context.Context, sess session.Session, enr
 // Disable disables TOTP MFA for the user, wiping the encrypted secret and
 // setting is_mfa_enabled to false.
 func (s *Service) Disable(ctx context.Context, sess session.Session, auth Authorization) (bool, error) {
+	if s.sql != nil {
+		return s.disableSQL(ctx, sess, auth)
+	}
 	if _, err := s.live(ctx, sess); err != nil {
 		return false, err
 	}

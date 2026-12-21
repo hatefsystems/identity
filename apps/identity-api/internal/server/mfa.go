@@ -130,7 +130,13 @@ func (s *Server) mfaAuthorization(r *http.Request, sess session.Session, start b
 		}
 		return mfa.Authorization{Method: mfa.AuthorizationPasswordContact, Proof: proofs[0]}, nil
 	}
-	if grants[0] == "" || len(grants[0]) > 16*1024 || strings.Contains(grants[0], ",") || s.deps.StepUp == nil {
+	if grants[0] == "" || len(grants[0]) > 16*1024 || strings.Contains(grants[0], ",") {
+		return mfa.Authorization{}, mfa.ErrUnauthorized
+	}
+	if sess.SQLSource() != uuid.Nil {
+		return mfa.Authorization{SQLToken: grants[0]}, nil
+	}
+	if s.deps.StepUp == nil {
 		return mfa.Authorization{}, mfa.ErrUnauthorized
 	}
 	grant, err := s.deps.StepUp.Validate(r.Context(), grants[0], sess)

@@ -92,8 +92,12 @@ func buildPasswordChangeSMSSender(environment string) (smsotp.Sender, error) {
 }
 
 func buildActionProofs(pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service, emailEnabled, smsEnabled bool, codeKey, bindingKey []byte, smtp smtptransport.Config, purpose string) (*actionproof.Service, error) {
+	return buildActionProofsForPrimary(pool, admission, sessions, nil, sms, emailEnabled, smsEnabled, codeKey, bindingKey, smtp, purpose)
+}
+
+func buildActionProofsForPrimary(pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, primary *session.PrimaryDB, sms *smsotp.Service, emailEnabled, smsEnabled bool, codeKey, bindingKey []byte, smtp smtptransport.Config, purpose string) (*actionproof.Service, error) {
 	readerOnly := purpose == contactcode.PurposeMFAEnrollment && !emailEnabled && !smsEnabled
-	if pool == nil || sessions == nil || !readerOnly && admission == nil {
+	if pool == nil || sessions == nil && primary == nil || !readerOnly && admission == nil {
 		return nil, errors.New("main: action proofs require database, live sessions and durable contact admission for issuance")
 	}
 	smsReady := purpose == contactcode.PurposeAccountDeletion && sms.DeletionDeliveryEnabled() || purpose == contactcode.PurposePasswordChange && sms.PasswordChangeDeliveryEnabled() || purpose == contactcode.PurposeFirstPasskey && sms.FirstPasskeyDeliveryEnabled() || purpose == contactcode.PurposeMFAEnrollment && sms.MFAEnrollmentDeliveryEnabled()
@@ -113,7 +117,7 @@ func buildActionProofs(pool *pgxpool.Pool, admission *contactadmission.Store, se
 		return nil, err
 	}
 	if readerOnly {
-		return actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bindingKey}, actionproof.Deps{DB: pool, Queries: db.New(pool), Cipher: cipher, Sessions: sessions})
+		return actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bindingKey}, actionproof.Deps{DB: pool, Primary: primary, Queries: db.New(pool), Cipher: cipher, Sessions: sessions})
 	}
 	store, err := contactcode.NewSQLStore(admission)
 	if err != nil {
@@ -164,7 +168,7 @@ func buildActionProofs(pool *pgxpool.Pool, admission *contactadmission.Store, se
 		return nil, err
 	}
 	deps := actionproof.Deps{
-		DB: pool, Queries: db.New(pool), Codes: codes, Cipher: cipher, Limiter: admission, Sessions: sessions,
+		DB: pool, Primary: primary, Queries: db.New(pool), Codes: codes, Cipher: cipher, Limiter: admission, Sessions: sessions,
 	}
 	if purpose == contactcode.PurposeMFAEnrollment {
 		return actionproof.NewMFAEnrollment(actionproof.Config{BindingKey: bindingKey}, deps)

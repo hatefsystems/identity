@@ -24,8 +24,8 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/legalpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
-	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/privileged"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -109,6 +109,7 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 		}
 		actionTTL = policy.TokenTTL
 		fingerprintKeys = append(fingerprintKeys, []byte("T22A disposable ordinary actions"), []byte(actionTTL.String()))
+		fingerprintKeys = append(fingerprintKeys, sqlActionFingerprintInputs()...)
 	}
 	fingerprint := session.InstallationDigest(cfg.PortalOrigin, wc.RPID, wc.ResidentKey, wc.NamedLoginFloor.String(), strconv.FormatBool(passwordEnabled), wc.MockChallengeKey, fingerprintKeys...)
 	if os.Getenv("SESSION_AUTHORITY_MODE") == "sql-fingerprint" {
@@ -219,11 +220,18 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if actionMode == "true" {
 		policy := accountpolicy.Policy{Usernames: names, PasswordLoginEnabled: passwordEnabled, ContactCipher: cipher}
 		passkeys.SetAccountPolicy(policy)
-		b.StepUp = &stepup.SQL{Admission: admission, Authority: auth, Keys: codeKeys, Decrypt: cipher.Decrypt, TTL: actionTTL}
-		deps.Passwords, err = passwordmanager.New(passwordmanager.Deps{
-			Primary: &primary, DB: pool, Queries: q, Limiter: admission, Policy: policy,
-		})
+		passkeys.SetSQLRegistrationGrants(session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx})
+		b.StepUp = &stepup.SQL{Admission: admission, Authority: auth, Keys: codeKeys, Decrypt: cipher.Decrypt, TTL: actionTTL, Passkeys: passkeys}
+		deps.MFA, err = mfa.New(mfa.Config{}, q, cipher)
 		if err != nil {
+			return err
+		}
+		deps.MFA.SetAccountPolicy(policy)
+		if err := deps.MFA.SetSQLMaintenance(mfa.SQLMaintenance{Primary: primary, Authority: auth, Keys: codeKeys,
+			Grants: session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}}); err != nil {
+			return err
+		}
+		if err := configureSQLActionProofs(startup, cfg.Environment, primary, policy, &deps, logger); err != nil {
 			return err
 		}
 	}
@@ -268,6 +276,11 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	srv := server.New(cfg, logger, deps)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if actionMode == "true" {
+		done := make(chan struct{})
+		go func() { defer close(done); maintainSQLActions(ctx, primary, logger) }()
+		defer func() { stop(); <-done }()
+	}
 	serve := make(chan error, 1)
 	go func() { serve <- srv.Start() }()
 	select {

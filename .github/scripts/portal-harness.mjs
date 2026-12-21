@@ -12,6 +12,8 @@ import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startMailSink } from './portal-mail-sink.mjs';
+import { startSMSIRSink } from './portal-sms-sink.mjs';
+import { createFixtureTLS } from './provider-fixture-contract.mjs';
 import { acceptanceIdentity, assertExecutedEvidence, assertIdentity, assertRaceToolchain, identityGoModule, integrationPackages, integrationTargets, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
 export { integrationTargets, racePackages } from './acceptance-report.mjs';
 
@@ -33,6 +35,16 @@ export function firstPasskeyActionProof(path, method, value) {
   assert(method === 'POST' && path === '/api/v1/auth/webauthn/register/generate-options' &&
     typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) &&
     Buffer.from(value, 'base64url').toString('base64url') === value, 'Invalid scoped first-passkey proof');
+  return value;
+}
+
+export function maintenanceActionProof(path, method, value) {
+  if (value === undefined) return;
+  if (path === '/api/v1/auth/webauthn/register/generate-options') return firstPasskeyActionProof(path, method, value);
+  const allowed = (method === 'PUT' && path === '/api/v1/users/me/password') ||
+    (method === 'POST' && ['/api/v1/auth/mfa/generate', '/api/v1/users/me/email/send-code', '/api/v1/users/me/phone/send-code'].includes(path)) ||
+    (method === 'DELETE' && ['/api/v1/users/me/email', '/api/v1/users/me/phone'].includes(path));
+  assert(allowed && typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) && Buffer.from(value, 'base64url').toString('base64url') === value, 'Invalid scoped maintenance proof');
   return value;
 }
 
@@ -144,7 +156,7 @@ export function portalRoute(path) {
   ]) {
     if (pattern.test(pathname)) return template;
   }
-  if (/^\/api\/v1\/(?:admin\/(?:capabilities|users(?:\/lookup)?|audit-logs(?:\/verify)?|ledger\/verify|legal-holds|preservation-requests|legal-inquiry\/lookup)|users\/me(?:\/(?:sessions|profile|private-data|username|deletion))?|auth\/(?:login(?:\/(?:code\/(?:request|verify)|mfa))?|logout|session|stepup\/(?:challenge|verify)|action-proofs\/first-passkey\/(?:challenge|verify)|webauthn\/(?:keys|(?:login|register)\/(?:generate-options|verify))|mfa\/totp\/(?:setup|enable|disable)|recovery-codes\/(?:generate|status|verify)|deletion\/reclaim(?:\/options)?))\/?$/.test(pathname) ||
+  if (/^\/api\/v1\/(?:admin\/(?:capabilities|users(?:\/lookup)?|audit-logs(?:\/verify)?|ledger\/verify|legal-holds|preservation-requests|legal-inquiry\/lookup)|users\/me(?:\/(?:sessions|profile|private-data|username|deletion|contacts|password|(?:email|phone)(?:\/(?:send-code|verify))?))?|auth\/(?:login(?:\/(?:code\/(?:request|verify)|mfa))?|logout|session|stepup\/(?:challenge|verify)|action-proofs\/(?:first-passkey|password-change|mfa-enrollment|contact-change|contact-removal|account-deletion)\/(?:challenge|verify)|webauthn\/(?:keys|(?:login|register)\/(?:generate-options|verify))|mfa(?:\/(?:generate|verify|totp\/(?:setup|enable|disable)))?|recovery-codes\/(?:generate|status|verify)|deletion\/reclaim(?:\/options)?))\/?$/.test(pathname) ||
       /^\/(?:admin(?:\/(?:users|audit-logs|integrity|legal))?|dashboard(?:\/(?:profile|security|sessions|privacy))?|login(?:\/webauthn)?|recover-account)$/.test(pathname)) return pathname;
   if (/^\/api\/v1\/auth\/privileged\/(?:session|(?:login|reauthentication|action-proof)\/(?:options|verify))$/.test(pathname)) return pathname;
   return '[redacted-route]';
@@ -308,7 +320,7 @@ export function browserFailure(error, stage = 'unknown') {
   const location =
     typeof error?.stack === 'string'
       ? error.stack.match(
-          /(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|login-browser|privileged-browser-ui|geography-(?:browser|harness))\.mjs:\d+:\d+/
+          /(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|sql-session-actions|login-browser|privileged-browser-ui|geography-(?:browser|harness))\.mjs:\d+:\d+/
         )?.[0]
       : undefined;
   const checkpoint = /^[a-zA-Z-]{1,64}$/.test(stage) ? stage : 'unknown';
@@ -1050,7 +1062,8 @@ export async function verifyRedisClosure(port, origin) {
   }
 }
 
-export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false, privileged = false } = {}) {
+export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false, privileged = false, sqlSMS = false } = {}) {
+  assert(!sqlSMS || sqlSessions && !privileged, 'SMS ownership fixture requires ordinary SQL actions');
   assert.equal(typeof sqlSessions, 'boolean', 'SQL harness mode must be explicit');
   assert.equal(typeof privileged, 'boolean', 'Privileged harness mode must be explicit');
   assert.equal(typeof admin, 'boolean', 'Admin harness mode must be explicit');
@@ -1423,7 +1436,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     secrets.push(smtpUsername, smtpPassword);
     const mail = await startMailSink({
       ...tls, username: smtpUsername, password: smtpPassword, from: smtpFrom,
-      runID, origin, acceptFirstPasskey: firstPasskey, onSecrets: (values) => secrets.push(...values),
+      runID, origin, acceptFirstPasskey: firstPasskey || sqlSessions && !privileged, acceptMaintenance: sqlSessions && !privileged, onSecrets: (values) => secrets.push(...values),
     });
     cleanup.push(() => mail.close());
     const workerDatabase = fixture('notifier-role');
@@ -1559,6 +1572,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       apiEnvironment.DATABASE_URL = fixtureDB.href;
       secrets.push(password, fixtureDB.href);
     }
+    let sms;
     if (sqlSessions) {
       const fixtureDB = new URL(storeEnv.DATABASE_URL);
       const database = fixtureDB.pathname.slice(1);
@@ -1576,7 +1590,37 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',
       });
       if (privileged) Object.assign(apiEnvironment, { T17A_DISPOSABLE_PRIVILEGED_LOGIN: 'true', GOMAXPROCS: '2' });
-      else Object.assign(apiEnvironment, { APP_ENV: 'test', T22A_DISPOSABLE_ACTIONS: 'true' });
+      else {
+        if (sqlSMS) {
+          const smsTLS = createFixtureTLS(runID);
+          const smsCA = resolve(temporary, 'sms-ca.pem');
+          await writeFile(smsCA, smsTLS.ca, { mode: 0o400, flag: 'wx' });
+          const smsKey = randomBytes(32).toString('hex');
+          const templateId = 1793984;
+          secrets.push(smsKey, smsTLS.key);
+          sms = await startSMSIRSink({ tls: smsTLS, apiKey: smsKey, templateId, parameter: 'OTP', onSecrets: (values) => secrets.push(...values) });
+          cleanup.push(sms.close);
+          Object.assign(apiEnvironment, {
+            SMS_ENABLED: 'true', SMS_PROVIDER: 'smsir', SMS_IR_KEY_MODE: 'sandbox', SMS_GATEWAY_API_KEY: smsKey,
+            SMS_IR_TEMPLATE_ID: String(templateId), SMS_IR_CODE_PARAMETER: 'OTP', SMS_OTP_HASH_PEPPER: randomBytes(32).toString('base64'),
+            HTTPS_PROXY: sms.proxyURL, SSL_CERT_FILE: smsCA, NO_PROXY: '127.0.0.1,localhost',
+          });
+        }
+        Object.assign(apiEnvironment, { APP_ENV: 'test', T22A_DISPOSABLE_ACTIONS: 'true',
+          CONTACT_ADMISSION_HMAC_KEY: randomBytes(32).toString('base64'),
+          LOGIN_CODE_HMAC_KEY: randomBytes(32).toString('base64'),
+          LOGIN_SMTP_HOST: '127.0.0.1', LOGIN_SMTP_PORT: String(mail.port), LOGIN_SMTP_TLS_MODE: 'implicit',
+          LOGIN_SMTP_USERNAME: smtpUsername, LOGIN_SMTP_PASSWORD: smtpPassword, LOGIN_SMTP_FROM: smtpFrom, LOGIN_SMTP_CA_BUNDLE: caBundle,
+          CONTACT_MANAGEMENT_EMAIL_OWNERSHIP_ENABLED: 'true', CONTACT_MANAGEMENT_PROOFS_ENABLED: 'true', CONTACT_MANAGEMENT_PROOFS_EMAIL_ENABLED: 'true',
+          CONTACT_MANAGEMENT_BINDING_KEY: randomBytes(32).toString('base64'),
+        });
+        for (const purpose of ['PASSWORD_CHANGE', 'FIRST_PASSKEY', 'MFA_ENROLLMENT']) {
+          apiEnvironment[`${purpose}_PROOFS_ENABLED`] = 'true';
+          apiEnvironment[`${purpose}_PROOFS_EMAIL_ENABLED`] = 'true';
+          apiEnvironment[`${purpose}_PROOFS_SMS_ENABLED`] = 'false';
+          apiEnvironment[`${purpose}_PROOFS_BINDING_KEY`] = randomBytes(32).toString('base64');
+        }
+      }
       const digest = spawnSync(apiBinary,[],{cwd:backend, env:{...cleanEnvironment(),...apiEnvironment,SESSION_AUTHORITY_MODE:'sql-fingerprint'},
         encoding:'utf8',timeout:10000,maxBuffer:8192});
       assert(digest.status===0 && /^[a-f0-9]{64}\n$/.test(digest.stdout),'Invalid replica configuration fingerprint');
@@ -1823,7 +1867,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     lifecycle.check();
     starting = false;
-    return { runID, origin, tlsSPKI, fixture, mail, captureJSON, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
+    return { runID, origin, tlsSPKI, fixture, mail, sms, captureJSON, sqlSessions, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
   } catch (error) {
     try { diagnostics(); } finally { await close(); }
     throw error;

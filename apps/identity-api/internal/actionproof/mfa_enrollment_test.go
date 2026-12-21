@@ -33,7 +33,7 @@ func TestMFAEnrollmentReaderConstructsWithoutDelivery(t *testing.T) {
 		if _, err := reader.ConsumeMFAEnrollmentStartTx(t.Context(), f.database, f.sess, testCapability(8), username.GuardAuthority{}); err != ErrTransaction {
 			t.Fatal("consumer accepted stale isolation")
 		}
-		if err := reader.ValidateMFAEnrollmentTx(t.Context(), f.database, f.sess, MFAEnrollmentAuthorization{time.Now().Add(time.Minute), "email", make([]byte, 32)}, username.GuardAuthority{}); err != ErrTransaction {
+		if err := reader.ValidateMFAEnrollmentTx(t.Context(), f.database, f.sess, MFAEnrollmentAuthorization{ExpiresAt: time.Now().Add(time.Minute), Channel: "email", ContactBinding: make([]byte, 32)}, username.GuardAuthority{}); err != ErrTransaction {
 			t.Fatal("validator accepted stale isolation")
 		}
 	}

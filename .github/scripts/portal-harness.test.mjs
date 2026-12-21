@@ -30,6 +30,7 @@ import {
   firstPasskeyActionProof,
   legalCoordinateRequest,
   legalIdempotencyKey,
+  maintenanceActionProof,
   legalReferenceRequest,
   lookupProbeFixture,
   portalCleanup,
@@ -46,7 +47,7 @@ import {
   verifyRedisClosure,
 } from './portal-harness.mjs';
 import { adminLocales, identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
-import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, startMailSink } from './portal-mail-sink.mjs';
+import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, maintenanceMail, startMailSink } from './portal-mail-sink.mjs';
 import { adminAppearance, adminBrowserLocales, adminEvidenceEnvironment, adminInvocation, adminWorktreeIdentity, observeAdminMarkers, observeLegalPrivacy, observeLegalWrites, observeStatusPatches, reviewAppearance, runAdminBrowser, visibleKeyboardStops } from './web-admin.browser.mjs';
 import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, portalDocumentState, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
 
@@ -450,7 +451,7 @@ test('browser failures never print request headers, bodies or locator values', (
   const helperMessage = browserFailure(helperFailure, 'profile-sessions');
   assert.match(helperMessage, /at browser-localization\.mjs:187:9/);
   assert.doesNotMatch(helperMessage, /PRIVATE|cookie=|secret/);
-  for (const file of ['geography-browser.mjs', 'geography-harness.mjs']) {
+  for (const file of ['geography-browser.mjs', 'geography-harness.mjs', 'sql-session-actions.mjs']) {
     const message = browserFailure(
       { stack: `PRIVATE query\n at run (${file}:15:8)` },
       'geography-browser'
@@ -2769,4 +2770,28 @@ test('source changes during cleanup invalidate otherwise passing partial evidenc
     startServices: async () => ({ environment: {}, close: async () => { cleaned = true; return { completed: true }; } }),
   }), /identity mismatch/);
   assert.equal(cleaned, true);
+});
+
+
+test('SQL maintenance proof probes are bounded to the exact consuming methods and paths', () => {
+  const value = Buffer.alloc(32, 31).toString('base64url');
+  for (const [method, path] of [['PUT', '/api/v1/users/me/password'], ['POST', '/api/v1/auth/mfa/generate'],
+    ['POST', '/api/v1/users/me/phone/send-code'], ['POST', '/api/v1/users/me/email/send-code'],
+    ['DELETE', '/api/v1/users/me/phone'], ['DELETE', '/api/v1/users/me/email']]) {
+    assert.equal(maintenanceActionProof(path, method, value), value);
+    assert.throws(() => maintenanceActionProof(path + '?', method, value));
+    assert.throws(() => maintenanceActionProof(path, 'GET', value));
+    assert.throws(() => maintenanceActionProof(path, method, value + '='));
+  }
+  for (const path of ['/api/v1/auth/mfa/verify', '/api/v1/users/me/email/verify', '/api/v1/auth/webauthn/register/verify', '/api/v1/users/me'])
+    assert.throws(() => maintenanceActionProof(path, 'POST', value));
+});
+
+test('maintenance SMTP fixture preserves the exact ownership purpose and frozen deadline', () => {
+  const mail = `From: <${mailPolicy.from}>\r\nTo: <${mailPolicy.recipient}>\r\nSubject: Verify your new contact email\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nEnter this code only in the browser where you requested this new contact email:\r\n004219\r\n\r\nThis code proves ownership of this exact new email address and expires at 2026-11-25T12:00:00.123Z. It is not authorization to modify an account, remove a contact, sign in or verify a signup. If you did not request this address, do not share or enter this code.\r\n`;
+  assert.deepEqual(maintenanceMail(mail, mailPolicy), { kind: 'contact-ownership', recipient: mailPolicy.recipient, code: '004219', expires_at: '2026-11-25T12:00:00.123Z' });
+  for (const changed of [mail.replace('Verify your new contact email', 'Your contact-removal authorization code'),
+    mail.replace('004219', '00421'), mail.replace(mailPolicy.recipient, 'foreign@example.test'),
+    mail.replace('It is not authorization', 'It is authorization'), mail + 'extra text'])
+    assert.throws(() => maintenanceMail(changed, mailPolicy));
 });

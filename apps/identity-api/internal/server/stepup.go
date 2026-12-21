@@ -140,8 +140,11 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 
 		var req stepUpVerifyRequest
 		if s.deps.SQLSessions != nil {
-			fields, valid := exactObject(body, []string{"method", "code"}, nil)
-			if !valid || !uniqueJSONFields(body) || fields["method"][0] != '"' || fields["code"][0] != '"' {
+			fields, valid := exactObject(body, []string{"method"}, []string{"code", "assertion"})
+			code, hasCode := fields["code"]
+			assertion, hasAssertion := fields["assertion"]
+			if !valid || !uniqueJSONFields(body) || fields["method"][0] != '"' || hasCode == hasAssertion ||
+				hasCode && code[0] != '"' || hasAssertion && assertion[0] != '{' {
 				writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
 				return
 			}

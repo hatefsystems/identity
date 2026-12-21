@@ -39,6 +39,9 @@ func challengeDigest(challenge string) ([]byte, error) {
 
 // Save persists the verifier context before returning options.
 func (s *SQLChallenges) Save(ctx context.Context, challenge string, pc PendingChallenge) error {
+	if pc.Flow == FlowStepUp {
+		return s.saveStepUp(ctx, challenge, pc)
+	}
 	return s.save(ctx, challenge, pc, nil)
 }
 
@@ -186,7 +189,7 @@ func (s *Service) FinishSQLLogin(ctx context.Context, body []byte, a *session.SQ
 	err = store.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The unlocked lookup supplies only the lock keys. Recheck the source
 		// once the policy and any account guards are held.
-		if e := tx.QueryRow(ctx, "SELECT attempt_id, account FROM session_auth.attempt WHERE challenge_hash=$1 AND key=$2 AND state='open'", digest, key).Scan(&source, &account); e != nil {
+		if e := tx.QueryRow(ctx, "SELECT attempt_id, account FROM session_auth.attempt WHERE challenge_hash=$1 AND key=$2 AND state='open' AND flow IN ('named','discoverable','decoy')", digest, key).Scan(&source, &account); e != nil {
 			return e
 		}
 		if _, e := session.LockSQLSourceScopeTx(ctx, tx, account); e != nil {

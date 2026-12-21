@@ -1088,10 +1088,21 @@ production activation gates remain unchanged.
 
 ## T22A disposable action grants
 
-`db/roles/session_actions.sql` is applied only for the disposable ordinary
-action login, after `session.sql`. It adds `UPDATE` of `users.password_hash`,
-`users.auth_version` and `users.updated_at`, credential `name` update and
-delete, and usage of `account_auth_epoch_seq`. It does not widen the login,
-cleanup, privileged or administrative logins. Step-up spends use the existing
-`session_auth.proof_use` and `accepted_step` rows. No new table is introduced.
+`db/roles/session_actions.sql` and the matching `OpenActionPrimary` contract
+inventory the disposable ordinary action login. The delta permits the existing
+password, credential, MFA and contact mutation columns, scoped proof and
+pending-operation rows, shared TOTP generation, durable contact admission and
+existing lifecycle/security intents. The login-only, cleanup, privileged and
+administrative roles retain their own contracts.
+
+Migration 28 admits ordinary Step-up and registration ceremonies in the bounded
+`session_auth.attempt` ledger. Their states cannot issue primary login evidence.
+The earned UV commitment and one-use Step-up/scoped proof spends use
+`session_auth.proof_use`; TOTP earning uses `accepted_step`. The immutable source
+reference and original expiry are stored in the pending ceremony or in the new
+SQL-authority fields on MFA enrollment and contact-change attempts. Contact
+pending destination envelopes authenticate the added binding. Raw grant/proof
+capabilities, passwords and submitted codes are excluded. The existing expiry
+and erasure procedures retain ownership of session and replay rows, with
+bounded expired-only cleanup for the public proof and pending rows.
 See [the T22A record](t22a-deciding-transaction-verification.md).

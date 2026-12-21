@@ -1346,7 +1346,7 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 | Section                         | Requirement                                                                                                                                                  |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ID/title                        | T22A - Recheck Fresh Action Authority in the Deciding Transaction. Status: In progress. C01 remains open.                                                    |
+| ID/title                        | T22A - Recheck Fresh Action Authority in the Deciding Transaction. Status: Ordinary SQL consumers integrated in disposable mode; C01 remains open.                                                    |
 | Objective                       | Prevent stale grant/session/deadline authority from surviving lock waits or being reduced to booleans.                                                       |
 | Scope                           | Existing actionproof/Step-up consumers and immutable earned bindings; final live primary-SQL policy/session/target/version checks and global lock order.     |
 | Explicit out of scope           | Generic proof widening, admin/legal scope downgrade, consumed-grant reconstruction, nested transaction shortcuts or external delivery under account locks.   |
@@ -1361,6 +1361,15 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 | Browser/accessibility tests     | T22A-B01: N/A for deciding transaction; T38C/T30A exercise stale-dialog/uncertain mutation without replay.                                                   |
 | Documentation updates           | T22A-D01: enumerate consumer ownership and global lock order in policy/data/API; link deletion-specific T30A remediation.                                    |
 | Completion criteria             | T22A-C01: GATE01/GATE02, CP02 review and real blocked-lock negative evidence at each applicable consumer.                                                    |
+
+**Continued T22A integration.** The explicitly authorized disposable ordinary SQL
+scope includes native UV and TOTP Step-up, scoped proof spends, password and key
+mutations, first/additional passkey enrollment, MFA setup/verification/disable and
+primary contact change/removal. See the [source-bound verification record](../../docs/t22a-deciding-transaction-verification.md).
+Completion requires the remaining applicable acceptance evidence. T23A owns the
+actual repair-barrier state/hook; T28A and T30A own production issuance/deletion.
+T27 enforcement, T41C blocking, CP03 hardware restrictions and independent
+acceptance remain in force.
 
 ### T23
 

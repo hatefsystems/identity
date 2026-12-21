@@ -365,45 +365,55 @@ func (s *Service) challenge(ctx context.Context, sess session.Session, secret, c
 		return "", time.Time{}, ErrUnauthorized
 	}
 	var destination, contactBinding string
-	err = s.decision(ctx, sess, deadline, false, func(ctx context.Context, tx pgx.Tx) error {
-		var authority username.GuardAuthority
-		if purpose == contactcode.PurposeMFAEnrollment {
-			authority, err = s.policy.Guard(ctx, tx)
-			if err != nil {
-				return ErrUnavailable
+	check := func(ctx context.Context) error {
+		return s.decision(ctx, sess, deadline, false, func(ctx context.Context, tx pgx.Tx) error {
+			var authority username.GuardAuthority
+			if purpose == contactcode.PurposeMFAEnrollment {
+				authority, err = s.policy.Guard(ctx, tx)
+				if err != nil {
+					return ErrUnavailable
+				}
 			}
-		}
-		binding, err := s.locked(ctx, tx, sess)
-		if err != nil {
-			return err
-		}
-		q := s.deps.Queries.WithTx(tx)
-		// Also reject an unversioned password replacement during verification.
-		current, err := q.GetUserByID(ctx, binding.AccountID)
-		if err != nil || current.PasswordHash == nil || *current.PasswordHash != *u.PasswordHash {
-			return ErrUnauthorized
-		}
-		if (purpose == contactcode.PurposeFirstPasskey || purpose == contactcode.PurposeMFAEnrollment) && !password.SupportedHash(*current.PasswordHash) {
-			return ErrUnauthorized
-		}
-		if purpose == contactcode.PurposeMFAEnrollment {
-			if _, err := s.mfaEnrollmentCurrent(ctx, tx, sess, authority); err != nil {
+			binding, err := s.locked(ctx, tx, sess)
+			if err != nil {
 				return err
 			}
-		}
-		e, err := s.contact(ctx, q, binding, channel)
-		if err != nil {
-			return err
-		}
-		mac, err := s.bindParent(ctx, q, sess, binding.AccountID, "", deadline, s.contactBindingFor(binding, purpose, channel, *e))
-		if err != nil {
-			return err
-		}
-		destination, contactBinding = e.Destination, hex.EncodeToString(mac)
-		return nil
-	})
+			q := s.deps.Queries.WithTx(tx)
+			// Also reject an unversioned password replacement during verification.
+			current, err := q.GetUserByID(ctx, binding.AccountID)
+			if err != nil || current.PasswordHash == nil || *current.PasswordHash != *u.PasswordHash {
+				return ErrUnauthorized
+			}
+			if (purpose == contactcode.PurposeFirstPasskey || purpose == contactcode.PurposeMFAEnrollment) && !password.SupportedHash(*current.PasswordHash) {
+				return ErrUnauthorized
+			}
+			if purpose == contactcode.PurposeMFAEnrollment {
+				if _, err := s.mfaEnrollmentCurrent(ctx, tx, sess, authority); err != nil {
+					return err
+				}
+			}
+			e, err := s.contact(ctx, q, binding, channel)
+			if err != nil {
+				return err
+			}
+			mac, err := s.bindParent(ctx, q, sess, binding.AccountID, "", deadline, s.contactBindingFor(binding, purpose, channel, *e))
+			if err != nil {
+				return err
+			}
+			currentMAC := hex.EncodeToString(mac)
+			if destination != "" && (destination != e.Destination || !hmac.Equal([]byte(contactBinding), []byte(currentMAC))) {
+				return ErrUnauthorized
+			}
+			destination, contactBinding = e.Destination, currentMAC
+			return nil
+		})
+	}
+	err = check(ctx)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if s.deps.Primary != nil {
+		return s.deps.Codes.RequestBoundActionChecked(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline, check)
 	}
 	return s.deps.Codes.RequestBoundAction(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline)
 }

@@ -309,7 +309,7 @@ func (s *Service) RequestMFAEnrollment(ctx context.Context, binding DeletionBind
 }
 
 func (s *Service) requestAction(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string) (string, time.Time, error) {
-	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, time.Time{})
+	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, time.Time{}, nil)
 }
 
 // RequestBoundAction preserves the coordinator's original password/session
@@ -320,7 +320,16 @@ func (s *Service) RequestBoundAction(ctx context.Context, binding DeletionBindin
 	if deadline.IsZero() {
 		return "", time.Time{}, ErrInvalid
 	}
-	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline)
+	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline, nil)
+}
+
+// RequestBoundActionChecked reserves admission before the final session and
+// contact check. The callback runs outside provider work and account locks.
+func (s *Service) RequestBoundActionChecked(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string, deadline time.Time, check func(context.Context) error) (string, time.Time, error) {
+	if deadline.IsZero() || check == nil {
+		return "", time.Time{}, ErrInvalid
+	}
+	return s.requestActionBefore(ctx, binding, purpose, channel, destination, contactBinding, sourceIP, deadline, check)
 }
 
 // ActionChallengeTTL exposes the existing purpose/channel ceiling, never a new TTL.
@@ -328,7 +337,7 @@ func (s *Service) ActionChallengeTTL(purpose, channel string) time.Duration {
 	return s.actionChallengeTTL(purpose, channel)
 }
 
-func (s *Service) requestActionBefore(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string, deadline time.Time) (string, time.Time, error) {
+func (s *Service) requestActionBefore(ctx context.Context, binding DeletionBinding, purpose, channel, destination, contactBinding, sourceIP string, deadline time.Time, check func(context.Context) error) (string, time.Time, error) {
 	ttl := s.actionChallengeTTL(purpose, channel)
 	if ttl <= 0 {
 		return "", time.Time{}, ErrDisabled
@@ -374,6 +383,7 @@ func (s *Service) requestActionBefore(ctx context.Context, binding DeletionBindi
 	if deadline.IsZero() {
 		deadline = now.Add(ttl)
 	}
+	original := deadline
 	deadline = minTime(deadline, now.Add(ttl)).UTC().Truncate(time.Millisecond)
 	if !now.Before(deadline) {
 		return "", time.Time{}, ErrNoActiveCode
@@ -382,6 +392,14 @@ func (s *Service) requestActionBefore(ctx context.Context, binding DeletionBindi
 	rec.CodeHash = s.hashCode(rec, code)
 	if err := s.store.Reserve(ctx, rec, budgets, lockKey, s.cfg.MaxPending); err != nil {
 		return "", time.Time{}, safeError(err)
+	}
+	if check != nil {
+		if !rec.ExpiresAt.Equal(original) {
+			return "", time.Time{}, ErrInvalid
+		}
+		if err := check(ctx); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	if channel == ChannelSMS {
 		switch purpose {

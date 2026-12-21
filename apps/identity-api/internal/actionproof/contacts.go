@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -34,14 +35,15 @@ var (
 // ContactAuthorization is frozen authority after single-use SQL consumption.
 // It is neither a Step-up grant nor new-destination ownership evidence.
 type ContactAuthorization struct {
-	Action      string
-	Target      string
-	Channel     string
-	EvidenceMAC []byte
-	SessionID   string
-	DPoPJKT     string
-	AuthVersion int64
-	ExpiresAt   time.Time
+	Action       string
+	Target       string
+	Channel      string
+	EvidenceMAC  []byte
+	SessionID    string
+	DPoPJKT      string
+	AuthVersion  int64
+	ExpiresAt    time.Time
+	SourceDigest [32]byte
 }
 
 // NewContacts retains bounded SQL/code readers when issuance is disabled. The
@@ -213,7 +215,7 @@ func (s *Service) ContactChallenge(ctx context.Context, sess session.Session, se
 				if err != nil {
 					return err
 				}
-				authorization = ContactAuthorization{action, target, channel, mac, binding.SessionID, binding.JKT, binding.AuthVersion, deadline}
+				authorization = ContactAuthorization{Action: action, Target: target, Channel: channel, EvidenceMAC: mac, SessionID: binding.SessionID, DPoPJKT: binding.JKT, AuthVersion: binding.AuthVersion, ExpiresAt: deadline}
 			}
 			return s.checkContactAuthorization(ctx, tx, sess, binding, authorization)
 		})
@@ -263,7 +265,7 @@ func (s *Service) ContactVerify(ctx context.Context, sess session.Session, chall
 		if err != nil || rec.AccountID != binding.AccountID || rec.Purpose != action || rec.Action != action {
 			return ErrUnauthorized
 		}
-		auth := ContactAuthorization{action, rec.Target, rec.Channel, mac, rec.SessionID, rec.JKT, rec.AuthVersion, rec.ExpiresAt}
+		auth := ContactAuthorization{Action: action, Target: rec.Target, Channel: rec.Channel, EvidenceMAC: mac, SessionID: rec.SessionID, DPoPJKT: rec.JKT, AuthVersion: rec.AuthVersion, ExpiresAt: rec.ExpiresAt}
 		if err := s.checkContactAuthorization(ctx, tx, sess, binding, auth); err != nil {
 			return err
 		}
@@ -336,7 +338,7 @@ func (s *Service) ConsumeContactStartTx(ctx context.Context, tx pgx.Tx, sess ses
 	if !expiry.Valid || expiry.InfinityModifier != 0 {
 		return ContactAuthorization{}, ErrInvalid
 	}
-	auth := ContactAuthorization{action, target, channel, append([]byte(nil), mac...), binding.SessionID, binding.JKT, binding.AuthVersion, expiry.Time}
+	auth := ContactAuthorization{Action: action, Target: target, Channel: channel, EvidenceMAC: append([]byte(nil), mac...), SessionID: binding.SessionID, DPoPJKT: binding.JKT, AuthVersion: binding.AuthVersion, ExpiresAt: expiry.Time}
 	if err := s.checkContactAuthorization(ctx, tx, sess, binding, auth); err != nil {
 		return ContactAuthorization{}, err
 	}
@@ -363,6 +365,12 @@ func (s *Service) ConsumeContactStartTx(ctx context.Context, tx pgx.Tx, sess ses
 	if err := checkDeadline(ctx, tx, sess, auth.ExpiresAt); err != nil {
 		return ContactAuthorization{}, authorityError(err)
 	}
+	if err := recordScopedSpend(ctx, tx, sess, action, target, digest, auth.ExpiresAt); err != nil {
+		return ContactAuthorization{}, err
+	}
+	if sess.SQLSource() != uuid.Nil {
+		auth.SourceDigest = digest
+	}
 	return auth, nil
 }
 
@@ -380,6 +388,9 @@ func (s *Service) ValidateContactTx(ctx context.Context, tx pgx.Tx, sess session
 		return err
 	}
 	if err := s.checkContactAuthorization(ctx, tx, sess, binding, auth); err != nil {
+		return err
+	}
+	if err := validateScopedSpend(ctx, tx, sess, auth.Action, auth.Target, auth.SourceDigest, auth.ExpiresAt); err != nil {
 		return err
 	}
 	return authorityError(checkDeadline(ctx, tx, sess, auth.ExpiresAt))
