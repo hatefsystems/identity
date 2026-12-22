@@ -391,6 +391,26 @@ passed the full `web:test-csp-browser` command in both locales and removed the
 owned container. This diagnostic did not reproduce the hosted timeout. A new
 hosted run must exercise the full Dockerfile and original CSP assertions.
 
+The follow-up CSP review identified a deterministic readiness-order defect in
+the shared appearance helper. It could open a native disclosure before React
+hydrated the SSR-disabled controls, and the prior optional-chain predicate
+accepted a missing select. The corrected helper waits for the exact enabled
+language control before opening the disclosure, then waits for the exact
+enabled appearance control using bounded DOM polling instead of animation
+frames. It retains the existing timeout, single Server Action, cookie, draft,
+navigation and API-replay assertions. Public appearance failures report only
+the locale, mode, OS preference and bounded error counts.
+
+The delayed-hydration regression failed against the original helper and passed
+against the correction. The focused browser-localization and portal-harness
+policy suites passed 224 tests with zero failures or skips. Ten real-browser
+stress observations and four delayed-script probes against the previously
+built local runtime image completed their appearance checks. The stress run's
+Docker stop timed out during a concurrent image build; its owned container was
+confirmed absent. The delayed-script probes completed teardown. These probes
+did not reproduce the exact hosted timeout. Full hosted CSP and Compose
+verification remain required on the corrected revision.
+
 ### Acceptance review and follow-up corrections
 
 Review of the actual SQL password writer identified a method-dispatch defect:

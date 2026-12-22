@@ -600,16 +600,19 @@ test('public storage comparisons allow only explicit preference lifetime renewal
 });
 
 test('real Appearance helper saves all six choice/OS combinations in both locales and restores disclosure without API replay', async () => {
-  const fixture = ({ locale, os, open, initial, clearDraft = false, apiReplay = false }) => {
+  const fixture = ({ locale, os, open, initial, clearDraft = false, apiReplay = false, delayedHydration = false }) => {
     const listeners = new Set();
     const requests = [];
     const details = { open };
-    const control = { value: initial, disabled: false };
+    const control = { value: initial, disabled: delayedHydration };
+    const language = { disabled: delayedHydration };
+    let languageMounted = !delayedHydration;
     const input = { value: 'PRIVATE-FIXTURE-DRAFT', isConnected: true, checkVisibility: () => true };
     const root = { theme: initial, lang: locale, getAttribute: (name) => name === 'data-theme' ? root.theme : root.lang,
       classList: { contains: () => root.theme === 'dark' || (root.theme === 'system' && os === 'dark') } };
     const document = { documentElement: root, fonts: { ready: Promise.resolve() },
-      querySelector: () => control, querySelectorAll: () => [input], getAnimations: () => [] };
+      querySelector: (selector) => selector.endsWith('"-language"]') ? (languageMounted ? language : null) : control,
+      querySelectorAll: () => [input], getAnimations: () => [] };
     const realm = { document, crypto: { randomUUID: () => 'owned-theme-document' },
       matchMedia: () => ({ matches: os === 'dark' }),
       getComputedStyle: () => ({ colorScheme: root.classList.contains('dark') ? 'dark' : 'light' }),
@@ -620,11 +623,23 @@ test('real Appearance helper saves all six choice/OS combinations in both locale
       url: () => url, on: (_event, callback) => listeners.add(callback), off: (_event, callback) => listeners.delete(callback),
       locator: (selector) => selector === 'html' ? { getAttribute: async (name) => root.getAttribute(name) }
         : selector.endsWith('details') ? { evaluate: async (callback) => evaluate(callback, undefined, details) }
-          : { click: async () => { details.open = !details.open; } },
+          : { click: async () => { assert(!language.disabled, 'Disclosure opened before hydration'); details.open = !details.open; } },
       context: () => ({ cookies: async () => [{ name: '__Host-hatef-ui', value: `2~${locale}~auto~UTC~${root.theme}`,
         secure: true, httpOnly: true, sameSite: 'Lax', path: '/', domain: 'localhost' }] }),
       evaluate: async (callback, argument) => structuredClone(await evaluate(callback, argument)),
-      waitForFunction: async (callback, argument) => { assert(await evaluate(callback, argument)); },
+      waitForFunction: async (callback, argument, options) => {
+        if (typeof argument === 'string' && argument.endsWith('"-language"]')) {
+          assert.equal(options?.polling, 100);
+          if (language.disabled) {
+            assert.equal(await evaluate(callback, argument), false);
+            languageMounted = true;
+            assert.equal(await evaluate(callback, argument), false);
+            assert.equal(details.open, open);
+            language.disabled = control.disabled = false;
+          }
+        }
+        assert(await evaluate(callback, argument));
+      },
       getByRole: (role, options) => {
         assert.equal(role, 'combobox'); assert.equal(options.name, locale === 'en' ? 'Appearance' : 'ظاهر'); assert(options.exact);
         return { waitFor: async () => {}, inputValue: async () => control.value, selectOption: async (theme) => {
@@ -655,6 +670,12 @@ test('real Appearance helper saves all six choice/OS combinations in both locale
     await assert.rejects(setBrowserTheme(current.page, 'dark'), /(?:cleared a draft|replayed API work)/);
     assert.equal(current.details.open, false);
     assert.equal(current.listeners.size, 0);
+  }
+  for (const locale of ['en', 'fa-IR']) {
+    const current = fixture({ locale, os: 'light', open: false, initial: 'system', delayedHydration: true });
+    await setBrowserTheme(current.page, 'dark');
+    assert.equal(current.requests.length, 1);
+    assert.equal(current.details.open, false);
   }
   await assert.rejects(setBrowserTheme({}, '../dark'), /Unsupported browser theme/);
 });
