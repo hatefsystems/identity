@@ -1344,35 +1344,36 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 
 ### T22A
 
-| Section                         | Requirement                                                                                                                                                  |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ID/title                        | T22A - Recheck Fresh Action Authority in the Deciding Transaction. Status: Ordinary SQL consumers integrated in disposable mode; C01 remains open.                                                    |
-| Objective                       | Prevent stale grant/session/deadline authority from surviving lock waits or being reduced to booleans.                                                       |
-| Scope                           | Existing actionproof/Step-up consumers and immutable earned bindings; final live primary-SQL policy/session/target/version checks and global lock order.     |
-| Explicit out of scope           | Generic proof widening, admin/legal scope downgrade, consumed-grant reconstruction, nested transaction shortcuts or external delivery under account locks.   |
-| Dependencies                    | T22, T17A, T16A.                                                                                                                                             |
-| Security invariants             | SEC04, SEC07, SEC09, SEC10, SEC11.                                                                                                                           |
-| Authorization requirements      | Preserve exact earned evidence IDs/deadlines until caller-owned deciding transaction and recheck after every applicable lock wait; GATE02.                   |
-| Functional acceptance           | T22A-F01: proof consumption and matching mutation/version/intents commit atomically; no-op semantics remain operation-specific and truthful.                 |
-| Security acceptance             | T22A-S01: expired/revoked session/grant, changed target/policy/contact/barrier and wrong JKT cannot commit even when admitted before waiting.                |
-| Unit tests                      | T22A-U01: complete binding propagation and minimum deadline comparisons include expiry exactly at equality.                                                  |
-| Database/HTTP integration tests | T22A-I01: real sensitive consumers prove exact live session/evidence consumption with final SQL checks; denied action leaves no mutation/intent.             |
-| Concurrency/failure tests       | T22A-X01: forced lock-wait expiry/revocation, multi-lock order probes and unknown commit never restore spent authority or deadlock via reversed acquisition. |
-| Browser/accessibility tests     | T22A-B01: N/A for deciding transaction; T38C/T30A exercise stale-dialog/uncertain mutation without replay.                                                   |
-| Documentation updates           | T22A-D01: enumerate consumer ownership and global lock order in policy/data/API; link deletion-specific T30A remediation.                                    |
-| Completion criteria             | T22A-C01: GATE01/GATE02, CP02 review and real blocked-lock negative evidence at each applicable consumer.                                                    |
+| Section                         | Requirement                                                                                                                                                    |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ID/title                        | T22A - Recheck Fresh Action Authority in the Deciding Transaction. Status: Technically accepted in disposable mode for limited T23A handoff; C01 remains open. |
+| Objective                       | Prevent stale grant/session/deadline authority from surviving lock waits or being reduced to booleans.                                                         |
+| Scope                           | Existing actionproof/Step-up consumers and immutable earned bindings; final live primary-SQL policy/session/target/version checks and global lock order.       |
+| Explicit out of scope           | Generic proof widening, admin/legal scope downgrade, consumed-grant reconstruction, nested transaction shortcuts or external delivery under account locks.     |
+| Dependencies                    | T22, T17A, T16A.                                                                                                                                               |
+| Security invariants             | SEC04, SEC07, SEC09, SEC10, SEC11.                                                                                                                             |
+| Authorization requirements      | Preserve exact earned evidence IDs/deadlines until caller-owned deciding transaction and recheck after every applicable lock wait; GATE02.                     |
+| Functional acceptance           | T22A-F01: proof consumption and matching mutation/version/intents commit atomically; no-op semantics remain operation-specific and truthful.                   |
+| Security acceptance             | T22A-S01: expired/revoked session/grant, changed target/policy/contact/barrier and wrong JKT cannot commit even when admitted before waiting.                  |
+| Unit tests                      | T22A-U01: complete binding propagation and minimum deadline comparisons include expiry exactly at equality.                                                    |
+| Database/HTTP integration tests | T22A-I01: real sensitive consumers prove exact live session/evidence consumption with final SQL checks; denied action leaves no mutation/intent.               |
+| Concurrency/failure tests       | T22A-X01: forced lock-wait expiry/revocation, multi-lock order probes and unknown commit never restore spent authority or deadlock via reversed acquisition.   |
+| Browser/accessibility tests     | T22A-B01: N/A for deciding transaction; T38C/T30A exercise stale-dialog/uncertain mutation without replay.                                                     |
+| Documentation updates           | T22A-D01: enumerate consumer ownership and global lock order in policy/data/API; link deletion-specific T30A remediation.                                      |
+| Completion criteria             | T22A-C01: GATE01/GATE02, CP02 review and real blocked-lock negative evidence at each applicable consumer.                                                      |
 
 **Continued T22A integration.** The explicitly authorized disposable ordinary SQL
 scope includes native UV and TOTP Step-up, scoped proof spends, password and key
 mutations, first/additional passkey enrollment, MFA setup/verification/disable and
 primary contact change/removal. See the [source-bound verification record](../../docs/t22a-deciding-transaction-verification.md).
-The continued review corrected native UV password authorization and expanded
-the blocked-lock coverage for scoped password change, UV phone change and TOTP
-earning after its durable burn. Run `50732468988` passed the expanded retention
-and SQL/browser inventories, with frontend CSP failure and dependent Compose
-skip. Completion requires final applicable source-bound evidence and independent
-review. T23A owns the actual repair-barrier state/hook. T28A and T30A own
-production issuance/deletion.
+Run `51052210173` on `db34776b0b06926b72ef2b6422b1ce45e0590001` passed all 34
+applicable hosted jobs, including the corrected frontend CSP browser gate and
+dependent full-stack Compose smoke gate. Independent final-source review found
+zero in-scope defects and granted scoped technical acceptance for a limited
+development handoff so T23A may start. T22A-C01 remains open pending T23A
+durable repair-barrier enforcement, upstream C01 closures and independent gates.
+T23A owns the actual repair-barrier state/hook. T27A, T28A and T30A own primary
+email unlink, recovery-code issuance and deletion initiation.
 T27 enforcement, T41C blocking, CP03 hardware restrictions and independent
 acceptance remain in force.
 

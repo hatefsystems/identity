@@ -466,3 +466,121 @@ T28B/C and T29 restricted recovery, T30A deletion, T27A recovery cooldown and
 T41C/CP05 activation remain with the corresponding owners. Independent physical
 authenticator, provider receipt, localization, security and deployment acceptance
 retain their separate evidence requirements.
+
+### Final hosted verification and independent security review — 2026-12-23
+
+[Identity API run 51052210173](https://github.com/hatefsystems/identity/actions/runs/51052210173),
+attempt 1 (`workflow_dispatch` on `t22a`), completed with `conclusion: success`
+across all 34 applicable hosted jobs and the expected task-branch skip of
+`Publish release images` (`157643756200`). Its checked-out revision was
+`db34776b0b06926b72ef2b6422b1ce45e0590001`. Independent recomputation on the
+clean checkout reproduced the exact 1,163-file source digest
+`52cc26248f2579f6506d973c0395a58d6cd7f9829b403fbaa8039cb418db27f6` recorded in
+`acceptance-inputs-51052210173-1`, `acceptance-api`, `integration-aggregate`,
+`security-race-aggregate`, `portal-browser-evidence`, `geography-browser-evidence`
+and `registration-browser-evidence`, and `admin-browser-aggregate` recorded the
+clean `db34776b0b06926b72ef2b6422b1ce45e0590001` worktree identity. All three
+generated trees matched both `acceptance-inputs-51052210173-1` and the clean
+repository tree (`apps/identity-api/internal/db`: 36 files,
+`c95ea47d22bb415413d30b45ee46a9f2d6b385053f3840746fe7ef075c6e9bf0`;
+`libs/schemas/gen/go`: 4 files,
+`75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a`;
+`libs/schemas/gen/ts`: 3 files,
+`c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50`). The
+checksum-bound `acceptance-api` archive recomputed to
+`f41aaa10ead7d108e4602ec41a0112c37fc000cc838b0031c5d9336650e7f81f` for image
+`sha256:4b7d2251377c6edc668348b655ce887a6a9eec85f794317fecc8f902a406c03d`.
+
+| Hosted gate                                                       | Job / artifact                                                                                                                                 | Final-source result on `db34776b0b06926b72ef2b6422b1ce45e0590001`                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source-bound inputs and Go quality                                | `acceptance-inputs`, `quality` (`157626906449`)                                                                                                | Passed: double codegen reproducibility, unit tests, unit `-race`, `go vet`, integration-tagged `go vet`, `golangci-lint` v2.12.2 with and without `-tags=integration`, `sqlc-vet`, `schemas:lint`, all API/admin/worker builds, non-root API image and credential-free maintenance smoke.                                                                                                                                                                                                                           |
+| Eight integration suites and aggregate                            | `integration-cell` (8), `security-db` (`157643756178`)                                                                                         | Passed: 32 packages, 15,075 tests, 0 failures, 0 skips, `cleanup.completed: true` (`test-admin-integration` 2,324; `test-geography-integration` 68; `test-grpc-integration` 700; `test-legal-workflow-integration` 2,010; `test-lifecycle-integration` 398; `test-portal-integration` 5,077; `test-retention-integration` 355; `test-security-db` 4,143).                                                                                                                                                           |
+| Fourteen owned-service race cells and aggregate                   | `race-cell` (14), `security-race` (`157643756176`)                                                                                             | Passed: 14 packages, 1,621 tests, 0 failures, 0 skips, `cleanup.completed: true` (Go `1.26.2`, Linux `amd64`, `CGO_ENABLED=1`, GCC `13.3.0`, `-race`).                                                                                                                                                                                                                                                                                                                                                              |
+| Frontend, standalone image and browser CSP                        | `frontend` (`157626906570`), `auth-browser-evidence`                                                                                           | Passed: CI release/container policy tests, web/UI lint (`--max-warnings=0`), UI/web typechecks, coverage suites, production Next build, non-root web image and `web:test-csp-browser` across `en` and `fa-IR` (52 evidence files).                                                                                                                                                                                                                                                                                  |
+| Portal, T22A HTTP race, privileged faults and SQL session browser | `portal-browser` (`157634998702`), `portal-browser-evidence`                                                                                   | Passed: production Redis route-closure verification, `web:test-portal-browser` (16 checks per locale in `en` and `fa-IR`), `t22a-decisions.mjs` HTTP `-race` contention matrix, `identity-api:test-privileged-faults`, `web:test-privileged-browser` (4 checks across `en` and `fa-IR`), and `sql-session-browser.mjs` (`actions` and `maintenance` in `en` and `fa-IR`, including passkey-only native UV password add and non-MFA password login, plus owned SMTP and SMS.ir fixtures), all `teardown: completed`. |
+| Admin, geography and registration browsers                        | `admin-browser` (2), `admin-browser-inventory` (`157643756173`), `geography-browser` (`157634998693`), `registration-browser` (`157634998691`) | Passed: admin `en` and `fa-IR` (29 checks and 70 layouts per locale), geography `en` and `fa-IR` (22 checks, 0 skips), and registration `en` and `fa-IR` on `acceptance-api` `sha256:4b7d2251377c6edc668348b655ce887a6a9eec85f794317fecc8f902a406c03d` (36 checks, 0 skips), all `teardown: completed`.                                                                                                                                                                                                             |
+| Full-stack Compose smoke and release gate                         | `compose-smoke` (`157634998679`), `publish` (`157643756200`)                                                                                   | `compose-smoke` passed (`docker compose build`, `smoke-compose.mjs` and `smoke-registration-config.mjs`). `publish` skipped as expected on task branch `t22a`.                                                                                                                                                                                                                                                                                                                                                      |
+
+#### Independent security review findings and downstream ownership
+
+Independent final-source inspection covered migration 28
+(`db/migrations/00028_ordinary_action_ceremonies.sql:1-24`), role grants and
+runtime privilege probes (`db/roles/session_actions.sql:1-22`,
+`internal/session/sql_privileges.go:64-156`), parent resolution and non-renewing
+action locks (`internal/session/action.go:25-189`,
+`internal/server/sql_sessions.go:97-204`), production Redis route closures
+(`internal/server/redis_closure.go:15-62`), TOTP and native UV Step-up earning,
+spending and pending validation (`internal/stepup/sql.go:53-245`,
+`internal/stepup/sql_grant.go:62-212`, `internal/stepup/sql_uv.go:27-203`,
+`internal/stepup/sql_pending.go:19-108`), WebAuthn assertion/key/registration
+consumers (`internal/webauthn/action_sql.go:29-244`,
+`internal/webauthn/keys_sql.go:44-192`,
+`internal/webauthn/registration_sql.go:52-352`), MFA maintenance
+(`internal/mfa/sql_maintenance.go:47-420`), password mutations
+(`internal/passwordmanager/service.go:121-392`), scoped proof issuance/spending
+(`internal/actionproof/sql_authority.go:44-322`) and contact maintenance
+(`internal/contactmanager/service.go:235-1017`):
+
+1. **Confirmed in-scope defects:** None. Every implemented ordinary SQL action
+   consumer acquires locks in the cycle-free CP02 order (`username` guard ->
+   `session_auth` policy shared lock -> per-account advisory lock and `users FOR
+   UPDATE` -> `browser_session FOR UPDATE` -> deterministic per-account child
+   locks), re-resolves live ordinary session, DPoP JKT, `auth_version`, factor
+   generation and verified-contact state after lock waits without renewing
+   activity, spends single-use Step-up or scoped-proof capabilities atomically
+   with the mutation or pending start, enforces primary-SQL exclusive deadlines
+   after mandatory security/lifecycle intent writes via
+   `CheckDecisionDeadlineTx`, and returns `503 outcome_unknown` without releasing
+   capabilities or refreshing cookies on `ErrSQLCommitUnknown`.
+2. **Non-blocking read-path observation:** In
+   `internal/contactmanager/service.go:408-428`, `Read` (`GET
+   /api/v1/users/me/contacts`) runs behind `sqlAction` admission (which already
+   returns `401`/`403` for missing or ineligible sessions), then re-locks and
+   rechecks the parent inside `s.transaction`; if the parent is revoked during
+   that narrow read lock wait, lines `426-428` collapse the returned
+   `ErrUnauthorized` into `ErrUnavailable` (`503 temporarily_unavailable`
+   instead of `403`). Access remains fail-closed with zero contact disclosure,
+   zero state mutation and zero session renewal, and no Step-up or actionproof
+   mutation consumer is affected.
+3. **Downstream-owned requirements (not T22A defects):**
+   - `T23A`: durable SQL post-recovery repair-barrier state, `FreshLoginHookTx`
+     registration (`internal/session/sql_authority.go:48-49,509-514`), and
+     rejecting repair-barrier sessions across normal session, token, Step-up and
+     ordinary action routes (`SEC07` / `T22A-S01`).
+   - `T27A`: transactional primary email replacement/unlink rules with live
+     username login and old-destination security notice intents (while `T27`
+     continues to refuse present primary email removal with `409
+     email_removal_unavailable` and `T41C` stays blocked).
+   - `T28A` (with `T28B`, `T28C` and `T29`): single-transaction recovery-code
+     generation/status and restricted recovery redemption/repair routes, which
+     remain unmounted on SQL sessions and closed in `NewRedis`.
+   - `T30A` (with `T30B`): single-transaction `DELETE /api/v1/users/me`
+     self-service deletion initiation consuming `ConsumeDeletionSQLTx`, legal
+     hold refusal and deletion reclaim, which remain unmounted on SQL sessions
+     and closed in `NewRedis`.
+
+#### Technical acceptance determination and limited T23A development handoff
+
+T22A receives **scoped technical acceptance of the disposable ordinary SQL
+action foundation** on revision `db34776b0b06926b72ef2b6422b1ce45e0590001`. Full
+`T22A-C01` completion remains **OPEN** because full `SEC07` / `T22A-S01`
+acceptance explicitly depends on the durable post-recovery repair barrier owned
+by `T23A`, alongside open upstream criteria (`T16A-C01`, `T21A-C01`, `T22-C01`,
+`T23-C01`, `T17A-C01`) and independent manual/deployment gates (`G02`–`G14`).
+
+Branch `t22a` is ready for pull-request review and a **limited development
+handoff authorizing `T23A` to start** against the T22A deciding-transaction
+interfaces, subject to these non-waiver conditions:
+
+- `T22A-C01`, `T16A-C01`, `T21A-C01`, `T22-C01`, `T23-C01` and `T17A-C01` remain
+  open; no acceptance requirement is waived.
+- `T23A` must wire the durable repair barrier into SQL session and ordinary
+  action resolution and provide blocked-lock and negative route-admission
+  evidence proving repair-barrier sessions cannot enter normal action routes
+  before `T22A-C01` and `T23A-C01` can close.
+- `T22A_DISPOSABLE_ACTIONS` remains confined to isolated `APP_ENV=test`
+  verification with database-fenced configuration fingerprints; production
+  ordinary SQL action authority is not activated.
+- `T27` present-email-removal refusal, `T41C` runtime notification blocking,
+  CP03 privileged hardware restrictions, empty hardware allowlists and
+  `redisbrowserregression` container exclusion remain strictly enforced.

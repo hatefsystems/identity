@@ -1850,9 +1850,14 @@ additional passkeys, MFA setup/verify/disable, contact ownership and removal,
 blocked-lock revocation/expiry, replica contention and lost COMMIT acknowledgements.
 The inventory includes native UV password mutations on accounts without MFA,
 scoped password-change SID revocation, and TOTP earning after a committed burn
-with a real SID or policy wait. The previous exact-source run passed retention
-and all eight integration and fourteen race cells. Its frontend CSP timeout
-left the dependent Compose gate unverified.
+with a real SID or policy wait. [Identity API run 51052210173](https://github.com/hatefsystems/identity/actions/runs/51052210173)
+on revision `db34776b0b06926b72ef2b6422b1ce45e0590001` passed all 34 applicable
+hosted jobs (with release publication skipped as expected on `t22a`), including
+all eight integration suites (15,075 tests), all fourteen package race cells
+(1,621 tests), the corrected standalone web image and production-browser CSP
+gate (`web:test-csp-browser` across `en` and `fa-IR`), the dependent full-stack
+Compose smoke gate (`compose-smoke`), and all admin, geography, registration,
+privileged and portal browser suites with verified teardown.
 SQL session browser acceptance exercises the untagged production API binary in
 both locales with synthetic authenticators and owned SMTP and SMS.ir contract
 fixtures. Each maintenance locale retains the actual contact quotas and verifies
@@ -1861,7 +1866,11 @@ independent.
 The historical `redisbrowserregression` build stays excluded from images and
 cannot supply production-binary acceptance.
 
-The exact-source results and remaining dependency gates are recorded in
-[the T22A record](t22a-deciding-transaction-verification.md). T22A-C01 remains
-open until the applicable source-bound acceptance and independent review are
-complete; T23A must provide actual repair-barrier enforcement.
+Independent final-source security review confirmed zero in-scope defects across
+all ordinary SQL action consumers and granted scoped technical acceptance of the
+disposable T22A foundation for a limited development handoff so `T23A` may
+start; see [the T22A record](t22a-deciding-transaction-verification.md).
+`T22A-C01` remains open pending `T23A` durable repair-barrier enforcement,
+upstream `C01` closures and independent manual/deployment gates (`G02`–`G14`),
+while `T27`, `T41C`, CP03 hardware restrictions and production activation gates
+remain unchanged.
