@@ -301,9 +301,11 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 			return ErrUnauthorized
 		}
 		var deadline time.Time
+		var grant session.ActionGrant
 		if s.deps.Primary != nil {
 			if auth.SQLToken != "" {
-				deadline, err = stepup.ConsumeSQLTx(ctx, tx, sess, auth.SQLToken)
+				grant, err = stepup.ConsumeSQLGrantTx(ctx, tx, sess, auth.SQLToken)
+				deadline = grant.Deadline
 			} else {
 				deadline, err = s.deps.Proofs.ConsumePasswordChangeSQLTx(ctx, tx, sess, auth.Proof)
 			}
@@ -331,8 +333,19 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 			return err
 		}
 		if s.deps.Primary != nil {
-			if auth.SQLToken != "" && !state.TOTP {
-				return ErrUnauthorized
+			if auth.SQLToken != "" {
+				switch grant.Method {
+				case session.ActionGrantUV:
+					if state.Passkeys == 0 {
+						return ErrUnauthorized
+					}
+				case session.ActionGrantTOTP:
+					if !state.TOTP {
+						return ErrUnauthorized
+					}
+				default:
+					return ErrUnauthorized
+				}
 			}
 			// Recheck before our own version fence deliberately ends the parent.
 			if err := session.RecheckActionTx(ctx, tx, sess); err != nil {

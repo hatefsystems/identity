@@ -346,3 +346,103 @@ recovery eligibility/cooldown decisions. T16A-C01, T22-C01, T17A-C01, physical
 hardware acceptance, T41C/CP05 and deployed-ingress acceptance remain independent.
 The empty privileged hardware allowlist, T27 gate, ordinary SQL action test-mode
 fence and production Redis route denials remain enforced.
+
+### Hosted lock-matrix and retention evidence — 2026-12-22
+
+[Run 50732468988](https://github.com/hatefsystems/identity/actions/runs/50732468988),
+attempt 1, completed with 32 successful jobs, one failed job and two skipped
+jobs. Its checked-out dispatch revision was
+`93cb296a1469e67e52311265bcc853153e38243d` and source digest was
+`8c9c802cefe093e0c0f50223791484c0a79826e7d35693821c38396882f84394`.
+The source digest was independently recomputed from the clean checkout.
+The manifest and source-bound reports agreed on all generated fingerprints;
+local regeneration reproduced their exact contents.
+
+| Generated tree | Files | SHA-256 |
+| --- | ---: | --- |
+| SQLC | 36 | `c95ea47d22bb415413d30b45ee46a9f2d6b385053f3840746fe7ef075c6e9bf0` |
+| Go protobuf | 4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| TypeScript protobuf | 3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+
+| Gate | Observed result |
+| --- | --- |
+| Quality and source-bound inputs | Passed, including both lint configurations, generated reproducibility, Go builds, API image and maintenance smoke. |
+| Eight integration suites and aggregate | 15,048 results, zero failures or skips, complete teardown. Retention 355, portal 5,050, admin 2,324, security DB 4,143, gRPC 700, legal 2,010, lifecycle 398, geography 68. |
+| Fourteen package race cells and aggregate | 1,621 results, zero failures or skips, complete teardown; Go 1.26.11, Linux amd64 CGO, GCC 13.3.0. |
+| T22A HTTP race matrix | 18 top-level tests, 85 passes, zero failures or skips, complete teardown. All eight completion-revocation variants and corrected migration lineage passed. |
+| Portal, SQL maintenance and privileged browser | Both locales passed with complete teardown, including every listed maintenance journey and owned SMS.ir HTTPS fixture. |
+| Admin browser | Exact English/Persian inventory, 29 checks and 70 layouts per locale, clean revision and completed teardown. |
+| Geography and registration browser | 22 and 36 checks respectively, zero failures or skips, complete teardown. Both locale inventories satisfied. |
+| Frontend | 548 policy tests, UI/web lint, typechecks, tests, build and non-root image build passed. The CSP browser failed. |
+| Compose / publish | Compose skipped due to frontend failure. Publish expected skipped on task branch. |
+
+The registration browser used the manifest's tested API image
+`sha256:49e45d6502a99802c6750b0172f09592ef53d51940b163b6bf2183fd138ad6a1`.
+The downloaded archive's recomputed SHA-256 matched
+`75541062a670f01a0361d4d131227ff5d9bca575467c1fb9363bce4e9223559d`.
+
+The failed frontend job (`156549320810`) timed out at
+`browser-localization.mjs:265` while waiting for enabled preference controls
+during the first English public appearance probe. The frontend source and
+assertions were unchanged by T22A. The local exact Dockerfile build was blocked
+by npm's inherited loopback proxy connection refusal inside the build network.
+A fresh local Nx production build packaged with the same pinned runtime base
+passed the full `web:test-csp-browser` command in both locales and removed the
+owned container. This diagnostic did not reproduce the hosted timeout. A new
+hosted run must exercise the full Dockerfile and original CSP assertions.
+
+### Acceptance review and follow-up corrections
+
+Review of the actual SQL password writer identified a method-dispatch defect:
+it accepted native UV earning but required a TOTP factor at the resulting-state
+check for every SQL Step-up spend. A real passkey-only HTTP password-add probe
+reproduced a 403 after native UV. The correction reads the consumed typed SQL
+grant in the deciding transaction and requires an eligible passkey for UV or
+current TOTP for a TOTP grant, preserving the same operation-specific policy
+as the existing strong-factor route. Scoped proof purposes, the privileged
+hardware contract, original deadlines and atomic one-use consumption retain
+their existing requirements.
+
+The expanded tests also cover native UV password add/change/remove and no-ops,
+scoped password-change revocation while waiting on the original SID, UV phone
+change start revocation, and TOTP earning after the independently committed code
+burn while waiting on the SID or a newly published policy. These complement the
+existing blocked-lock tests for credential generation, contact evidence,
+outbox-bound expiry, contact/MFA/passkey pending operations and scoped proof
+issuance. The exact expected top-level inventory is enforced by
+`t22a-decisions.mjs`.
+The production-binary browser maintenance inventory also adds a passkey-only
+account's native UV password addition and subsequent password login without
+MFA, in both locales. The final hosted evidence must include this journey.
+
+The focused local real PostgreSQL/HTTP race runs used Go 1.26.5 with CGO and
+run-owned services. The first run passed 22 results across three top-level
+tests for UV password actions, maintenance revocation and post-burn TOTP
+earning. The subsequent password run passed 14 results across four top-level
+tests, including the strengthened UV spend/intent assertions, existing TOTP
+password actions, intent rollback and unknown COMMIT. Both reported completed
+teardown with zero failures or skips. The earlier full local experiment was
+interrupted after two existing HTTP cases returned 503 under concurrent local
+load. Its run-owned containers and network were confirmed absent. The focused
+results and final hosted matrix are the applicable verification locations.
+The interrupted experiment provides diagnostic evidence only.
+
+| Criterion | Review disposition |
+| --- | --- |
+| T22A-F01 | Password and passkey mutations, pending starts and completions use caller-owned SQL transactions, including one-use spend, security version and existing intents. The revised UV password regression checks matching spend and intent and operation-specific no-ops. Final hosted verification is required. |
+| T22A-S01 | Existing and added tests exercise wrong JKT, foreign session/target, revoked SID, factor/credential/contact changes, policy publication and original deadline expiry while waiting. Actual SEC07 repair-barrier enforcement remains dependent on T23A. |
+| T22A-U01 | `TestT22AActionEvidence`, `TestT22AActionDeadline`, `TestSQLStepUpFrozenBindings`, `TestSQLStepUpExclusiveDeadline` and pending/proof binding tests cover original evidence, exclusive equality and immutable authority. |
+| T22A-I01 | The disposable restricted-role HTTP paths and the production-binary maintenance browser journeys cover the ordinary action inventory. Final source must pass the complete SQL/HTTP inventory. Closed issuance, repair and deletion writers remain subject to their named downstream tasks. |
+| T22A-X01 | The SQL tests witness blocking backends with `pg_blocking_pids`, exercise replica one-winner consumption, late intent expiry/rollback, opposing actor/target order and lost acknowledgements. Additional TOTP earning tests retain committed burns across a deciding denial. |
+| T22A-B01 | N/A for deciding transactions. Production-binary browser journeys supply end-to-end regression evidence; T38C/T30A retain stale-dialog and uncertain-result UX acceptance. |
+| T22A-D01 | This record and the policy, data and API documents identify the implemented consumers, CP02 lock order, disposable privileges and named downstream boundaries. |
+| T22A-C01 | OPEN. GATE01 requires final source-bound results for every applicable job. GATE02 includes actual barrier enforcement and independent CP02 acceptance. T23A owns the barrier implementation. |
+
+The review preserves the existing GATE02 cookie, exact-origin, DPoP and
+session-intent middleware, primary-time deadline comparison and unknown-COMMIT
+classification. The separate CP03 path continues to require its exact hardware
+evidence and actor/subject ordering. An actual T23A barrier, T28A code issuance,
+T28B/C and T29 restricted recovery, T30A deletion, T27A recovery cooldown and
+T41C/CP05 activation remain with the corresponding owners. Independent physical
+authenticator, provider receipt, localization, security and deployment acceptance
+retain their separate evidence requirements.

@@ -169,8 +169,11 @@ Disposable ordinary SQL actions revalidate the exact admitted session, browser
 key, authentication version, policy, factor generation and original deadlines
 after lock waits. Actual TOTP and native UV Step-up grants and the scoped
 password/contact proofs are spent in the caller-owned transaction. Password and
-key mutations, MFA enrollment/disable and contact maintenance use that authority;
-passkey registration, MFA enrollment and contact change store the immutable
+key mutations, MFA enrollment/disable and contact maintenance use that authority.
+Password mutations preserve the actual Step-up method in the resulting-state
+check. UV requires an eligible passkey, and TOTP requires the current eligible
+TOTP factor. The applicable normal-account policy remains mandatory.
+Passkey registration, MFA enrollment and contact change store the immutable
 spent reference and original bound with their pending operation. Completion
 rechecks that exact reference and consumes the pending operation before the
 final version and intent commit. Present primary email removal stays denied.

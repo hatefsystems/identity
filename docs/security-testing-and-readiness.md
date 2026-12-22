@@ -1848,6 +1848,11 @@ and Redis with the race detector. The expanded inventory covers ordinary UV
 and TOTP earning, scoped proof HTTP issuance and spending, pending first and
 additional passkeys, MFA setup/verify/disable, contact ownership and removal,
 blocked-lock revocation/expiry, replica contention and lost COMMIT acknowledgements.
+The inventory includes native UV password mutations on accounts without MFA,
+scoped password-change SID revocation, and TOTP earning after a committed burn
+with a real SID or policy wait. The previous exact-source run passed retention
+and all eight integration and fourteen race cells. Its frontend CSP timeout
+left the dependent Compose gate unverified.
 SQL session browser acceptance exercises the untagged production API binary in
 both locales with synthetic authenticators and owned SMTP and SMS.ir contract
 fixtures. Each maintenance locale retains the actual contact quotas and verifies

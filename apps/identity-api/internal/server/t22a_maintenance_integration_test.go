@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 )
 
@@ -32,8 +33,19 @@ func (f *t22aFixture) withoutMFA(t *testing.T, credential string) t22aActor {
 	if credential != "password_only" {
 		key = (&realPasswordFixture{realLoginFixture: f.realLoginFixture}).authenticator(t, a)
 	}
-	body := loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})
-	r := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/login", []byte(body), nil, "", false)
+	var r *httptest.ResponseRecorder
+	if credential == "passkey_only" {
+		keys := &realPasswordFixture{realLoginFixture: f.realLoginFixture}
+		r = sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
+		var options protocol.CredentialAssertion
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &options) != nil {
+			t.Fatal("passkey options", r.Code)
+		}
+		r = sqlRequest(t, f.two, f.browser, "POST", "/api/v1/auth/webauthn/login/verify", keys.assertion(t, key, &options, true), nil, "", false)
+	} else {
+		body := loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})
+		r = sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/login", []byte(body), nil, "", false)
+	}
 	if r.Code != 204 || len(r.Result().Cookies()) != 1 {
 		t.Fatal("expected non-MFA SQL login", r.Code)
 	}
@@ -108,6 +120,58 @@ func (f *t22aFixture) stateVersion(t *testing.T, a t22aActor, changed bool) db.U
 		t.Fatal("unexpected deciding version", err, u.AuthVersion, want)
 	}
 	return u
+}
+
+func TestT22AUVPasswordActionsIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	for _, tc := range []struct{ name, credential, operation string }{
+		{"add", "passkey_only", "add"}, {"change", "dual", "change"}, {"remove", "dual", "remove"},
+		{"equal", "dual", "change"}, {"absent", "passkey_only", "remove"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := f.withoutMFA(t, tc.credential)
+			f.earnUV(t, &a, 2)
+			const spends = `SELECT count(*) FROM session_auth.proof_use e JOIN session_auth.proof_use s USING(key,jti_hash)
+				WHERE e.realm='session_auth/stepup/webauthn/earned/v1' AND s.realm='session_auth/stepup/spend/v1'
+				AND s.valid_through=e.valid_through AND s.accepted>=e.accepted AND s.accepted<s.valid_through`
+			var before, after int
+			if err := f.pool.QueryRow(f.ctx, spends).Scan(&before); err != nil {
+				t.Fatal("read UV spend inventory", err)
+			}
+			secret := uuid.NewString()
+			if tc.name == "equal" {
+				secret = a.secret
+			}
+			method, body := "PUT", passwordMutationBody(t, tc.operation, secret)
+			want := &secret
+			if tc.operation == "remove" {
+				method, body, want = "DELETE", "", nil
+			}
+			changed := tc.name != "equal" && tc.name != "absent"
+			r := t22aServe(f.two, f.maintenanceRequest(t, f.two, a, method, passwordPath, body, ""))
+			if r.Code != 204 || (r.Header().Get(session.HeaderAuthInvalidated) == "true") != changed {
+				t.Fatal("native UV password mutation", r.Code)
+			}
+			u := f.stateVersion(t, a, changed)
+			(&realPasswordFixture{realLoginFixture: f.realLoginFixture}).assertState(t, a.realLoginAccount, u.AuthVersion, want)
+			if err := f.pool.QueryRow(f.ctx, spends).Scan(&after); err != nil || after != before+1 {
+				t.Fatal("native UV mutation did not spend its earned grant", err)
+			}
+			var intents int
+			wantIntents := 0
+			if changed {
+				wantIntents = 1
+			}
+			if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM event_outbox WHERE security_change
+				AND payload::jsonb->>'event_type'='security.change.password' AND payload::jsonb->>'subject_id'=$1::uuid::text
+				AND payload::jsonb->>'actor_id'=$1::uuid::text AND (payload::jsonb->>'payload')::jsonb->>'revision'=$2::bigint::text`, u.ID, u.AuthVersion).Scan(&intents); err != nil || intents != wantIntents {
+				t.Fatal("native UV password intent mismatch", intents, err)
+			}
+			if !changed {
+				maintenanceDenied(t, t22aServe(f.one, f.maintenanceRequest(t, f.one, a, method, passwordPath, body, "")))
+			}
+		})
+	}
 }
 
 func TestT22AMaintenanceConsumersIntegration(t *testing.T) {
@@ -277,6 +341,11 @@ func (f *t22aFixture) commitWhileWaiting(t *testing.T, hold pgx.Tx, req *http.Re
 	defer cancel()
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
+	return f.waitForDecision(ctx, t, hold, result, marker)
+}
+
+func (f *t22aFixture) waitForDecision(ctx context.Context, t *testing.T, hold pgx.Tx, result <-chan *httptest.ResponseRecorder, marker string) *httptest.ResponseRecorder {
+	t.Helper()
 	for {
 		var waiting bool
 		err := f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND $2::int=ANY(pg_blocking_pids(pid)) AND position($3 in query)>0)`, f.role, hold.Conn().PgConn().PID(), marker).Scan(&waiting)
@@ -313,6 +382,7 @@ func TestT22AMaintenanceRevocationIntegration(t *testing.T) {
 		{"MFA disable", "DELETE", "/api/v1/auth/mfa", ""},
 		{"passkey start", "POST", "/api/v1/auth/webauthn/register/generate-options", `{"name":"New key"}`},
 		{"contact start", "POST", "/api/v1/users/me/email/send-code", `{"email":"revoked@fixture.invalid"}`},
+		{"phone start", "POST", "/api/v1/users/me/phone/send-code", `{"phone":"+989129998887"}`},
 		{"contact removal", "DELETE", "/api/v1/users/me/phone", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -363,7 +433,81 @@ func TestT22AMaintenanceRevocationIntegration(t *testing.T) {
 			}
 		})
 	}
+	t.Run("password proof mutation", func(t *testing.T) {
+		a := f.withoutMFA(t, "password_only")
+		proof := f.earnProof(t, a, passwordChangeProofPath, "")
+		req := f.maintenanceRequest(t, f.two, a, "PUT", passwordPath, passwordMutationBody(t, "change", uuid.NewString()), proof)
+		maintenanceDenied(t, f.revokedWhileWaiting(t, a, req))
+		u := f.stateVersion(t, a, false)
+		var remaining int
+		if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM password_change_action_proofs WHERE user_id=$1", u.ID).Scan(&remaining); err != nil || remaining != 1 || u.PasswordHash == nil || *u.PasswordHash != *a.user.PasswordHash {
+			t.Fatal("revoked password change spent proof or changed verifier", err)
+		}
+	})
 
+}
+
+// Stage revocation only after the submitted TOTP code has been durably burned.
+// The real deciding request must wait on the original parent after matching.
+func TestT22ATOTPEarningLockIntegration(t *testing.T) {
+	for _, change := range []string{"session revocation", "policy revision"} {
+		t.Run(change, func(t *testing.T) {
+			t22aTOTPAfterBurn(t, change == "policy revision")
+		})
+	}
+}
+
+func t22aTOTPAfterBurn(t *testing.T, policyChange bool) {
+	t.Helper()
+	f := newT22AFixture(t, time.Minute)
+	a := f.signIn(t, "dual")
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	hold, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(f.ctx) }()
+	staged := make(chan error, 1)
+	f.two.deps.SQLSessions.StepUp.Decrypt = func(ctx context.Context, encrypted []byte) ([]byte, error) {
+		var err error
+		if policyChange {
+			_, err = hold.Exec(ctx, "UPDATE session_auth.policy SET revision=revision+1,rules_hash=sha256(convert_to('disposable changed policy','UTF8'))")
+		} else {
+			_, err = hold.Exec(ctx, "UPDATE session_auth.browser_session SET revoked=clock_timestamp() WHERE sid=$1", a.sid)
+		}
+		staged <- err
+		if err != nil {
+			return nil, err
+		}
+		return f.cipher.Decrypt(ctx, encrypted)
+	}
+	body := loginHTTPBody(t, map[string]string{"method": stepup.MethodTOTP, "code": a.nextCode})
+	req := a.prepare(t, f.two, f.browser, "POST", stepUpVerifyPath, body)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
+	select {
+	case err := <-staged:
+		if err != nil {
+			t.Fatal("stage TOTP revocation", err)
+		}
+	case r := <-result:
+		t.Fatal("TOTP verification ended before the durable burn", r.Code)
+	case <-ctx.Done():
+		t.Fatal("TOTP verification did not reach decryption")
+	}
+	if policyChange {
+		requireLoginHTTPDenial(t, f.waitForDecision(ctx, t, hold, result, "pg_advisory_xact_lock_shared"), 503)
+	} else {
+		maintenanceDenied(t, f.waitForDecision(ctx, t, hold, result, "LockNormalSID"))
+	}
+	var burns, accepted int
+	if err := f.pool.QueryRow(f.ctx, `SELECT
+		(SELECT count(*) FROM session_auth.code_burn WHERE account=$1),
+		(SELECT count(*) FROM session_auth.accepted_step WHERE account=$1 AND purpose='stepup')`, a.user.ID).Scan(&burns, &accepted); err != nil || burns != 2 || accepted != 0 {
+		t.Fatal("revoked TOTP earning refunded the burn or committed authority", burns, accepted, err)
+	}
+	f.stateVersion(t, a, false)
 }
 
 func maintenanceDenied(t *testing.T, r *httptest.ResponseRecorder) {

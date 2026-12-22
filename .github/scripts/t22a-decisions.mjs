@@ -23,6 +23,8 @@ const expected = [
   'TestT22AMaintenanceCompletionRevocationIntegration', 'TestT22AMaintenanceUnknownCommitIntegration',
   'TestT22APendingStartReplicaRaceIntegration', 'TestT22AMaintenanceCompletionExpiryIntegration',
   'TestT22AEarningUnknownCommitIntegration', 'TestT22AWebAuthnEarningLockIntegration', 'TestT22AScopedProofRevocationIntegration',
+  'TestT22ATOTPEarningLockIntegration',
+  'TestT22AUVPasswordActionsIntegration',
 ];
 let cleanup;
 try {

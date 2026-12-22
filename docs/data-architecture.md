@@ -1105,4 +1105,9 @@ pending destination envelopes authenticate the added binding. Raw grant/proof
 capabilities, passwords and submitted codes are excluded. The existing expiry
 and erasure procedures retain ownership of session and replay rows, with
 bounded expired-only cleanup for the public proof and pending rows.
+The caller-owned action transaction follows the [CP02 global lock order](t16a-cp02-session-authority-review.md#transaction-protocol).
+Password mutations preserve the consumed grant's typed method/deadline when
+checking resulting state before version and intent writes. An independently
+committed TOTP code burn survives a subsequent rejection by the deciding
+transaction's SID or policy fence.
 See [the T22A record](t22a-deciding-transaction-verification.md).

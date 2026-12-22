@@ -434,6 +434,25 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
     ),
     't'
   );
+
+  const uvPassword = await login('passkey-only');
+  actors.push(uvPassword);
+  const addedPassword = randomBytes(32).toString('base64url');
+  harness.secrets.push(addedPassword);
+  assert.equal(harness.sqlControl.query(
+    `SELECT password_hash IS NULL AND NOT is_mfa_enabled FROM users WHERE id='${uvPassword.account.user_id}'`
+  ), 't');
+  const uv = await earnUV(harness, uvPassword);
+  assert.equal((await api(uvPassword.page, password, {
+    method: 'PUT', sessionID: uvPassword.sessionID, stepUpToken: uv,
+    body: { operation: 'add', new_password: addedPassword },
+  })).status, 204, 'Native UV password add without MFA');
+  assert.equal(harness.sqlControl.query(
+    `SELECT password_hash IS NOT NULL AND NOT is_mfa_enabled AND auth_version=${uvPassword.account.auth_version}+1 FROM users WHERE id='${uvPassword.account.user_id}'`
+  ), 't');
+  assert.equal((await api(uvPassword.page, '/api/v1/auth/login', {
+    method: 'POST', body: { identifier_type: 'username', identifier: uvPassword.account.username, password: addedPassword },
+  })).status, 204, 'Password added with UV supports ordinary password login');
   for (const { page, observed } of actors) await clean(page, observed);
   return {
     locale,
@@ -445,6 +464,7 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
     phoneChangeSMSIR: true,
     phoneRemovalAndEmailGate: true,
     passwordChangeProof: true,
+    nativeUVPasswordWithoutMFA: true,
   };
 }
 

@@ -1212,6 +1212,9 @@ The disposable ordinary SQL action installation mounts TOTP and native UV
 Step-up, password `PUT`/`DELETE`, passkey rename/delete and registration,
 MFA setup/verification/disable, and contact read/change/removal. Existing
 purpose-specific proof issuance requires its own configured delivery switches.
+A password mutation authorized by native UV may proceed on an eligible ordinary
+account without enrolled MFA. TOTP-authorized password mutations require the
+current TOTP factor. A password-change proof authorizes only the change action.
 A start accepts the original unspent grant or applicable scoped proof; the
 SQL transaction persists the exact pending authority and original deadline.
 Finishing an operation uses that pending binding with the original live

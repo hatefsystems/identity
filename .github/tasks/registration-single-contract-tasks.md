@@ -1366,8 +1366,13 @@ T41C remains blocked. This checkpoint does not complete any downstream C01.
 scope includes native UV and TOTP Step-up, scoped proof spends, password and key
 mutations, first/additional passkey enrollment, MFA setup/verification/disable and
 primary contact change/removal. See the [source-bound verification record](../../docs/t22a-deciding-transaction-verification.md).
-Completion requires the remaining applicable acceptance evidence. T23A owns the
-actual repair-barrier state/hook; T28A and T30A own production issuance/deletion.
+The continued review corrected native UV password authorization and expanded
+the blocked-lock coverage for scoped password change, UV phone change and TOTP
+earning after its durable burn. Run `50732468988` passed the expanded retention
+and SQL/browser inventories, with frontend CSP failure and dependent Compose
+skip. Completion requires final applicable source-bound evidence and independent
+review. T23A owns the actual repair-barrier state/hook. T28A and T30A own
+production issuance/deletion.
 T27 enforcement, T41C blocking, CP03 hardware restrictions and independent
 acceptance remain in force.
 
