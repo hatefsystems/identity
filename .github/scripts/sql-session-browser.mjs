@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -47,6 +48,40 @@ const ready = async (page) => {
 const fixtureAccount = (harness) =>
   harness.fixture('login-seed', { scenario: 'password-only', totp: false, role: 'ordinary' });
 
+// A run-owned SQL fixture for the unimplemented T29 writer. The replacement
+// verifier originates from a different synthetic account and is never logged.
+// The real API binaries must clear this exact barrier through normal admission.
+function seedRepairBarrier(harness, account) {
+  const donor = fixtureAccount(harness);
+  for (const id of [account.user_id, donor.user_id]) assert.match(id, /^[0-9a-f-]{36}$/);
+  const repair = randomUUID();
+  const witness = harness.sqlControl.query(`BEGIN;
+    SELECT pg_advisory_xact_lock_shared(5400001::bigint);
+    SELECT pg_advisory_xact_lock(-(('x'||substr(encode(sha256(convert_to('identity:account-lock:v1:', 'UTF8')||uuid_send('${account.user_id}'::uuid)), 'hex'),1,16))::bit(64)::bigint & 9223372036854775807)-1);
+    UPDATE public.users u SET password_hash=d.password_hash,auth_version=u.auth_version+1
+      FROM public.users d WHERE u.id='${account.user_id}' AND d.id='${donor.user_id}' AND u.password_hash<>d.password_hash;
+    INSERT INTO session_auth.repair_barrier(repair_id,account,factor,generation,repair_version,repair_epoch,policy_revision,requires_mfa,totp_generation)
+      SELECT '${repair}',u.id,'password',u.auth_version,u.auth_version,u.auth_epoch,p.revision,u.is_mfa_enabled,f.generation
+      FROM public.users u CROSS JOIN session_auth.policy p LEFT JOIN session_auth.factor_generation f ON f.account=u.id AND f.enabled
+      WHERE u.id='${account.user_id}' AND p.singleton=1;
+    COMMIT;
+    SELECT count(*) FROM session_auth.repair_barrier WHERE repair_id='${repair}' AND reset_attempt IS NULL;`);
+  assert.equal(witness, '1', 'Synthetic repair barrier did not commit');
+  return { ...account, password: donor.password, repair };
+}
+
+function assertRepairState(harness, account, active, sid) {
+  assert.match(account.repair, /^[0-9a-f-]{36}$/);
+  if (sid) assert.match(sid, /^[0-9a-f-]{36}$/);
+  assert.equal(
+    harness.sqlControl.query(`SELECT count(*) FROM session_auth.repair_barrier
+    WHERE repair_id='${account.repair}' AND account='${account.user_id}' AND (reset_attempt IS NULL)=${active}
+      ${sid ? `AND reset_sid='${sid}'` : ''}`),
+    '1',
+    'Incorrect durable repair-barrier transition'
+  );
+}
+
 async function mfaCompletion(browser, harness, locale, account, uncertain, loseRedis = false) {
   console.log(JSON.stringify({ sqlSessionStage: 'mfa-primary', locale, uncertain, loseRedis }));
   setBrowserLocale(locale);
@@ -70,8 +105,15 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
       .getByRole('button', { name: localizedText('Sign in with password'), exact: true })
       .click();
     await primary;
+    assertRepairState(harness, account, true);
+    assert.equal(privateReads, 0, 'Repaired primary attempted normal bootstrap before MFA');
+    assert.equal(await page.getByTestId('portal-ready').count(), 0);
+    await harness.restartAPIs();
+    assertRepairState(harness, account, true);
     const code = await freshTOTP(harness, account);
     if (loseRedis) {
+      harness.sqlControl.setCache('flush');
+      assertRepairState(harness, account, true);
       harness.sqlControl.setCache('down');
       redisDown = true;
     }
@@ -178,9 +220,20 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
     assert.equal(interceptionFailed, false, 'MFA response interception failed');
     await cdp.send('Fetch.disable');
     assert.equal(calls, 1, 'MFA was retransmitted');
+    assertRepairState(harness, account, false);
+    assert.equal(
+      harness.sqlControl.query(`SELECT count(*) FROM session_auth.repair_barrier b
+      JOIN session_auth.completion c ON c.attempt_id=b.reset_attempt AND c.account=b.account
+      WHERE b.repair_id='${account.repair}' AND c.mechanism='totp' AND c.factor_generation=b.reset_factor_generation`),
+      '1',
+      'Reset did not retain the independent MFA completion'
+    );
     await clean(page, observed);
   } finally {
-    if (redisDown) harness.sqlControl.setCache('up');
+    if (redisDown) {
+      harness.sqlControl.setCache('up');
+      await harness.sqlControl.restoreFixtureCacheOwner();
+    }
     await context.close();
   }
 }
@@ -651,7 +704,9 @@ async function journey(browser, harness, locale, { first, second }) {
       if (new URL(req.url()).pathname === sessionRoute) methods.push(req.method());
     });
     console.log(JSON.stringify({ sqlSessionStage: 'first-login', locale }));
+    assertRepairState(harness, first, true);
     const sid = await login(page, harness, first, true, { mode: 'autofill', checkFailure: true });
+    assertRepairState(harness, first, false, sid);
     assert(
       methods.includes('GET') && !methods.includes('HEAD'),
       'Warm handoff unexpectedly learned the current identity'
@@ -888,17 +943,23 @@ try {
   // requires its ownership marker in Redis on every invocation.
   const cases = browserLocales.map((locale) => ({
     locale,
-    first: fixtureAccount(harness),
+    first: seedRepairBarrier(harness, fixtureAccount(harness)),
     second: fixtureAccount(harness),
     passkey: harness.fixture('login-seed', { scenario: 'passkey-only', totp: false, role: 'ordinary' }),
     explicit: harness.fixture('login-seed', { scenario: 'dual', totp: false, role: 'ordinary' }),
     passkeyMFA: harness.fixture('login-seed', { scenario: 'dual', totp: true, role: 'ordinary' }),
-    mfa: harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' }),
-    uncertainMFA: harness.fixture('login-seed', {
-      scenario: 'password-only',
-      totp: true,
-      role: 'ordinary',
-    }),
+    mfa: seedRepairBarrier(
+      harness,
+      harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' })
+    ),
+    uncertainMFA: seedRepairBarrier(
+      harness,
+      harness.fixture('login-seed', {
+        scenario: 'password-only',
+        totp: true,
+        role: 'ordinary',
+      })
+    ),
   }));
   const locales = [];
   const primaryPasskey = [];
@@ -971,6 +1032,14 @@ try {
     explicitIdentification: explicit,
     actions,
     maintenance,
+    repairBarrier: cases.map(({ locale }) => ({
+      locale,
+      passwordOnly: true,
+      requiredMFA: true,
+      restartWhileActive: true,
+      uncertainResponseNoReplay: true,
+      redisFlushAndLoss: locale === 'fa-IR',
+    })),
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

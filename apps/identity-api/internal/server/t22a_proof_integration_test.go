@@ -45,7 +45,7 @@ func t22aProofPrimary(t *testing.T, f *realLoginFixture) session.PrimaryDB {
 	})
 	contract := dbprivilege.Contract{
 		Sequences: []string{"public.account_auth_epoch_seq"},
-		Functions: []string{"public.enqueue_security_change(uuid,text,text,timestamptz)"},
+		Functions: []string{"public.enqueue_security_change(uuid,text,text,timestamptz)", "session_auth.lock_active_repair_v1(uuid)"},
 		Tables: []dbprivilege.Table{
 			{Name: "public.users", Select: true, UpdateColumns: []string{"password_hash", "auth_version", "updated_at"}},
 			{Name: "public.webauthn_credentials", Select: true},
@@ -55,6 +55,7 @@ func t22aProofPrimary(t *testing.T, f *realLoginFixture) session.PrimaryDB {
 			{Name: "public.username_lookup_keys", Select: true},
 			{Name: "public.username_active_policy", Select: true, UpdateColumns: []string{"guard"}},
 			{Name: "session_auth.policy", Select: true},
+			{Name: "session_auth.repair_barrier", Select: true},
 			{Name: "session_auth.attempt", Select: true},
 			{Name: "session_auth.proof_use", Select: true, InsertColumns: strings.Fields("realm key jti_hash accepted valid_through")},
 			{Name: "session_auth.factor_generation", Select: true},
@@ -66,7 +67,10 @@ func t22aProofPrimary(t *testing.T, f *realLoginFixture) session.PrimaryDB {
 			{Name: "public.password_change_action_proofs", Select: true, Delete: true, InsertColumns: strings.Fields("proof_digest user_id session_id jkt auth_version action channel contact_binding expires_at")},
 		},
 	}
-	grants := []string{"USAGE ON SCHEMA public, session_auth", "USAGE ON SEQUENCE " + contract.Sequences[0], "EXECUTE ON FUNCTION " + contract.Functions[0]}
+	grants := []string{"USAGE ON SCHEMA public, session_auth", "USAGE ON SEQUENCE " + contract.Sequences[0]}
+	for _, function := range contract.Functions {
+		grants = append(grants, "EXECUTE ON FUNCTION "+function)
+	}
 	for _, table := range contract.Tables {
 		rights := "SELECT"
 		if len(table.InsertColumns) != 0 {

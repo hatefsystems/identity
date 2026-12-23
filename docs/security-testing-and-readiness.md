@@ -1879,3 +1879,15 @@ durable repair-barrier enforcement, open upstream `C01` closures (`T16A-C01`,
 `T17A-C01`, `T21A-C01`, `T22-C01`) and independent manual/deployment gates
 (`G02`–`G14`). `T27`, `T41C`, CP03 hardware restrictions and production
 activation gates remain unchanged.
+
+## T23A repair-barrier foundation
+
+The [T23A CP04 evidence record](t23a-repair-barrier-verification.md) records the
+exact post-merge baseline, owner-approved limited development handoff despite
+GHCR publication failure, implementation and criterion-specific verification.
+T23A integrates the barrier with the T16A/T21A normal authority graph and the
+T22A final action-parent check. Its disposable tests exercise restricted repair
+transaction fixtures with actual SQL HTTP admission. T23-C01 remains accepted.
+T22A-C01, T16A-C01, T17A-C01, T21A-C01 and T22-C01 remain open independently.
+T23A-C01, CP04 independent review, manual G02–G14, T28/T29/T38C journeys,
+T41C activation and T42 acceptance remain gated by their actual evidence.

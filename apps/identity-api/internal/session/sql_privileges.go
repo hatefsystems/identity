@@ -27,6 +27,7 @@ func SQLRoleContract() dbprivilege.Contract {
 		t("public.user_roles", "", ""), t("public.contact_verification_evidence", "", ""),
 		t("public.username_policy_artifacts", "", ""), t("public.username_lookup_keys", "", ""), t("public.username_active_policy", "", "guard"),
 		t("session_auth.policy", "", ""), t("session_auth.factor_generation", "", ""),
+		t("session_auth.repair_barrier", "", "reset_attempt reset_sid"),
 		t("session_auth.attempt", "attempt_id request_hash challenge_hash flow account version begin_epoch policy_revision key binding opened deadline", "account version reserved state"),
 		t("session_auth.primary_evidence", "attempt_id account version policy_revision category key method credential_ref credential_generation uv verified requires_mfa", ""),
 		t("session_auth.preauth", "attempt_id account handle_hash issued expires", "attempts claim state ended"),
@@ -47,14 +48,21 @@ func SQLRoleContract() dbprivilege.Contract {
 		{"browser_session", "session_transition", "guard_session", 23}, {"nonce", "nonce_transition", "guard_nonce", 23},
 		{"code_burn", "burn_transition", "guard_burn", 23}, {"primary_evidence", "primary_admission", "guard_primary", 7},
 		{"policy", "policy_revision", "guard_policy", 19},
+		{"repair_barrier", "repair_barrier_transition", "guard_repair_barrier", 23},
+		{"browser_session", "repair_session_admission", "check_repair_session", 5},
+		{"factor_generation", "repair_totp_admission", "guard_repair_totp", 31},
 	} {
 		guards = append(guards, dbprivilege.Guard{Table: "session_auth." + g.table, Name: g.trigger, Function: "session_auth." + g.routine + "()", Type: g.mask})
 	}
 	for _, name := range []string{"attempt", "primary_evidence", "preauth", "completion", "browser_session"} {
 		guards = append(guards, dbprivilege.Guard{Table: "session_auth." + name, Name: "session_graph", Function: "session_auth.check_graph()", Type: 29})
 	}
+	guards = append(guards,
+		dbprivilege.Guard{Table: "public.user_roles", Name: "repair_role_admission", Function: "session_auth.guard_repair_role()", Type: 23},
+		dbprivilege.Guard{Table: "public.users", Name: "repair_user_admission", Function: "session_auth.guard_repair_user()", Type: 19},
+		dbprivilege.Guard{Table: "public.webauthn_credentials", Name: "repair_credential_admission", Function: "session_auth.guard_repair_credential()", Type: 31})
 	guards = append(guards, dbprivilege.Guard{Table: "public.users", Name: "session_authority_account_purge", Function: "session_auth.before_account_erasure()", Type: 11})
-	return dbprivilege.Contract{Tables: tables, Guards: guards, Functions: []string{"session_auth.capture_discoverable_epoch()", "public.enqueue_security_change(uuid,text,text,timestamptz)", "public.security_enqueue_ready(text)"}}
+	return dbprivilege.Contract{Tables: tables, Guards: guards, Functions: []string{"session_auth.capture_discoverable_epoch()", "session_auth.lock_active_repair_v1(uuid)", "public.enqueue_security_change(uuid,text,text,timestamptz)", "public.security_enqueue_ready(text)"}}
 }
 
 // PrimaryIdentity is provisioned out of band. Fence must attest the exclusive
@@ -230,6 +238,7 @@ func PrivilegedAdminRoleContract() dbprivilege.Contract {
 			"public.legal_transparency_count(timestamptz,text)",
 		},
 		Functions: []string{
+			"session_auth.lock_active_repair_v1(uuid)",
 			"privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea)",
 			"privileged_auth.consume_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,text,uuid)",
 		},
@@ -355,7 +364,7 @@ func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
       SELECT f.* FROM pg_catalog.pg_constraint f
       WHERE f.contype='f' AND f.connamespace=(SELECT oid FROM ns)
     ) SELECT (SELECT count(*) FROM owners)=2 AND EXISTS (SELECT FROM ns)
-      AND (SELECT count(*) FROM fks)=11
+      AND (SELECT count(*) FROM fks)=12
       AND NOT EXISTS (SELECT FROM fks f WHERE NOT f.convalidated OR f.condeferrable OR f.confdeltype<>'r'
         OR (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgconstraint=f.oid
               AND t.tgisinternal AND t.tgenabled IN ('O','A'))<>4)
@@ -364,6 +373,18 @@ func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
               AND t.tgenabled IN ('O','A') AND t.tgtype=29 AND t.tgfoid=(
                 SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=c.relnamespace
                   AND p.proname='check_graph' AND p.pronargs=0))=5
+      AND EXISTS (SELECT FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+            WHERE c.relnamespace=(SELECT oid FROM ns) AND c.relname='browser_session'
+              AND t.tgname='repair_session_admission' AND t.tgdeferrable AND t.tginitdeferred
+              AND t.tgenabled IN ('O','A') AND t.tgtype=5 AND t.tgfoid=(
+                SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=c.relnamespace
+                  AND p.proname='check_repair_session' AND p.pronargs=0))
+      AND EXISTS (SELECT FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid=i.indrelid
+          JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid
+          WHERE c.relnamespace=(SELECT oid FROM ns) AND c.relname='repair_barrier'
+            AND idx.relname='repair_barrier_active' AND i.indisvalid AND i.indisready AND i.indisunique
+            AND i.indnkeyatts=1 AND i.indkey[0]=(SELECT attnum FROM pg_catalog.pg_attribute WHERE attrelid=c.oid AND attname='account')
+            AND pg_catalog.pg_get_expr(i.indpred,c.oid)='(reset_attempt IS NULL)')
       AND EXISTS (SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid='public.users'::regclass
         AND t.tgname='session_authority_account_purge' AND t.tgfoid=(
           SELECT p.oid FROM pg_catalog.pg_proc p WHERE p.pronamespace=(SELECT oid FROM ns)
@@ -376,7 +397,7 @@ func checkSessionSchema(ctx context.Context, c *pgx.Conn) error {
            o.rolname IS DISTINCT FROM CASE WHEN p.proname IN ('purge_expired','purge_subject','before_account_erasure','purge_contact_admission')
                                        THEN 'identity_session_expirer' ELSE 'identity_session_owner' END
           OR NOT coalesce(p.proconfig,'{}') @> ARRAY['search_path=pg_catalog, pg_temp']
-           OR p.prosecdef IS DISTINCT FROM (p.proname IN ('purge_expired','capture_discoverable_epoch','before_account_erasure','purge_contact_admission'))
+           OR p.prosecdef IS DISTINCT FROM (p.proname IN ('purge_expired','capture_discoverable_epoch','before_account_erasure','purge_contact_admission','guard_repair_role','guard_repair_user','guard_repair_credential','lock_active_repair_v1'))
           OR EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
                      WHERE a.grantee=0 AND a.privilege_type='EXECUTE')))`).Scan(&safe)
 	if err != nil || !safe {

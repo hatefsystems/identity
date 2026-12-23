@@ -32,7 +32,7 @@ var policyManifest []byte
 func AuthorityDigest() [32]byte { return sha256.Sum256(policyManifest) }
 
 // SQLPolicyRevision fences the integrated ordinary MFA policy.
-const SQLPolicyRevision int64 = 3
+const SQLPolicyRevision int64 = 4
 
 const preauthCapacityGuard int64 = 5400002
 
@@ -160,7 +160,11 @@ func LockSQLAccountTx(ctx context.Context, tx pgx.Tx, account uuid.UUID, mayIssu
 	if err := pglock.LockAccount(ctx, tx, account); err != nil {
 		return db.User{}, err
 	}
-	return db.New(tx).GetUserByIDForUpdate(ctx, account)
+	u, err := db.New(tx).GetUserByIDForUpdate(ctx, account)
+	if err != nil {
+		return db.User{}, err
+	}
+	return u, lockRepairBarrierTx(ctx, tx, account)
 }
 
 // LockSQLSourceScopeTx fences source writes before obtaining or locking an
@@ -176,7 +180,11 @@ func LockSQLSourceScopeTx(ctx context.Context, tx pgx.Tx, account uuid.NullUUID)
 	if err := pglock.LockAccount(ctx, tx, account.UUID); err != nil {
 		return db.User{}, err
 	}
-	return db.New(tx).GetUserForUpdateIncludingDeleted(ctx, account.UUID)
+	u, err := db.New(tx).GetUserForUpdateIncludingDeleted(ctx, account.UUID)
+	if err != nil {
+		return db.User{}, err
+	}
+	return u, lockRepairBarrierTx(ctx, tx, account.UUID)
 }
 
 // RejectSQLSource records a conclusive rejection of a known committed
@@ -226,6 +234,9 @@ func (a *SQLAuthority) eligibleEvidence(ctx context.Context, tx pgx.Tx, u db.Use
 	q := db.New(tx)
 	if p.Category == "ordinary" {
 		return a.CheckOrdinaryEligibility(ctx, q, u, p.Version)
+	}
+	if err := RequireRepairBarrierClearTx(ctx, tx, u.ID); err != nil {
+		return err
 	}
 	if p.Category != "privileged" || a == nil || a.VerifyContact == nil || !u.PrivilegedGoverned ||
 		u.Status != "active" || u.DeletedAt.Valid || u.AuthVersion != p.Version ||
@@ -424,6 +435,9 @@ func (a *SQLAuthority) DecidePrivilegedPrimaryTx(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return SQLDelivery{}, err
 	}
+	if err := RequireRepairBarrierClearTx(ctx, tx, u.ID); err != nil {
+		return SQLDelivery{}, err
+	}
 	if a == nil || a.VerifyContact == nil || !u.PrivilegedGoverned || u.IsMfaEnabled != p.RequiresMFA ||
 		u.AuthVersion != p.Version || u.Status != "active" || u.DeletedAt.Valid ||
 		p.Reservation == uuid.Nil || !p.UV || p.Method != MethodPasskey || len(p.CredentialID) == 0 || len(p.Key) != 32 {
@@ -507,6 +521,9 @@ func (a *SQLAuthority) decidePrimaryDisposition(ctx context.Context, tx pgx.Tx, 
 }
 
 func (a *SQLAuthority) runFreshHook(ctx context.Context, tx pgx.Tx, result SQLDelivery, source uuid.UUID, version int64, verified, completed time.Time) error {
+	if err := clearRepairBarrierTx(ctx, tx, result.Subject, source, result.SID); err != nil {
+		return err
+	}
 	if a.FreshLoginHookTx == nil {
 		return nil
 	}
