@@ -1867,10 +1867,15 @@ The historical `redisbrowserregression` build stays excluded from images and
 cannot supply production-binary acceptance.
 
 Independent final-source security review confirmed zero in-scope defects across
-all ordinary SQL action consumers and granted scoped technical acceptance of the
-disposable T22A foundation for a limited development handoff so `T23A` may
-start; see [the T22A record](t22a-deciding-transaction-verification.md).
-`T22A-C01` remains open pending `T23A` durable repair-barrier enforcement,
-upstream `C01` closures and independent manual/deployment gates (`G02`–`G14`),
-while `T27`, `T41C`, CP03 hardware restrictions and production activation gates
-remain unchanged.
+all ordinary SQL action consumers, and the project owner approved scoped
+technical acceptance of the disposable T22A foundation and a limited development
+handoff to `T23A` (after PR merge approval and green post-merge `main` CI;
+documentation revision `15ba2ba8978e79f4333defb9a1df0f397b964e97` also passed
+all 34 applicable jobs in
+[Identity API run 51171096624](https://github.com/hatefsystems/identity/actions/runs/51171096624));
+see [the T22A record](t22a-deciding-transaction-verification.md). Previously
+accepted `T23-C01` remains intact, while `T22A-C01` remains open pending `T23A`
+durable repair-barrier enforcement, open upstream `C01` closures (`T16A-C01`,
+`T17A-C01`, `T21A-C01`, `T22-C01`) and independent manual/deployment gates
+(`G02`–`G14`). `T27`, `T41C`, CP03 hardware restrictions and production
+activation gates remain unchanged.

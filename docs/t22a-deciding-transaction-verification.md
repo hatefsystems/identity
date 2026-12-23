@@ -561,19 +561,29 @@ consumers (`internal/webauthn/action_sql.go:29-244`,
 
 #### Technical acceptance determination and limited T23A development handoff
 
-T22A receives **scoped technical acceptance of the disposable ordinary SQL
-action foundation** on revision `db34776b0b06926b72ef2b6422b1ce45e0590001`. Full
-`T22A-C01` completion remains **OPEN** because full `SEC07` / `T22A-S01`
-acceptance explicitly depends on the durable post-recovery repair barrier owned
-by `T23A`, alongside open upstream criteria (`T16A-C01`, `T21A-C01`, `T22-C01`,
-`T23-C01`, `T17A-C01`) and independent manual/deployment gates (`G02`–`G14`).
+T22A receives owner-approved **scoped technical acceptance of the disposable
+ordinary SQL action foundation** on implementation revision
+`db34776b0b06926b72ef2b6422b1ce45e0590001` (with documentation revision
+`15ba2ba8978e79f4333defb9a1df0f397b964e97`, source digest
+`73b097d94abe773e5b813ea5991b0738b61dc4055505eac22ebe1135e56b3d6a`, also
+passing all 34 applicable jobs in
+[Identity API run 51171096624](https://github.com/hatefsystems/identity/actions/runs/51171096624)).
+`T23-C01` remains completed as accepted on 2026-12-06
+([T23 verification record](t23-resulting-state-verification.md)), and T22A
+preserves that resulting-state contract across its SQL writers. Full `T22A-C01`
+completion remains **OPEN** because full `SEC07` / `T22A-S01` acceptance
+explicitly depends on the durable post-recovery repair barrier owned by `T23A`,
+alongside legitimately open upstream criteria (`T16A-C01`, `T17A-C01`,
+`T21A-C01`, `T22-C01`) and independent manual/deployment gates (`G02`–`G14`).
 
-Branch `t22a` is ready for pull-request review and a **limited development
-handoff authorizing `T23A` to start** against the T22A deciding-transaction
-interfaces, subject to these non-waiver conditions:
+Branch `t22a` is approved for pull-request submission into `main` and a
+**limited development handoff to `T23A`** (eligible to proceed after explicit PR
+merge approval and green post-merge `main` CI), subject to these non-waiver
+conditions:
 
-- `T22A-C01`, `T16A-C01`, `T21A-C01`, `T22-C01`, `T23-C01` and `T17A-C01` remain
-  open; no acceptance requirement is waived.
+- `T22A-C01`, `T16A-C01`, `T17A-C01`, `T21A-C01` and `T22-C01` remain open; no
+  acceptance requirement is waived, and previously accepted `T23-C01` is
+  preserved without weakening `SEC04`.
 - `T23A` must wire the durable repair barrier into SQL session and ordinary
   action resolution and provide blocked-lock and negative route-admission
   evidence proving repair-barrier sessions cannot enter normal action routes
