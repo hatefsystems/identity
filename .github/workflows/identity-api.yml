@@ -669,6 +669,9 @@ jobs:
       # This suite owns ephemeral ports, uniquely named containers, fresh volumes,
       # a run-scoped database, and a local HTTPS ingress. No shared development DB
       # or public fixture endpoint is used. The image/CSP suite above stays intact.
+      # The harness requires real production Redis route denials before each
+      # isolated historical regression. SQL and privileged journeys below use
+      # only the untagged production API, never the temporary regression binary.
       - name: Run real API portal browser suite
         env:
           PORTAL_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/portal-browser-evidence
@@ -678,6 +681,9 @@ jobs:
         env:
           PORTAL_BROWSER_ARTIFACT_DIR: ${{ runner.temp }}/portal-browser-evidence
         run: npm exec -- nx run web:test-sql-session-browser --skipNxCache
+
+      - name: Verify deciding SQL actions under HTTP contention with the race detector
+        run: npm exec -- nx exec -p schemas -- node "$GITHUB_WORKSPACE/.github/scripts/t22a-decisions.mjs"
 
       - name: Verify privileged PostgreSQL and Redis fault handling
         env:
@@ -748,7 +754,8 @@ jobs:
 
       # The uncached target builds production Next/API/signer/publisher binaries,
       # then owns fresh services and an explicit test-only governance fixture.
-      # Each cell runs one locale. The inventory job requires both.
+      # Each cell checks production Redis admin closure before its historical
+      # Redis regression. The inventory job requires both locales.
       - name: Run real API admin browser suite
         env:
           ADMIN_BROWSER_LOCALE: ${{ matrix.locale }}

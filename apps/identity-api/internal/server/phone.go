@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
@@ -124,7 +126,13 @@ func (s *Server) contactAuthorization(r *http.Request, sess session.Session) (co
 		}
 		return contactmanager.Authorization{Proof: proofs[0]}, nil
 	}
-	if s.deps.StepUp == nil || grants[0] == "" || len(grants[0]) > 16*1024 || strings.ContainsAny(grants[0], ", \t\r\n") {
+	if grants[0] == "" || len(grants[0]) > 16*1024 || strings.ContainsAny(grants[0], ", \t\r\n") {
+		return contactmanager.Authorization{}, stepup.ErrInvalidGrant
+	}
+	if sess.SQLSource() != uuid.Nil {
+		return contactmanager.Authorization{SQLToken: grants[0]}, nil
+	}
+	if s.deps.StepUp == nil {
 		return contactmanager.Authorization{}, stepup.ErrInvalidGrant
 	}
 	grant, err := s.deps.StepUp.Validate(r.Context(), grants[0], sess)

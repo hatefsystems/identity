@@ -11,6 +11,9 @@
 apps/identity-api/internal/db/
 libs/schemas/gen/
 
+# The historical Redis browser composition must never enter any image stage.
+apps/identity-api/cmd/server/redis_browser_regression*.go
+
 **/.env
 **/.env.*
 **/*.pem

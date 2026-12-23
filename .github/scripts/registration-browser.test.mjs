@@ -756,7 +756,7 @@ test('bare Node controller admission has no browser catalog/npm dependency or fi
   await mkdir(parent, { recursive: true });
   const directory = await mkdtemp(resolve(parent, 'registration-controller-import-'));
   try {
-    for (const name of ['registration-browser.mjs', 'acceptance-report.mjs', 'portal-harness.mjs', 'portal-mail-sink.mjs', 'release-images.mjs']) {
+    for (const name of ['registration-browser.mjs', 'acceptance-report.mjs', 'portal-harness.mjs', 'portal-mail-sink.mjs', 'portal-sms-sink.mjs', 'provider-fixture-contract.mjs', 'release-images.mjs']) {
       await writeFile(resolve(directory, name), await readFile(new URL(name, import.meta.url)), { mode: 0o600 });
     }
     const result = spawnSync(process.execPath, [resolve(directory, 'registration-browser.mjs'), '--controller'], {

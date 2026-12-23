@@ -1085,3 +1085,29 @@ workflow and merged-source comparison; see the
 PR #21 is merged. Reserved readers alone still do not establish future writer
 durability. T22-C01, T13 release acceptance, T41C, privacy/legal limitations and
 production activation gates remain unchanged.
+
+## T22A disposable action grants
+
+`db/roles/session_actions.sql` and the matching `OpenActionPrimary` contract
+inventory the disposable ordinary action login. The delta permits the existing
+password, credential, MFA and contact mutation columns, scoped proof and
+pending-operation rows, shared TOTP generation, durable contact admission and
+existing lifecycle/security intents. The login-only, cleanup, privileged and
+administrative roles retain their own contracts.
+
+Migration 28 admits ordinary Step-up and registration ceremonies in the bounded
+`session_auth.attempt` ledger. Their states cannot issue primary login evidence.
+The earned UV commitment and one-use Step-up/scoped proof spends use
+`session_auth.proof_use`; TOTP earning uses `accepted_step`. The immutable source
+reference and original expiry are stored in the pending ceremony or in the new
+SQL-authority fields on MFA enrollment and contact-change attempts. Contact
+pending destination envelopes authenticate the added binding. Raw grant/proof
+capabilities, passwords and submitted codes are excluded. The existing expiry
+and erasure procedures retain ownership of session and replay rows, with
+bounded expired-only cleanup for the public proof and pending rows.
+The caller-owned action transaction follows the [CP02 global lock order](t16a-cp02-session-authority-review.md#transaction-protocol).
+Password mutations preserve the consumed grant's typed method/deadline when
+checking resulting state before version and intent writes. An independently
+committed TOTP code burn survives a subsequent rejection by the deciding
+transaction's SID or policy fence.
+See [the T22A record](t22a-deciding-transaction-verification.md).

@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
+import { maintenanceJourneys, sqlSessionActions } from './sql-session-actions.mjs';
 import {
   browserFailure,
   guardBrowserFailures,
@@ -902,6 +903,13 @@ try {
   const locales = [];
   const primaryPasskey = [];
   const explicit = [];
+  const actions = [];
+  // Run against these same production SQL replicas while the fixture owner
+  // marker is still live. Leave the full subnet budget for existing journeys.
+  for (const { locale } of cases) {
+    actions.push(await sqlSessionActions(browser, harness, locale));
+    await waitForPasskeyWindow(harness);
+  }
   for (const test of cases) {
     if (primaryPasskey.length > 0) await waitForPasskeyWindow(harness);
     primaryPasskey.push(await explicitPasskey(browser, harness, test.locale, test.passkey));
@@ -928,12 +936,41 @@ try {
     'Both API replicas must serve profile requests'
   );
   await close();
+  // Each maintenance locale keeps its real shared one-hour contact quota and
+  // starts with fresh, owned services. No admission charges are erased.
+  releaseGuard?.();
+  releaseGuard = undefined;
+  const maintenance = [];
+  for (const locale of browserLocales) {
+    let owned, client, guard;
+    const contexts = [];
+    const finish = portalCleanup([
+      async () => { if (owned) assert((await owned.close()).completed); },
+      async () => { await client?.close(); },
+    ]);
+    try {
+      owned = await startPortalHarness({ login: true, sqlSessions: true, sqlSMS: true });
+      guard = guardBrowserFailures(finish);
+      client = await chromium.launch({ channel: 'chromium', args: [`--ignore-certificate-errors-spki-list=${owned.tlsSPKI}`] });
+      const result = await maintenanceJourneys(client, owned, contexts, locale);
+      owned.sms.assertComplete(1);
+      owned.assertHealthy();
+      owned.assertPrivateLogs();
+      await finish();
+      maintenance.push({ ...result, teardown: 'completed' });
+    } catch (error) {
+      owned?.diagnostics();
+      throw error;
+    } finally { try { await finish(); } finally { guard?.(); } }
+  }
   assertIdentity(await acceptanceIdentity(), identity);
   const evidence = {
     identity,
     locales,
     primaryPasskey,
     explicitIdentification: explicit,
+    actions,
+    maintenance,
     profileRequestsByReplica: requests,
     status: 'passed',
     teardown: 'completed',

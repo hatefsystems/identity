@@ -163,6 +163,24 @@ recheck all of them using primary SQL after acquiring locks and waiting. Consumi
 the grant, factor mutation, code/epoch consequences, barrier set, session/proof
 fences and audit/notification intent form one deciding transaction.
 
+## T22A deciding SQL actions
+
+Disposable ordinary SQL actions revalidate the exact admitted session, browser
+key, authentication version, policy, factor generation and original deadlines
+after lock waits. Actual TOTP and native UV Step-up grants and the scoped
+password/contact proofs are spent in the caller-owned transaction. Password and
+key mutations, MFA enrollment/disable and contact maintenance use that authority.
+Password mutations preserve the actual Step-up method in the resulting-state
+check. UV requires an eligible passkey, and TOTP requires the current eligible
+TOTP factor. The applicable normal-account policy remains mandatory.
+Passkey registration, MFA enrollment and contact change store the immutable
+spent reference and original bound with their pending operation. Completion
+rechecks that exact reference and consumes the pending operation before the
+final version and intent commit. Present primary email removal stays denied.
+Recovery-code generation, restricted repair and deletion mutations remain owned
+by T28A, T23A/T28B-C/T29 and T30A. The ordinary action installation stays gated
+for disposable verification; see [the T22A record](t22a-deciding-transaction-verification.md).
+
 Password repair updates one password; one-passkey repair adds/replaces the exact
 approved credential while retaining unrelated uncompromised credentials. TOTP
 replacement stages a new secret without deactivating the old one, verifies the

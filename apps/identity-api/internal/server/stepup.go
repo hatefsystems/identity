@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-webauthn/webauthn/protocol"
@@ -88,7 +89,21 @@ func (s *Server) handleStepUpChallenge() http.HandlerFunc {
 			return
 		}
 
-		result, err := s.deps.StepUp.Challenge(r.Context(), userID, current.ID)
+		var result *stepup.ChallengeResult
+		var err error
+		if b := s.deps.SQLSessions; b != nil {
+			body, ok := s.readWebAuthnBody(w, r)
+			if !ok {
+				return
+			}
+			if _, valid := exactObject(body, nil, nil); len(body) != 0 && !valid {
+				writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
+				return
+			}
+			result, err = b.StepUp.Challenge(r.Context(), current)
+		} else {
+			result, err = s.deps.StepUp.Challenge(r.Context(), userID, current.ID)
+		}
 		if err != nil {
 			s.writeStepUpError(w, "step-up challenge", err)
 			return
@@ -124,6 +139,16 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 		}
 
 		var req stepUpVerifyRequest
+		if s.deps.SQLSessions != nil {
+			fields, valid := exactObject(body, []string{"method"}, []string{"code", "assertion"})
+			code, hasCode := fields["code"]
+			assertion, hasAssertion := fields["assertion"]
+			if !valid || !uniqueJSONFields(body) || fields["method"][0] != '"' || hasCode == hasAssertion ||
+				hasCode && code[0] != '"' || hasAssertion && assertion[0] != '{' {
+				writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
+				return
+			}
+		}
 		if len(bytes.TrimSpace(body)) > 0 {
 			if err := json.Unmarshal(body, &req); err != nil {
 				writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
@@ -133,7 +158,7 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 
 		// The trusted-proxy middleware records a canonical bare client IP in the
 		// request context; untrusted forwarding headers never reach this limit.
-		token, _, err := s.deps.StepUp.Verify(r.Context(), stepup.VerifyParams{
+		params := stepup.VerifyParams{
 			UserID:    userID,
 			SessionID: current.ID,
 			Method:    req.Method,
@@ -141,7 +166,15 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 			Code:      req.Code,
 			ClientIP:  clientip.FromRequest(r),
 			DPoPJKT:   current.DPoPJKT,
-		})
+		}
+		var token string
+		var expires time.Time
+		var err error
+		if b := s.deps.SQLSessions; b != nil {
+			token, expires, err = b.StepUp.Verify(r.Context(), current, params)
+		} else {
+			token, _, err = s.deps.StepUp.Verify(r.Context(), params)
+		}
 		if err != nil {
 			s.record(r, audit.Event{
 				EventType:    audit.EventStepUpDenied,
@@ -170,6 +203,19 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 			Security:     &audit.SecurityContext{AccountRef: userID},
 		})
 
+		var expiresIn int
+		if s.deps.SQLSessions != nil {
+			// Recompute after audit work; never advertise a partial second or
+			// release a capability whose frozen SQL bound has elapsed.
+			expiresIn = int(time.Until(expires) / time.Second)
+			if expiresIn < 1 {
+				writeJSON(w, http.StatusServiceUnavailable, stepUpErrorResponse{Error: "temporarily_unavailable"})
+				return
+			}
+		} else {
+			expiresIn = int(s.deps.StepUp.TokenTTL().Seconds())
+		}
+
 		// The grant is a short-lived credential: keep it out of any intermediary
 		// or browser cache, matching the recovery-code batch response.
 		w.Header().Set("Cache-Control", "no-store")
@@ -177,10 +223,7 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 		writeJSON(w, http.StatusOK, stepUpVerifyResponse{
 			Token:     token,
 			TokenType: "StepUp",
-			// Reported from the configured policy rather than by subtracting a
-			// second clock reading from expiresAt, so the value a client sees is
-			// exactly the lifetime the service promises.
-			ExpiresIn: int(s.deps.StepUp.TokenTTL().Seconds()),
+			ExpiresIn: expiresIn,
 			ACR:       stepup.ACRStepUp,
 		})
 	}
@@ -201,6 +244,10 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 //     or TOTP must be enrolled before sensitive operations become reachable.
 func (s *Server) writeStepUpError(w http.ResponseWriter, op string, err error) {
 	switch {
+	case s.deps.SQLSessions != nil && errors.Is(err, session.ErrSQLCommitUnknown):
+		writeJSON(w, http.StatusServiceUnavailable, stepUpErrorResponse{Error: "outcome_unknown"})
+	case s.deps.SQLSessions != nil && (errors.Is(err, session.ErrNoSession) || errors.Is(err, session.ErrAccountIneligible)):
+		s.writeBrowserSessionError(w, err)
 	case errors.Is(err, webauthn.ErrChallengeStoreUnavailable):
 		writeJSON(w, http.StatusServiceUnavailable, stepUpErrorResponse{Error: "temporarily_unavailable"})
 	case errors.Is(err, stepup.ErrUserNotFound),
@@ -218,6 +265,8 @@ func (s *Server) writeStepUpError(w http.ResponseWriter, op string, err error) {
 	case errors.Is(err, stepup.ErrInvalidCredentials),
 		errors.Is(err, stepup.ErrCodeReplayed):
 		writeJSON(w, http.StatusUnauthorized, stepUpErrorResponse{Error: "invalid_credentials"})
+	case s.deps.SQLSessions != nil:
+		writeJSON(w, http.StatusServiceUnavailable, stepUpErrorResponse{Error: "temporarily_unavailable"})
 	default:
 		s.logger.Error("stepup: "+op+" failed", "error", err.Error())
 		writeJSON(w, http.StatusInternalServerError, stepUpErrorResponse{Error: "server_error"})

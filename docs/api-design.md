@@ -1205,3 +1205,21 @@ purpose and target. Other read-only operations still require current parent
 freshness and the operation's role and permission checks. See the
 [T17A readiness record](security-testing-and-readiness.md#t17a-disposable-runtime-work-in-progress)
 for the disposable configuration and open acceptance.
+
+## T22A SQL action routes
+
+The disposable ordinary SQL action installation mounts TOTP and native UV
+Step-up, password `PUT`/`DELETE`, passkey rename/delete and registration,
+MFA setup/verification/disable, and contact read/change/removal. Existing
+purpose-specific proof issuance requires its own configured delivery switches.
+A password mutation authorized by native UV may proceed on an eligible ordinary
+account without enrolled MFA. TOTP-authorized password mutations require the
+current TOTP factor. A password-change proof authorizes only the change action.
+A start accepts the original unspent grant or applicable scoped proof; the
+SQL transaction persists the exact pending authority and original deadline.
+Finishing an operation uses that pending binding with the original live
+session and browser key. Missing, foreign, replayed, expired or changed
+authority is denied. T27 denies present primary email removal. Recovery code,
+restricted repair and deletion mutations remain closed. Production Redis
+composition denies sensitive management writes and ordinary SQL action
+activation remains independently gated. See [the T22A record](t22a-deciding-transaction-verification.md).

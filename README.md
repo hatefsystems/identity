@@ -92,6 +92,8 @@ scope; no documented prerequisite is completed merely because its design exists.
 | [ADR 0001](docs/adr/0001-authentication-recovery-and-security-state-authority.md) | Accepted decision, alternatives, consequences and approval boundary.                                                                                               |
 | [Security Testing and Readiness](docs/security-testing-and-readiness.md)          | Required tests, independent/manual gates, standards and source-bound evidence.                                                                                     |
 | [T22 Action Proof Verification](docs/t22-action-proof-verification.md)            | Closed purpose inventory, original deadlines, SQL claim/spend and one-use transaction evidence; outstanding acceptance.                                             |
+| [T22A Deciding Transaction Verification](docs/t22a-deciding-transaction-verification.md) | Fresh SQL action authority, consumer boundaries and outstanding acceptance. |
+| [Phase 1 Foundations Review](docs/phase1-foundations-review-2026-12-19.md) | Consolidated independent review of the Phase 1 foundations. |
 | [T23 Resulting-State Security](docs/t23-resulting-state-verification.md)          | Transactional factor and verified-contact protection, writer coverage and acceptance evidence. |
 | [T41A Verified-Destination Notifications](docs/t41a-notification-foundation.md)   | Architecture assessment, required owner decisions and verification plan; runtime implementation blocked. |
 | [T41B Audit Attribution](docs/t41b-audit-attribution.md) | T41B-C01 complete: nullable attribution, transactional writer coverage and final source-bound verification; production activation gates remain. |

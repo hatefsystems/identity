@@ -246,7 +246,7 @@ func TestMFAEnrollmentProofRealPolicyAndCurrentBindingRefusals(t *testing.T) {
 			if _, err := f.service.ConsumeMFAEnrollmentStartTx(f.ctx, tx, sess, proof, guard); !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrUnavailable) {
 				t.Fatal("stale/ineligible enrollment start accepted", err)
 			}
-			if err := f.service.ValidateMFAEnrollmentTx(f.ctx, tx, sess, MFAEnrollmentAuthorization{deadline, "email", binding}, guard); !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrUnavailable) {
+			if err := f.service.ValidateMFAEnrollmentTx(f.ctx, tx, sess, MFAEnrollmentAuthorization{ExpiresAt: deadline, Channel: "email", ContactBinding: binding}, guard); !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrUnavailable) {
 				t.Fatal("stale/ineligible final authorization accepted", err)
 			}
 			rollback(f.ctx, tx)

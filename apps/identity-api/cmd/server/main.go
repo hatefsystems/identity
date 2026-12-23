@@ -62,6 +62,9 @@ func main() {
 // signal is received and a graceful shutdown completes. It is separated from
 // main so it can return errors instead of calling os.Exit directly.
 func run(logger *slog.Logger) (runErr error) {
+	if err := checkServerBuild(); err != nil {
+		return err
+	}
 	if mode := os.Getenv("CONTACT_ADMISSION_CLEANUP_MODE"); mode != "" {
 		return runContactAdmissionCleanup(mode, logger)
 	}
@@ -403,7 +406,7 @@ func run(logger *slog.Logger) (runErr error) {
 			return errors.New("main: mandatory security intent routing unavailable")
 		}
 	}
-	srv := server.New(cfg, logger, server.Deps{
+	srv := newRedisServer(cfg, logger, server.Deps{
 		SecurityIntentSubject: intentAuditConfig.Subject,
 		Geography:             geographyService,
 		GeographyLimiter:      geographyLimiter,

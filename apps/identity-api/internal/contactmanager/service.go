@@ -32,6 +32,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
@@ -72,14 +73,17 @@ type Proofs interface {
 
 // Deps shares current account, session, evidence and bounded code infrastructure.
 type Deps struct {
-	DB       Beginner
-	Queries  *db.Queries
-	Sessions SessionReader
-	Cipher   contactproof.Cipher
-	Indexer  Indexer
-	Codes    *contactcode.Service
-	Proofs   Proofs
-	Policy   accountpolicy.Policy
+	DB        Beginner
+	Primary   *session.PrimaryDB
+	Authority *session.SQLAuthority
+	Grants    session.ActionGrantAuthority
+	Queries   *db.Queries
+	Sessions  SessionReader
+	Cipher    contactproof.Cipher
+	Indexer   Indexer
+	Codes     *contactcode.Service
+	Proofs    Proofs
+	Policy    accountpolicy.Policy
 }
 
 // StrongAuthorization is genuinely earned and spent by the HTTP Step-up boundary.
@@ -93,8 +97,9 @@ type StrongAuthorization struct {
 
 // Authorization carries exactly one already-spent strong grant or SQL action proof.
 type Authorization struct {
-	Grant *StrongAuthorization
-	Proof string
+	Grant    *StrongAuthorization
+	Proof    string
+	SQLToken string
 }
 
 // StartResult escapes only after acknowledged pending commit and exact code activation.
@@ -129,7 +134,8 @@ func missing(v any) bool {
 
 // New retains read/remove operation even when delivery and proof issuance are off.
 func New(deps Deps) (*Service, error) {
-	if missing(deps.DB) || deps.Queries == nil || missing(deps.Sessions) || missing(deps.Cipher) {
+	if deps.Queries == nil || missing(deps.Cipher) || deps.Primary == nil && (missing(deps.DB) || missing(deps.Sessions)) ||
+		deps.Primary != nil && (deps.Primary.Pool == nil || deps.Authority == nil || deps.Grants.Consume == nil || deps.Grants.Validate == nil) {
 		return nil, ErrUnavailable
 	}
 	if missing(deps.Indexer) {
@@ -224,6 +230,55 @@ func (s *Service) live(ctx context.Context, sess session.Session, user db.User) 
 	return current, nil
 }
 
+// transaction uses the fenced primary for every SQL action, retaining the
+// existing regression transaction path for the non-SQL composition.
+func (s *Service) transaction(ctx context.Context, run func(context.Context, pgx.Tx) error) error {
+	if s.deps.Primary != nil {
+		err := s.deps.Primary.Transaction(ctx, run)
+		if errors.Is(err, session.ErrSQLCommitUnknown) {
+			return ErrOutcomeUnknown
+		}
+		if errors.Is(err, session.ErrNoSession) || errors.Is(err, session.ErrAccountIneligible) {
+			return ErrUnauthorized
+		}
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer rollback(ctx, tx)
+	if err := run(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ErrOutcomeUnknown
+	}
+	return nil
+}
+
+func (s *Service) held(ctx context.Context, tx pgx.Tx, sess session.Session, user db.User) (session.Session, error) {
+	if s.deps.Primary != nil {
+		if sess.SQLSource() == uuid.Nil || user.ID.String() != sess.UserID {
+			return session.Session{}, ErrUnauthorized
+		}
+		return sess, session.RecheckActionTx(ctx, tx, sess)
+	}
+	return s.live(ctx, sess, user)
+}
+
+func (s *Service) deadline(ctx context.Context, tx pgx.Tx, sess session.Session, expires time.Time) error {
+	if s.deps.Primary != nil {
+		return session.CheckDecisionDeadlineTx(ctx, tx, session.ActionDeadline(sess, expires))
+	}
+	if !time.Now().Before(expires) {
+		return ErrExpired
+	}
+	return nil
+}
+
 // lock uses the shared username -> account -> row order before separate deciding reads.
 func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session) (*db.Queries, db.User, username.GuardAuthority, session.Session, error) {
 	authority, err := s.deps.Policy.ManagementGuard(ctx, tx)
@@ -232,6 +287,26 @@ func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session) (*d
 	}
 	id, err := uuid.Parse(sess.UserID)
 	if err != nil || id == uuid.Nil || id.String() != sess.UserID {
+		return nil, db.User{}, authority, session.Session{}, ErrUnauthorized
+	}
+	if s.deps.Primary != nil {
+		if err := s.deps.Authority.GuardIdentifierSourceTx(ctx, tx, sess.SQLSource()); err != nil {
+			return nil, db.User{}, authority, session.Session{}, err
+		}
+		u, err := session.LockActionTx(ctx, tx, sess)
+		if err != nil {
+			return nil, db.User{}, authority, session.Session{}, err
+		}
+		if err := session.LockActionContactEvidenceTx(ctx, tx, u.ID); err != nil {
+			return nil, db.User{}, authority, session.Session{}, err
+		}
+		q := s.deps.Queries.WithTx(tx)
+		if err := s.deps.Authority.CheckOrdinaryEligibility(ctx, q, u, sess.AuthVersion); err != nil {
+			return nil, db.User{}, authority, session.Session{}, err
+		}
+		return q, u, authority, sess, nil
+	}
+	if sess.SQLSource() != uuid.Nil {
 		return nil, db.User{}, authority, session.Session{}, ErrUnauthorized
 	}
 	if err := pglock.LockAccount(ctx, tx, id); err != nil {
@@ -274,28 +349,51 @@ func authorizeFactor(state accountpolicy.ManagementState, method string) error {
 	return state.Check()
 }
 
-func (s *Service) authorize(ctx context.Context, tx pgx.Tx, sess session.Session, state accountpolicy.ManagementState, guard username.GuardAuthority, auth Authorization, action, target string) (actionproof.ContactAuthorization, string, error) {
+type contactDecision struct {
+	actionproof.ContactAuthorization
+	SQLGrant *session.ActionGrant
+}
+
+func (s *Service) authorize(ctx context.Context, tx pgx.Tx, sess session.Session, state accountpolicy.ManagementState, guard username.GuardAuthority, auth Authorization, action, target string) (contactDecision, string, error) {
+	if s.deps.Primary != nil {
+		if auth.Grant != nil || (auth.SQLToken == "") == (auth.Proof == "") {
+			return contactDecision{}, "", ErrUnauthorized
+		}
+		if auth.SQLToken != "" {
+			grant, err := s.deps.Grants.Consume(ctx, tx, sess, auth.SQLToken)
+			if err != nil {
+				return contactDecision{}, "", err
+			}
+			if err := authorizeFactor(state, grant.Method); err != nil {
+				return contactDecision{}, "", err
+			}
+			return contactDecision{ContactAuthorization: actionproof.ContactAuthorization{Action: action, Target: target, SessionID: sess.ID, DPoPJKT: sess.DPoPJKT,
+				AuthVersion: sess.AuthVersion, ExpiresAt: grant.Deadline}, SQLGrant: &grant}, grant.Method, nil
+		}
+	} else if auth.SQLToken != "" {
+		return contactDecision{}, "", ErrUnauthorized
+	}
 	if (auth.Grant == nil) == (auth.Proof == "") {
-		return actionproof.ContactAuthorization{}, "", ErrUnauthorized
+		return contactDecision{}, "", ErrUnauthorized
 	}
 	method := "password_contact"
 	if auth.Grant != nil {
 		method = auth.Grant.Method
 		if err := strong(sess, auth.Grant); err != nil {
-			return actionproof.ContactAuthorization{}, "", err
+			return contactDecision{}, "", err
 		}
 	}
 	if err := authorizeFactor(state, method); err != nil {
-		return actionproof.ContactAuthorization{}, "", err
+		return contactDecision{}, "", err
 	}
 	if auth.Grant != nil {
-		return actionproof.ContactAuthorization{Action: action, Target: target, SessionID: sess.ID, DPoPJKT: sess.DPoPJKT, AuthVersion: sess.AuthVersion, ExpiresAt: auth.Grant.ExpiresAt}, method, nil
+		return contactDecision{ContactAuthorization: actionproof.ContactAuthorization{Action: action, Target: target, SessionID: sess.ID, DPoPJKT: sess.DPoPJKT, AuthVersion: sess.AuthVersion, ExpiresAt: auth.Grant.ExpiresAt}}, method, nil
 	}
 	if s.deps.Proofs == nil || !validHandle(auth.Proof) {
-		return actionproof.ContactAuthorization{}, "", ErrUnauthorized
+		return contactDecision{}, "", ErrUnauthorized
 	}
 	proof, err := s.deps.Proofs.ConsumeContactStartTx(ctx, tx, sess, auth.Proof, action, target, guard)
-	return proof, method, safeError(err)
+	return contactDecision{ContactAuthorization: proof}, method, safeError(err)
 }
 
 // Read returns only current primary contacts, with truthful evidence from one snapshot.
@@ -306,15 +404,32 @@ func (s *Service) Read(ctx context.Context, sess session.Session) (Contacts, err
 	if err != nil || id == uuid.Nil {
 		return Contacts{}, ErrUnauthorized
 	}
-	row, err := s.deps.Queries.GetCurrentPrimaryContacts(ctx, id)
+	var row db.GetCurrentPrimaryContactsRow
+	if s.deps.Primary != nil {
+		err = s.transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q, _, _, _, err := s.lock(ctx, tx, sess)
+			if err != nil {
+				return err
+			}
+			row, err = q.GetCurrentPrimaryContacts(ctx, id)
+			if err != nil {
+				return err
+			}
+			return s.deadline(ctx, tx, sess, session.ActionDeadline(sess))
+		})
+	} else {
+		row, err = s.deps.Queries.GetCurrentPrimaryContacts(ctx, id)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Contacts{}, ErrUnauthorized
 	}
 	if err != nil {
 		return Contacts{}, ErrUnavailable
 	}
-	if _, err := s.live(ctx, sess, db.User{ID: row.ID, Status: row.Status, DeletedAt: row.DeletedAt, AuthVersion: row.AuthVersion}); err != nil {
-		return Contacts{}, err
+	if s.deps.Primary == nil {
+		if _, err := s.live(ctx, sess, db.User{ID: row.ID, Status: row.Status, DeletedAt: row.DeletedAt, AuthVersion: row.AuthVersion}); err != nil {
+			return Contacts{}, err
+		}
 	}
 	var out Contacts
 	if row.Email != nil {
@@ -358,11 +473,12 @@ type pendingEnvelope struct {
 	OriginalState          []byte    `json:"original_state"`
 	ExpiresAt              time.Time `json:"expires_at"`
 	Destination            string    `json:"destination"`
+	SQLAuthority           []byte    `json:"sql_authority,omitempty"`
 }
 
 func envelopeFor(row db.ContactChangeAttempt, destination string) pendingEnvelope {
 	// SQL preserves the instant, not Go's location; sealed bytes are canonical UTC.
-	return pendingEnvelope{"contact_change_destination:v1", hex.EncodeToString(row.Digest), row.UserID, row.SessionID, row.DpopJkt, row.AuthVersion, row.Target, row.AuthorizationMethod, row.AuthorizationExpiresAt.Time.UTC(), row.Channel, row.ContactMac, row.OriginalStateDigest, row.ExpiresAt.Time.UTC(), destination}
+	return pendingEnvelope{"contact_change_destination:v1", hex.EncodeToString(row.Digest), row.UserID, row.SessionID, row.DpopJkt, row.AuthVersion, row.Target, row.AuthorizationMethod, row.AuthorizationExpiresAt.Time.UTC(), row.Channel, row.ContactMac, row.OriginalStateDigest, row.ExpiresAt.Time.UTC(), destination, row.SqlAuthority}
 }
 func (s *Service) seal(ctx context.Context, row db.ContactChangeAttempt, destination string) ([]byte, error) {
 	plain, err := json.Marshal(envelopeFor(row, destination))
@@ -446,7 +562,7 @@ func (s *Service) validatePending(ctx context.Context, tx pgx.Tx, q *db.Queries,
 	if !time.Now().Before(row.ExpiresAt.Time) || !time.Now().Before(row.AuthorizationExpiresAt.Time) {
 		return ErrExpired
 	}
-	live, err := s.live(ctx, sess, u)
+	live, err := s.held(ctx, tx, sess, u)
 	if err != nil {
 		return err
 	}
@@ -463,11 +579,25 @@ func (s *Service) validatePending(ctx context.Context, tx pgx.Tx, q *db.Queries,
 	if err := authorizeFactor(protection, row.AuthorizationMethod); err != nil {
 		return err
 	}
+	if s.deps.Primary != nil && row.AuthorizationMethod != "password_contact" {
+		var grant session.ActionGrant
+		if json.Unmarshal(row.SqlAuthority, &grant) != nil || grant.Method != row.AuthorizationMethod || !row.AuthorizationExpiresAt.Time.Equal(grant.Deadline) || row.ExpiresAt.Time.After(grant.Deadline) {
+			return ErrUnauthorized
+		}
+		if err := s.deps.Grants.Validate(ctx, tx, sess, grant); err != nil {
+			return err
+		}
+	}
 	if row.AuthorizationMethod == "password_contact" {
 		if s.deps.Proofs == nil || row.Channel == nil {
 			return ErrUnauthorized
 		}
 		authorization := actionproof.ContactAuthorization{Action: "contact_change", Target: row.Target, Channel: *row.Channel, EvidenceMAC: row.ContactMac, SessionID: row.SessionID, DPoPJKT: row.DpopJkt, AuthVersion: row.AuthVersion, ExpiresAt: row.AuthorizationExpiresAt.Time}
+		if s.deps.Primary != nil {
+			if json.Unmarshal(row.SqlAuthority, &authorization.SourceDigest) != nil || authorization.SourceDigest == ([32]byte{}) {
+				return ErrUnauthorized
+			}
+		}
 		if err := s.deps.Proofs.ValidateContactTx(ctx, tx, sess, authorization, guard); err != nil {
 			return safeError(err)
 		}
@@ -493,99 +623,116 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 	handle := base64.RawURLEncoding.EncodeToString(raw)
 	clear(raw)
 	digest := sha256.Sum256([]byte(handle))
-	deadlineCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tx, err := s.deps.DB.BeginTx(deadlineCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return StartResult{}, ErrUnavailable
-	}
-	defer rollback(deadlineCtx, tx)
-	q, u, guard, live, err := s.lock(deadlineCtx, tx, sess)
-	if err != nil {
-		return StartResult{}, err
-	}
-	protection, err := s.readProtection(deadlineCtx, tx, u, guard)
-	if err != nil {
-		return StartResult{}, ErrUnavailable
-	}
-	authority, method, err := s.authorize(deadlineCtx, tx, sess, protection, guard, auth, "contact_change", target)
-	if err != nil {
-		return StartResult{}, err
-	}
-	expires := time.Now().UTC().Add(s.deps.Codes.OwnershipTTL(channelFor(target)))
-	for _, limit := range []time.Time{authority.ExpiresAt, sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {
-		if limit.Before(expires) {
-			expires = limit
-		}
-	}
-	expires = expires.UTC().Truncate(time.Millisecond)
-	if !time.Now().Before(expires) {
-		return StartResult{}, ErrExpired
-	}
-	original, err := s.originalState(deadlineCtx, q, u, target)
-	if err != nil {
-		return StartResult{}, err
-	}
-	row := db.ContactChangeAttempt{Digest: digest[:], UserID: u.ID, SessionID: sess.ID, DpopJkt: sess.DPoPJKT, AuthVersion: sess.AuthVersion, Target: target, AuthorizationMethod: method, AuthorizationExpiresAt: stamp(authority.ExpiresAt.UTC().Truncate(time.Microsecond)), OriginalStateDigest: original, ExpiresAt: stamp(expires)}
-	if method == "password_contact" {
-		row.Channel = &authority.Channel
-		row.ContactMac = authority.EvidenceMAC
-	}
-	row.DestinationEncrypted, err = s.seal(deadlineCtx, row, destination)
-	if err != nil {
-		return StartResult{}, err
-	}
-	defer clear(row.DestinationEncrypted)
-	binding := contactcode.OwnershipBinding{DeletionBinding: contactcode.DeletionBinding{AccountID: u.ID, AuthVersion: sess.AuthVersion, SessionID: sess.ID, JKT: sess.DPoPJKT}, Target: target, Destination: destination}
-	prepared, err := s.deps.Codes.PrepareOwnership(deadlineCtx, binding, handle, expires, sourceIP)
-	if err != nil {
-		return StartResult{}, safeError(err)
-	}
-	defer prepared.Clear()
-	if !prepared.ExpiresAt().Equal(expires) {
-		return StartResult{}, ErrUnavailable
-	}
-	if _, err := q.DeleteCurrentContactChangeAttempt(deadlineCtx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
-		return StartResult{}, ErrUnavailable
-	}
-	count, err := q.CreateContactChangeAttempt(deadlineCtx, db.CreateContactChangeAttemptParams{Digest: row.Digest, UserID: row.UserID, SessionID: row.SessionID, DpopJkt: row.DpopJkt, AuthVersion: row.AuthVersion, Target: row.Target, AuthorizationMethod: row.AuthorizationMethod, AuthorizationExpiresAt: row.AuthorizationExpiresAt, Channel: row.Channel, ContactMac: row.ContactMac, OriginalStateDigest: row.OriginalStateDigest, DestinationEncrypted: row.DestinationEncrypted, ExpiresAt: row.ExpiresAt})
-	if err != nil || count != 1 {
-		return StartResult{}, ErrUnavailable
-	}
-	if !time.Now().Before(expires) {
-		return StartResult{}, ErrExpired
-	}
-	if err := tx.Commit(deadlineCtx); err != nil {
-		return StartResult{}, ErrOutcomeUnknown
-	}
-	err = s.deps.Codes.DispatchOwnership(ctx, prepared, func(checkCtx context.Context) error {
-		checkCtx, stop := context.WithTimeout(checkCtx, 5*time.Second)
-		defer stop()
-		checkTx, err := s.deps.DB.BeginTx(checkCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-		if err != nil {
-			return ErrUnavailable
-		}
-		defer rollback(checkCtx, checkTx)
-		currentQ, currentUser, currentGuard, _, err := s.lock(checkCtx, checkTx, sess)
+	var prepared *contactcode.PreparedOwnership
+	var expires time.Time
+	err = s.transaction(ctx, func(deadlineCtx context.Context, tx pgx.Tx) error {
+		q, u, guard, live, err := s.lock(deadlineCtx, tx, sess)
 		if err != nil {
 			return err
 		}
-		current, err := currentQ.GetContactChangeAttempt(checkCtx, attemptParams(sess, target, handle))
-		if errors.Is(err, pgx.ErrNoRows) {
+		protection, err := s.readProtection(deadlineCtx, tx, u, guard)
+		if err != nil {
+			return ErrUnavailable
+		}
+		if s.deps.Primary != nil {
+			if _, err := q.DeleteCurrentContactChangeAttempt(deadlineCtx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
+				return ErrUnavailable
+			}
+		}
+		authority, method, err := s.authorize(deadlineCtx, tx, sess, protection, guard, auth, "contact_change", target)
+		if err != nil {
+			return err
+		}
+		expires = time.Now().UTC().Add(s.deps.Codes.OwnershipTTL(channelFor(target)))
+		for _, limit := range []time.Time{authority.ExpiresAt, sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {
+			if limit.Before(expires) {
+				expires = limit
+			}
+		}
+		expires = expires.UTC().Truncate(time.Millisecond)
+		if !time.Now().Before(expires) {
 			return ErrExpired
 		}
+		original, err := s.originalState(deadlineCtx, q, u, target)
 		if err != nil {
+			return err
+		}
+		row := db.ContactChangeAttempt{Digest: digest[:], UserID: u.ID, SessionID: sess.ID, DpopJkt: sess.DPoPJKT, AuthVersion: sess.AuthVersion, Target: target, AuthorizationMethod: method, AuthorizationExpiresAt: stamp(authority.ExpiresAt.UTC().Truncate(time.Microsecond)), OriginalStateDigest: original, ExpiresAt: stamp(expires)}
+		if authority.SQLGrant != nil {
+			row.SqlAuthority, err = json.Marshal(authority.SQLGrant)
+			if err != nil {
+				return err
+			}
+		}
+		if method == "password_contact" {
+			if s.deps.Primary != nil {
+				row.SqlAuthority, err = json.Marshal(authority.SourceDigest)
+				if err != nil {
+					return err
+				}
+			}
+			row.Channel = &authority.Channel
+			row.ContactMac = authority.EvidenceMAC
+		}
+		row.DestinationEncrypted, err = s.seal(deadlineCtx, row, destination)
+		if err != nil {
+			return err
+		}
+		defer clear(row.DestinationEncrypted)
+		binding := contactcode.OwnershipBinding{DeletionBinding: contactcode.DeletionBinding{AccountID: u.ID, AuthVersion: sess.AuthVersion, SessionID: sess.ID, JKT: sess.DPoPJKT}, Target: target, Destination: destination}
+		prepared, err = s.deps.Codes.PrepareOwnership(deadlineCtx, binding, handle, expires, sourceIP)
+		if err != nil {
+			return safeError(err)
+		}
+		if !prepared.ExpiresAt().Equal(expires) {
 			return ErrUnavailable
 		}
-		currentDestination, err := s.open(checkCtx, current)
-		if err != nil || currentDestination != destination || !current.ExpiresAt.Time.Equal(expires) {
-			return ErrUnauthorized
+		if s.deps.Primary == nil {
+			if _, err := q.DeleteCurrentContactChangeAttempt(deadlineCtx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
+				return ErrUnavailable
+			}
 		}
-		protection, err := s.readProtection(checkCtx, checkTx, currentUser, currentGuard)
-		if err != nil {
+		count, err := q.CreateContactChangeAttempt(deadlineCtx, db.CreateContactChangeAttemptParams{Digest: row.Digest, UserID: row.UserID, SessionID: row.SessionID, DpopJkt: row.DpopJkt, AuthVersion: row.AuthVersion, Target: row.Target, AuthorizationMethod: row.AuthorizationMethod, AuthorizationExpiresAt: row.AuthorizationExpiresAt, Channel: row.Channel, ContactMac: row.ContactMac, OriginalStateDigest: row.OriginalStateDigest, DestinationEncrypted: row.DestinationEncrypted, ExpiresAt: row.ExpiresAt, SqlAuthority: row.SqlAuthority})
+		if err != nil || count != 1 {
 			return ErrUnavailable
 		}
-		return s.validatePending(checkCtx, checkTx, currentQ, sess, currentUser, current, currentGuard, protection)
+		if !time.Now().Before(expires) {
+			return ErrExpired
+		}
+		return s.deadline(deadlineCtx, tx, sess, expires)
+	})
+	if prepared != nil {
+		defer prepared.Clear()
+	}
+	if err != nil {
+		return StartResult{}, safeError(err)
+	}
+	err = s.deps.Codes.DispatchOwnership(ctx, prepared, func(checkCtx context.Context) error {
+		return s.transaction(checkCtx, func(checkCtx context.Context, checkTx pgx.Tx) error {
+			currentQ, currentUser, currentGuard, _, err := s.lock(checkCtx, checkTx, sess)
+			if err != nil {
+				return err
+			}
+			current, err := currentQ.GetContactChangeAttempt(checkCtx, attemptParams(sess, target, handle))
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrExpired
+			}
+			if err != nil {
+				return ErrUnavailable
+			}
+			currentDestination, err := s.open(checkCtx, current)
+			if err != nil || currentDestination != destination || !current.ExpiresAt.Time.Equal(expires) {
+				return ErrUnauthorized
+			}
+			protection, err := s.readProtection(checkCtx, checkTx, currentUser, currentGuard)
+			if err != nil {
+				return ErrUnavailable
+			}
+			if err := s.validatePending(checkCtx, checkTx, currentQ, sess, currentUser, current, currentGuard, protection); err != nil {
+				return err
+			}
+			return s.deadline(checkCtx, checkTx, sess, current.ExpiresAt.Time)
+		})
 	})
 	if err != nil {
 		return StartResult{}, safeError(err)
@@ -651,115 +798,123 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 			return false, ErrUnavailable
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	defer rollback(ctx, tx)
-	q, u, guard, _, err := s.lock(ctx, tx, sess)
-	if err != nil {
-		return false, err
-	}
-	current, err := q.GetContactChangeAttempt(ctx, attemptParams(sess, target, handle))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, ErrExpired
-	}
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	if !bytes.Equal(current.DestinationEncrypted, row.DestinationEncrypted) {
-		return false, ErrUnauthorized
-	}
-	currentDestination, err := s.open(ctx, current)
-	if err != nil || currentDestination != destination {
-		return false, ErrUnauthorized
-	}
-	protection, err := s.readProtection(ctx, tx, u, guard)
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	if err := s.validatePending(ctx, tx, q, sess, u, current, guard, protection); err != nil {
-		return false, err
-	}
-	sameEmail := target == contactproof.Email && u.Email != nil && *u.Email == destination
-	result := protection
-	prior := protection.Phone
-	if target == contactproof.Email {
-		prior = protection.Email
-		result.Email = verified
-	} else {
-		result.Phone = verified
-	}
-	if err := result.CheckResulting(); err != nil {
-		return false, err
-	}
-	preserveEvidence := prior != nil && prior.Destination == destination
-	if !preserveEvidence {
-		var count int64
-		if target == contactproof.Email {
-			count, err = q.SetUserEmailIfAuthorized(ctx, db.SetUserEmailIfAuthorizedParams{UserID: u.ID, Email: destination, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
+	err = s.transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q, u, guard, _, err := s.lock(ctx, tx, sess)
+		if err != nil {
+			return err
+		}
+		if s.deps.Primary != nil {
+			if err := owned.SpendTx(ctx, tx); err != nil {
+				return safeError(err)
+			}
+		}
+		var current db.ContactChangeAttempt
+		if s.deps.Primary != nil {
+			current, err = q.TakeContactChangeAttempt(ctx, db.TakeContactChangeAttemptParams(attemptParams(sess, target, handle)))
 		} else {
-			count, err = q.SetManagedUserPhone(ctx, db.SetManagedUserPhoneParams{UserID: u.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: index, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
+			current, err = q.GetContactChangeAttempt(ctx, attemptParams(sess, target, handle))
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrExpired
 		}
 		if err != nil {
-			return false, writeError(err)
+			return ErrUnavailable
 		}
-		if count != 1 {
-			return false, ErrExpired
+		if !bytes.Equal(current.DestinationEncrypted, row.DestinationEncrypted) {
+			return ErrUnauthorized
 		}
-		// Contact UPDATE must run first: the existing trigger invalidates old evidence.
-		if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: u.ID, Channel: target, EvidenceEncrypted: evidence}); err != nil {
-			return false, ErrUnavailable
+		currentDestination, err := s.open(ctx, current)
+		if err != nil || currentDestination != destination {
+			return ErrUnauthorized
 		}
-	}
-	if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
-		return false, ErrUnavailable
-	}
-	if target == contactproof.Email && !sameEmail {
-		if _, err := lifecycle.EnqueueEmailChange(ctx, q, u.ID, u.Status); err != nil {
-			return false, ErrUnavailable
-		}
-	}
-	count, err := q.ConsumeContactChangeAttempt(ctx, db.ConsumeContactChangeAttemptParams{Digest: current.Digest, UserID: u.ID, SessionID: current.SessionID, DpopJkt: current.DpopJkt, AuthVersion: current.AuthVersion, Target: current.Target})
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	if count != 1 || !time.Now().Before(current.ExpiresAt.Time) {
-		return false, ErrExpired
-	}
-	if err := owned.SpendTx(ctx, tx); err != nil {
-		return false, safeError(err)
-	}
-	if !preserveEvidence {
-		committed, err := q.GetUserByID(ctx, u.ID)
+		protection, err := s.readProtection(ctx, tx, u, guard)
 		if err != nil {
-			return false, ErrUnavailable
+			return ErrUnavailable
 		}
-		channel := "mobile"
-		exists := len(u.PhoneEncrypted) > 0
-		same := u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index
+		if err := s.validatePending(ctx, tx, q, sess, u, current, guard, protection); err != nil {
+			return err
+		}
+		sameEmail := target == contactproof.Email && u.Email != nil && *u.Email == destination
+		result := protection
+		prior := protection.Phone
 		if target == contactproof.Email {
-			channel = "email"
-			exists = u.Email != nil
-			same = sameEmail
+			prior = protection.Email
+			result.Email = verified
+		} else {
+			result.Phone = verified
 		}
-		if !same {
-			operation := "added"
-			if exists {
-				operation = "replaced"
+		if err := result.CheckResulting(); err != nil {
+			return err
+		}
+		preserveEvidence := prior != nil && prior.Destination == destination
+		if !preserveEvidence {
+			var count int64
+			if target == contactproof.Email {
+				count, err = q.SetUserEmailIfAuthorized(ctx, db.SetUserEmailIfAuthorizedParams{UserID: u.ID, Email: destination, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
+			} else {
+				count, err = q.SetManagedUserPhone(ctx, db.SetManagedUserPhoneParams{UserID: u.ID, PhoneEncrypted: encrypted, PhoneBlindIndex: index, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
 			}
-			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": operation}); err != nil {
-				return false, ErrUnavailable
+			if err != nil {
+				return writeError(err)
+			}
+			if count != 1 {
+				return ErrExpired
+			}
+			// Contact UPDATE must run first: the existing trigger invalidates old evidence.
+			if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: u.ID, Channel: target, EvidenceEncrypted: evidence}); err != nil {
+				return ErrUnavailable
 			}
 		}
-		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "verified"}); err != nil {
-			return false, ErrUnavailable
+		if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
+			return ErrUnavailable
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, ErrOutcomeUnknown
+		if target == contactproof.Email && !sameEmail {
+			if _, err := lifecycle.EnqueueEmailChange(ctx, q, u.ID, u.Status); err != nil {
+				return ErrUnavailable
+			}
+		}
+		if s.deps.Primary == nil {
+			count, err := q.ConsumeContactChangeAttempt(ctx, db.ConsumeContactChangeAttemptParams{Digest: current.Digest, UserID: u.ID, SessionID: current.SessionID, DpopJkt: current.DpopJkt, AuthVersion: current.AuthVersion, Target: current.Target})
+			if err != nil {
+				return ErrUnavailable
+			}
+			if count != 1 || !time.Now().Before(current.ExpiresAt.Time) {
+				return ErrExpired
+			}
+			if err := owned.SpendTx(ctx, tx); err != nil {
+				return safeError(err)
+			}
+		}
+		if !preserveEvidence {
+			committed, err := q.GetUserByID(ctx, u.ID)
+			if err != nil {
+				return ErrUnavailable
+			}
+			channel := "mobile"
+			exists := len(u.PhoneEncrypted) > 0
+			same := u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index
+			if target == contactproof.Email {
+				channel = "email"
+				exists = u.Email != nil
+				same = sameEmail
+			}
+			if !same {
+				operation := "added"
+				if exists {
+					operation = "replaced"
+				}
+				if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": operation}); err != nil {
+					return ErrUnavailable
+				}
+			}
+			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "verified"}); err != nil {
+				return ErrUnavailable
+			}
+		}
+		return s.deadline(ctx, tx, sess, current.ExpiresAt.Time)
+	})
+	if err != nil {
+		return false, safeError(err)
 	}
 	session.SecurityChangeCommitted(ctx)
 	return true, nil
@@ -770,87 +925,88 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 	if !validTarget(target) {
 		return false, ErrInvalid
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	tx, err := s.deps.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	defer rollback(ctx, tx)
-	q, u, guard, live, err := s.lock(ctx, tx, sess)
-	if err != nil {
-		return false, err
-	}
-	if target == contactproof.Email && u.Email != nil {
-		return false, ErrEmailRemovalUnavailable
-	}
-	protection, err := s.readProtection(ctx, tx, u, guard)
-	if err != nil {
-		return false, ErrUnavailable
-	}
-	authority, _, err := s.authorize(ctx, tx, sess, protection, guard, auth, "contact_remove", target)
-	if err != nil {
-		return false, err
-	}
-	if target == contactproof.Phone && len(u.PhoneEncrypted) != 0 {
-		result := protection
-		result.Phone = nil
-		if err := result.CheckResulting(); err != nil {
-			return false, err
-		}
-	}
-	expires := authority.ExpiresAt
-	for _, limit := range []time.Time{sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {
-		if limit.Before(expires) {
-			expires = limit
-		}
-	}
-	expires = expires.UTC().Truncate(time.Millisecond)
-	currentLive, err := s.live(ctx, sess, u)
-	if err != nil {
-		return false, err
-	}
-	for _, limit := range []time.Time{currentLive.IdleExpiry, currentLive.AbsoluteExpiry} {
-		if limit.Before(expires) {
-			expires = limit.UTC().Truncate(time.Millisecond)
-		}
-	}
-	if !time.Now().Before(expires) {
-		return false, ErrExpired
-	}
 	var count int64
-	if target == contactproof.Phone {
-		count, err = q.RemoveManagedUserPhone(ctx, db.RemoveManagedUserPhoneParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
-	} else {
-		count, err = q.RemoveUserEmailIfAuthorized(ctx, db.RemoveUserEmailIfAuthorizedParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
-	}
-	if err != nil || count < 0 || count > 1 {
-		return false, ErrUnavailable
-	}
-	if count == 1 {
-		if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
-			return false, ErrUnavailable
-		}
-		if _, err := q.DeleteCurrentContactChangeAttempt(ctx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
-			return false, ErrUnavailable
-		}
-		committed, err := q.GetUserByID(ctx, u.ID)
+	err := s.transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q, u, guard, live, err := s.lock(ctx, tx, sess)
 		if err != nil {
-			return false, ErrUnavailable
+			return err
 		}
-		channel := "mobile"
-		if target == contactproof.Email {
-			channel = "email"
+		if target == contactproof.Email && u.Email != nil {
+			return ErrEmailRemovalUnavailable
 		}
-		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "removed"}); err != nil {
-			return false, ErrUnavailable
+		protection, err := s.readProtection(ctx, tx, u, guard)
+		if err != nil {
+			return ErrUnavailable
 		}
-	}
-	if !time.Now().Before(expires) {
-		return false, ErrExpired
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, ErrOutcomeUnknown
+		if s.deps.Primary != nil && target == contactproof.Phone && (len(u.PhoneEncrypted) != 0 || u.PhoneBlindIndex != nil) {
+			if _, err := q.DeleteCurrentContactChangeAttempt(ctx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
+				return ErrUnavailable
+			}
+		}
+		authority, _, err := s.authorize(ctx, tx, sess, protection, guard, auth, "contact_remove", target)
+		if err != nil {
+			return err
+		}
+		if target == contactproof.Phone && len(u.PhoneEncrypted) != 0 {
+			result := protection
+			result.Phone = nil
+			if err := result.CheckResulting(); err != nil {
+				return err
+			}
+		}
+		expires := authority.ExpiresAt
+		for _, limit := range []time.Time{sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {
+			if limit.Before(expires) {
+				expires = limit
+			}
+		}
+		expires = expires.UTC().Truncate(time.Millisecond)
+		currentLive, err := s.held(ctx, tx, sess, u)
+		if err != nil {
+			return err
+		}
+		for _, limit := range []time.Time{currentLive.IdleExpiry, currentLive.AbsoluteExpiry} {
+			if limit.Before(expires) {
+				expires = limit.UTC().Truncate(time.Millisecond)
+			}
+		}
+		if !time.Now().Before(expires) {
+			return ErrExpired
+		}
+		if target == contactproof.Phone {
+			count, err = q.RemoveManagedUserPhone(ctx, db.RemoveManagedUserPhoneParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
+		} else {
+			count, err = q.RemoveUserEmailIfAuthorized(ctx, db.RemoveUserEmailIfAuthorizedParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
+		}
+		if err != nil || count < 0 || count > 1 {
+			return ErrUnavailable
+		}
+		if count == 1 {
+			if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
+				return ErrUnavailable
+			}
+			if _, err := q.DeleteCurrentContactChangeAttempt(ctx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
+				return ErrUnavailable
+			}
+			committed, err := q.GetUserByID(ctx, u.ID)
+			if err != nil {
+				return ErrUnavailable
+			}
+			channel := "mobile"
+			if target == contactproof.Email {
+				channel = "email"
+			}
+			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "removed"}); err != nil {
+				return ErrUnavailable
+			}
+		}
+		if !time.Now().Before(expires) {
+			return ErrExpired
+		}
+		return s.deadline(ctx, tx, sess, expires)
+	})
+	if err != nil {
+		return false, safeError(err)
 	}
 	if count == 1 {
 		session.SecurityChangeCommitted(ctx)
@@ -910,7 +1066,8 @@ func safeError(err error) error {
 	if errors.Is(err, contactcode.ErrSendFailed) {
 		return contactcode.ErrSendFailed
 	}
-	if errors.Is(err, actionproof.ErrInvalid) || errors.Is(err, actionproof.ErrUnauthorized) {
+	if errors.Is(err, stepup.ErrInvalidGrant) || errors.Is(err, stepup.ErrGrantConsumed) || errors.Is(err, stepup.ErrNoGrant) ||
+		errors.Is(err, session.ErrNoSession) || errors.Is(err, session.ErrAccountIneligible) || errors.Is(err, actionproof.ErrInvalid) || errors.Is(err, actionproof.ErrUnauthorized) {
 		return ErrUnauthorized
 	}
 	if errors.Is(err, actionproof.ErrContactExpired) {

@@ -1840,3 +1840,42 @@ Focused Go race tests and vet, SQL vet, web lint and type checking, 163 focused
 web tests and 195 harness tests passed. The independent static review found
 no blocking findings within the staged SQL scope. Hosted CI and independent
 manual platform/Persian/accessibility acceptance are still pending.
+
+## T22A deciding-transaction checks
+
+The portal browser job executes `t22a-decisions.mjs` against owned PostgreSQL
+and Redis with the race detector. The expanded inventory covers ordinary UV
+and TOTP earning, scoped proof HTTP issuance and spending, pending first and
+additional passkeys, MFA setup/verify/disable, contact ownership and removal,
+blocked-lock revocation/expiry, replica contention and lost COMMIT acknowledgements.
+The inventory includes native UV password mutations on accounts without MFA,
+scoped password-change SID revocation, and TOTP earning after a committed burn
+with a real SID or policy wait. [Identity API run 51052210173](https://github.com/hatefsystems/identity/actions/runs/51052210173)
+on revision `db34776b0b06926b72ef2b6422b1ce45e0590001` passed all 34 applicable
+hosted jobs (with release publication skipped as expected on `t22a`), including
+all eight integration suites (15,075 tests), all fourteen package race cells
+(1,621 tests), the corrected standalone web image and production-browser CSP
+gate (`web:test-csp-browser` across `en` and `fa-IR`), the dependent full-stack
+Compose smoke gate (`compose-smoke`), and all admin, geography, registration,
+privileged and portal browser suites with verified teardown.
+SQL session browser acceptance exercises the untagged production API binary in
+both locales with synthetic authenticators and owned SMTP and SMS.ir contract
+fixtures. Each maintenance locale retains the actual contact quotas and verifies
+teardown. Live provider receipts and physical authenticator acceptance remain
+independent.
+The historical `redisbrowserregression` build stays excluded from images and
+cannot supply production-binary acceptance.
+
+Independent final-source security review confirmed zero in-scope defects across
+all ordinary SQL action consumers, and the project owner approved scoped
+technical acceptance of the disposable T22A foundation and a limited development
+handoff to `T23A` (after PR merge approval and green post-merge `main` CI;
+documentation revision `15ba2ba8978e79f4333defb9a1df0f397b964e97` also passed
+all 34 applicable jobs in
+[Identity API run 51171096624](https://github.com/hatefsystems/identity/actions/runs/51171096624));
+see [the T22A record](t22a-deciding-transaction-verification.md). Previously
+accepted `T23-C01` remains intact, while `T22A-C01` remains open pending `T23A`
+durable repair-barrier enforcement, open upstream `C01` closures (`T16A-C01`,
+`T17A-C01`, `T21A-C01`, `T22-C01`) and independent manual/deployment gates
+(`G02`–`G14`). `T27`, `T41C`, CP03 hardware restrictions and production
+activation gates remain unchanged.

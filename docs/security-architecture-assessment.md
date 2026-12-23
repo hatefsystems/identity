@@ -109,3 +109,14 @@ static planning evidence; the policy and this refreshed assessment govern curren
 target decisions and source findings, respectively.
 No application, test, configuration, migration, historical `tasks.md`, database,
 dependency or Git-state mutation is part of this scope.
+
+## T22A current boundary
+
+The continued disposable SQL action integration covers password and key
+mutation, native UV and TOTP Step-up, first/additional passkey registration,
+MFA maintenance, contact ownership/change/removal and scoped proof spends.
+The original Redis-under-lock finding is retained as baseline evidence.
+Final acceptance requires the exact-source evidence and independent review
+recorded in [the T22A record](t22a-deciding-transaction-verification.md).
+Restricted repair, durable barrier, recovery-code issuance and deletion retain
+their named downstream owners; production activation is still gated.

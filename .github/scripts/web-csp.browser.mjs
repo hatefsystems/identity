@@ -140,6 +140,11 @@ async function checkPublicAppearance(browser, baseURL, documentPaths) {
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
       const observed = observePage(page);
+      let scriptFailures = 0;
+      page.on('requestfailed', (request) => { if (request.resourceType() === 'script') scriptFailures++; });
+      page.on('response', (response) => {
+        if (response.request().resourceType() === 'script' && response.status() >= 400) scriptFailures++;
+      });
       const cold = async () => {
         const response = await page.goto(new URL('/', baseURL).href, { waitUntil: 'load' });
         assert.equal(response.status(), 200);
@@ -166,8 +171,17 @@ async function checkPublicAppearance(browser, baseURL, documentPaths) {
         });
       }
       const alternate = theme === 'dark' ? 'light' : 'dark';
-      await setBrowserTheme(page, alternate);
-      await setBrowserTheme(page, theme);
+      try {
+        await setBrowserTheme(page, alternate);
+        await setBrowserTheme(page, theme);
+      } catch (error) {
+        // Keep CI failures attributable to a public appearance case without
+        // emitting browser exception text, URLs, cookies or DOM values.
+        console.error(JSON.stringify({ check: 'public-appearance-failure', locale: browserLocale(), theme, os,
+          browserErrors: observed.errors.length, scriptFailures,
+          cspErrors: observed.errors.filter((message) => /Content Security Policy/i.test(message)).length }));
+        throw error;
+      }
       await exercisePreferenceFailure(page, observed.expectResourceFailure, { theme: alternate });
       await cold();
       const marker = randomUUID();

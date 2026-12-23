@@ -29,6 +29,7 @@ type RegistrationAuthorization struct {
 	AuthVersion int64
 	ExpiresAt   time.Time
 	Proof       string
+	SQLToken    string
 }
 
 // SessionReader checks raw liveness without account locks or activity renewal.

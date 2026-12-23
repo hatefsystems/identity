@@ -79,14 +79,14 @@ DELETE FROM public.contact_management_action_proofs p USING expired e WHERE p.di
 -- name: CreateContactChangeAttempt :execrows
 INSERT INTO public.contact_change_attempts
     (digest,user_id,session_id,dpop_jkt,auth_version,target,authorization_method,
-     authorization_expires_at,channel,contact_mac,original_state_digest,destination_encrypted,expires_at)
+     authorization_expires_at,channel,contact_mac,original_state_digest,destination_encrypted,expires_at,sql_authority)
 SELECT sqlc.arg('digest')::bytea, sqlc.arg('user_id')::uuid,
        sqlc.arg('session_id')::text, sqlc.arg('dpop_jkt')::text,
        sqlc.arg('auth_version')::bigint, sqlc.arg('target')::text,
        sqlc.arg('authorization_method')::text, sqlc.arg('authorization_expires_at')::timestamptz,
        sqlc.narg('channel')::text, sqlc.narg('contact_mac')::bytea,
        sqlc.arg('original_state_digest')::bytea, sqlc.arg('destination_encrypted')::bytea,
-       sqlc.arg('expires_at')::timestamptz
+       sqlc.arg('expires_at')::timestamptz, sqlc.narg('sql_authority')::bytea
 WHERE sqlc.arg('expires_at')::timestamptz > clock_timestamp();
 
 -- name: GetContactChangeAttempt :one
@@ -107,6 +107,15 @@ WHERE digest = sqlc.arg('digest')::bytea AND user_id = sqlc.arg('user_id')::uuid
   AND session_id = sqlc.arg('session_id')::text AND dpop_jkt = sqlc.arg('dpop_jkt')::text
   AND auth_version = sqlc.arg('auth_version')::bigint AND target = sqlc.arg('target')::text
   AND expires_at > clock_timestamp();
+
+-- name: TakeContactChangeAttempt :one
+-- SQL deciding transaction consumes pending state before later credential locks.
+DELETE FROM public.contact_change_attempts
+WHERE digest = sqlc.arg('digest')::bytea AND user_id = sqlc.arg('user_id')::uuid
+  AND session_id = sqlc.arg('session_id')::text AND dpop_jkt = sqlc.arg('dpop_jkt')::text
+  AND auth_version = sqlc.arg('auth_version')::bigint AND target = sqlc.arg('target')::text
+  AND expires_at > clock_timestamp()
+RETURNING *;
 
 -- name: CleanupExpiredContactChangeAttempts :execrows
 WITH expired AS (

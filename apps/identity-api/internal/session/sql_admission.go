@@ -10,6 +10,7 @@ import (
 	"hash"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -202,6 +203,30 @@ type BudgetScope struct{ Budget, Value string }
 // Charge locks in digest order and evaluates in admission order. Earlier
 // qualifying debits commit even if a later budget in this request denies.
 func (s *SQLAdmission) Charge(ctx context.Context, scopes ...BudgetScope) (bool, error) {
+	return s.charge(ctx, budgetLimits, scopes...)
+}
+
+// Allow implements the password mutation limiter. The existing minute-window
+// ledger has separate identifier and subnet classes. Domain separation keeps
+// these charges independent of login and of each other under key rotation.
+func (s *SQLAdmission) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
+	const prefix = "rate:actionproof:password:mutation:"
+	var budget string
+	switch {
+	case strings.HasPrefix(key, prefix+"account:") && limit == 5:
+		budget = "login-identifier"
+	case strings.HasPrefix(key, prefix+"source:") && limit == 20:
+		budget = "login-subnet"
+	default:
+		return false, ErrAccountIneligible
+	}
+	if window != time.Minute || s == nil {
+		return false, ErrStoreUnavailable
+	}
+	return s.charge(ctx, map[string]int64{budget: int64(limit)}, BudgetScope{Budget: budget, Value: "\x00password-mutation/v1\x00" + key})
+}
+
+func (s *SQLAdmission) charge(ctx context.Context, limits map[string]int64, scopes ...BudgetScope) (bool, error) {
 	if len(scopes) == 0 {
 		return false, ErrAccountIneligible
 	}
@@ -212,7 +237,7 @@ func (s *SQLAdmission) Charge(ctx context.Context, scopes ...BudgetScope) (bool,
 	var locks []int64
 	var debits []debit
 	for _, scope := range scopes {
-		if budgetLimits[scope.Budget] == 0 || scope.Value == "" || len(scope.Value) > 8192 {
+		if limits[scope.Budget] == 0 || scope.Value == "" || len(scope.Value) > 8192 {
 			return false, ErrAccountIneligible
 		}
 		d := debit{budget: scope.Budget}
@@ -246,7 +271,7 @@ func (s *SQLAdmission) Charge(ctx context.Context, scopes ...BudgetScope) (bool,
 				if err != nil {
 					return err
 				}
-				if n >= budgetLimits[d.budget] {
+				if n >= limits[d.budget] {
 					allowed = false
 					return nil
 				}

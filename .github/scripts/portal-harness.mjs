@@ -12,6 +12,8 @@ import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startMailSink } from './portal-mail-sink.mjs';
+import { startSMSIRSink } from './portal-sms-sink.mjs';
+import { createFixtureTLS } from './provider-fixture-contract.mjs';
 import { acceptanceIdentity, assertExecutedEvidence, assertIdentity, assertRaceToolchain, identityGoModule, integrationPackages, integrationTargets, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
 export { integrationTargets, racePackages } from './acceptance-report.mjs';
 
@@ -33,6 +35,16 @@ export function firstPasskeyActionProof(path, method, value) {
   assert(method === 'POST' && path === '/api/v1/auth/webauthn/register/generate-options' &&
     typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) &&
     Buffer.from(value, 'base64url').toString('base64url') === value, 'Invalid scoped first-passkey proof');
+  return value;
+}
+
+export function maintenanceActionProof(path, method, value) {
+  if (value === undefined) return;
+  if (path === '/api/v1/auth/webauthn/register/generate-options') return firstPasskeyActionProof(path, method, value);
+  const allowed = (method === 'PUT' && path === '/api/v1/users/me/password') ||
+    (method === 'POST' && ['/api/v1/auth/mfa/generate', '/api/v1/users/me/email/send-code', '/api/v1/users/me/phone/send-code'].includes(path)) ||
+    (method === 'DELETE' && ['/api/v1/users/me/email', '/api/v1/users/me/phone'].includes(path));
+  assert(allowed && typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value) && Buffer.from(value, 'base64url').toString('base64url') === value, 'Invalid scoped maintenance proof');
   return value;
 }
 
@@ -144,7 +156,7 @@ export function portalRoute(path) {
   ]) {
     if (pattern.test(pathname)) return template;
   }
-  if (/^\/api\/v1\/(?:admin\/(?:capabilities|users(?:\/lookup)?|audit-logs(?:\/verify)?|ledger\/verify|legal-holds|preservation-requests|legal-inquiry\/lookup)|users\/me(?:\/(?:sessions|profile|private-data|username|deletion))?|auth\/(?:login(?:\/(?:code\/(?:request|verify)|mfa))?|logout|session|stepup\/(?:challenge|verify)|action-proofs\/first-passkey\/(?:challenge|verify)|webauthn\/(?:keys|(?:login|register)\/(?:generate-options|verify))|mfa\/totp\/(?:setup|enable|disable)|recovery-codes\/(?:generate|status|verify)|deletion\/reclaim(?:\/options)?))\/?$/.test(pathname) ||
+  if (/^\/api\/v1\/(?:admin\/(?:capabilities|users(?:\/lookup)?|audit-logs(?:\/verify)?|ledger\/verify|legal-holds|preservation-requests|legal-inquiry\/lookup)|users\/me(?:\/(?:sessions|profile|private-data|username|deletion|contacts|password|(?:email|phone)(?:\/(?:send-code|verify))?))?|auth\/(?:login(?:\/(?:code\/(?:request|verify)|mfa))?|logout|session|stepup\/(?:challenge|verify)|action-proofs\/(?:first-passkey|password-change|mfa-enrollment|contact-change|contact-removal|account-deletion)\/(?:challenge|verify)|webauthn\/(?:keys|(?:login|register)\/(?:generate-options|verify))|mfa(?:\/(?:generate|verify|totp\/(?:setup|enable|disable)))?|recovery-codes\/(?:generate|status|verify)|deletion\/reclaim(?:\/options)?))\/?$/.test(pathname) ||
       /^\/(?:admin(?:\/(?:users|audit-logs|integrity|legal))?|dashboard(?:\/(?:profile|security|sessions|privacy))?|login(?:\/webauthn)?|recover-account)$/.test(pathname)) return pathname;
   if (/^\/api\/v1\/auth\/privileged\/(?:session|(?:login|reauthentication|action-proof)\/(?:options|verify))$/.test(pathname)) return pathname;
   return '[redacted-route]';
@@ -308,7 +320,7 @@ export function browserFailure(error, stage = 'unknown') {
   const location =
     typeof error?.stack === 'string'
       ? error.stack.match(
-          /(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|login-browser|privileged-browser-ui|geography-(?:browser|harness))\.mjs:\d+:\d+/
+          /(?:web-(?:portal|admin|csp)\.browser|portal-harness|browser-localization|sql-session-browser|sql-session-actions|login-browser|privileged-browser-ui|geography-(?:browser|harness))\.mjs:\d+:\d+/
         )?.[0]
       : undefined;
   const checkpoint = /^[a-zA-Z-]{1,64}$/.test(stage) ? stage : 'unknown';
@@ -958,7 +970,101 @@ export async function runPortalIntegrationSuites({ invocation = integrationInvoc
   return report;
 }
 
-export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false, privileged = false } = {}) {
+const redisRegressionTag = 'redisbrowserregression';
+
+function serverBuild(binary, expectedTag, lifecycle) {
+  lifecycle.check();
+  const result = spawnSync('go', ['version', '-m', '-json', binary], {
+    cwd: backend, env: cleanEnvironment(), encoding: 'utf8', windowsHide: true,
+    timeout: Math.max(1, Math.min(15_000, lifecycle.remaining())),
+  });
+  assert(!result.error && result.status === 0, 'Could not verify portal API build');
+  const info = JSON.parse(result.stdout);
+  assert.equal(info.Path, `${identityGoModule}/cmd/server`);
+  const settings = new Map(info.Settings.map(({ Key, Value }) => [Key, Value]));
+  assert.equal(settings.get('-tags'), expectedTag, 'Unexpected portal API build tags');
+  return { go: info.GoVersion, revision: settings.get('vcs.revision'), modified: settings.get('vcs.modified') };
+}
+
+async function buildRedisRegression(production, cleanup, lifecycle) {
+  lifecycle.check();
+  const directory = await mkdtemp(resolve(tmpdir(), 'portal-redis-regression-'));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const binary = resolve(directory, process.platform === 'win32' ? 'regression.exe' : 'regression');
+  const result = spawnSync('go', ['build', '-mod=readonly', '-tags', redisRegressionTag, '-o', binary, './cmd/server'], {
+    cwd: backend, env: { ...cleanEnvironment(), GOENV: 'off' }, windowsHide: true,
+    timeout: Math.max(1, Math.min(120_000, lifecycle.remaining())),
+  });
+  assert(!result.error && result.status === 0, 'Disposable Redis browser regression build failed');
+  assert.deepEqual(serverBuild(binary, redisRegressionTag, lifecycle), production,
+    'Redis browser regression and production API builds disagree');
+  return binary;
+}
+
+// A protected handler returning 401/403 is still mounted. Require actual route
+// absence, including direct completions and slash spellings. DELETE /users/me
+// alone shares a path with the live profile GET/PATCH and must return 405.
+export async function verifyRedisClosure(port, origin) {
+  assertLocalOrigin(origin);
+  assert(Number.isInteger(port) && port > 0 && port <= 65535);
+  const check = async (method, path, expected) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/${path}`, {
+      method, headers: { Origin: origin }, redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    await response.arrayBuffer();
+    assert.equal(response.status, expected, `Production Redis route check: ${method} ${path}`);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert(!response.headers.has('set-cookie') && !response.headers.has('dpop-nonce'));
+  };
+  // Positive controls: a live profile/session guard and login MFA validator,
+  // not an empty router, proxy error, disabled API or invalid Origin.
+  for (const path of ['users/me', 'users/me/contacts', 'auth/webauthn/keys', 'auth/recovery-codes/status'])
+    await check('GET', path, 401);
+  await check('POST', 'auth/login/mfa', 400);
+
+  const id = '00000000-0000-4000-8000-000000000001';
+  const closed = {
+    GET: [
+      'admin/capabilities', 'admin/users', `admin/users/${id}`, 'admin/audit-logs', 'admin/audit-logs/verify',
+      'admin/ledger/verify', 'admin/legal-holds', 'admin/legal-cases', `admin/legal-cases/${id}`, 'admin/legal-reviews',
+      `admin/legal-holds/${id}/reviews`, 'admin/legal-transparency/monthly', `admin/legal-transparency/reports/${id}`,
+    ],
+    PATCH: [`auth/webauthn/keys/${id}`, `admin/users/${id}/status`],
+    PUT: ['users/me/password'],
+    DELETE: ['users/me', 'users/me/password', 'users/me/email', 'users/me/phone', 'auth/mfa',
+      `auth/webauthn/keys/${id}`, `admin/legal-holds/${id}`],
+    POST: [
+      'auth/stepup/challenge', 'auth/stepup/verify', 'auth/mfa/generate', 'auth/mfa/verify',
+      ...['account-deletion', 'password-change', 'first-passkey', 'mfa-enrollment', 'contact-change', 'contact-removal']
+        .flatMap((purpose) => ['challenge', 'verify'].map((stage) => `auth/action-proofs/${purpose}/${stage}`)),
+      'auth/webauthn/register/generate-options', 'auth/webauthn/register/verify',
+      'auth/enrollment/webauthn/register/generate-options', 'auth/enrollment/webauthn/register/verify',
+      'auth/recovery/start', 'auth/mfa/verify-recovery-code', 'auth/recovery-codes/generate',
+      'auth/deletion/reclaim/options', 'auth/deletion/reclaim',
+      'users/me/phone/send-code', 'users/me/phone/verify', 'users/me/email/send-code', 'users/me/email/verify',
+      'auth/privileged/session',
+      ...['login', 'reauthentication', 'action-proof'].flatMap((purpose) =>
+        ['options', 'verify'].map((stage) => `auth/privileged/${purpose}/${stage}`)),
+      ...['redeem', 'options', 'register', 'assert'].map((stage) => `auth/privileged/enrollment/${stage}`),
+      ...['options', 'commit', 'receipt'].map((stage) => `auth/privileged/replacement/${stage}`),
+      'admin/users/lookup', 'admin/legal-holds', 'admin/preservation-requests', 'admin/legal-inquiry/lookup',
+      'admin/legal-cases', `admin/legal-holds/${id}/reviews`, 'admin/legal-transparency/reports',
+      ...['revisions', 'reviews', 'close', 'response', 'response/approve', 'response/delivery']
+        .map((stage) => `admin/legal-cases/${id}/${stage}`),
+      ...['approve', 'download'].map((stage) => `admin/legal-transparency/reports/${id}/${stage}`),
+    ],
+  };
+  for (const [method, paths] of Object.entries(closed)) {
+    for (const path of paths) {
+      await check(method, path, path === 'users/me' ? 405 : 404);
+      await check(method, `${path}/`, 404);
+    }
+  }
+}
+
+export async function startPortalHarness({ admin = false, login = false, firstPasskey = false, sqlSessions = false, privileged = false, sqlSMS = false } = {}) {
+  assert(!sqlSMS || sqlSessions && !privileged, 'SMS ownership fixture requires ordinary SQL actions');
+  assert.equal(typeof sqlSessions, 'boolean', 'SQL harness mode must be explicit');
   assert.equal(typeof privileged, 'boolean', 'Privileged harness mode must be explicit');
   assert.equal(typeof admin, 'boolean', 'Admin harness mode must be explicit');
   assert.equal(typeof login, 'boolean', 'Login harness mode must be explicit');
@@ -1085,6 +1191,11 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       publisherBinary = publisherExecutable;
       legalBinary = legalExecutable;
     }
+    // Only the historical portal (including gallery), first-key and admin
+    // journeys need the retired Redis capabilities. Never replace bin/identity-api.
+    const production = serverBuild(apiBinary, undefined, lifecycle);
+    const historicalRedis = !sqlSessions && !privileged && (!login || firstPasskey || admin);
+    const browserBinary = historicalRedis ? await buildRedisRegression(production, cleanup, lifecycle) : apiBinary;
     const contactAdmission = login && !sqlSessions;
     const services = await startPortalServices({ lifecycle, sqlSessions, contactAdmission });
     cleanup.push(services.close);
@@ -1325,7 +1436,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     secrets.push(smtpUsername, smtpPassword);
     const mail = await startMailSink({
       ...tls, username: smtpUsername, password: smtpPassword, from: smtpFrom,
-      runID, origin, acceptFirstPasskey: firstPasskey, onSecrets: (values) => secrets.push(...values),
+      runID, origin, acceptFirstPasskey: firstPasskey || sqlSessions && !privileged, acceptMaintenance: sqlSessions && !privileged, onSecrets: (values) => secrets.push(...values),
     });
     cleanup.push(() => mail.close());
     const workerDatabase = fixture('notifier-role');
@@ -1461,6 +1572,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       apiEnvironment.DATABASE_URL = fixtureDB.href;
       secrets.push(password, fixtureDB.href);
     }
+    let sms;
     if (sqlSessions) {
       const fixtureDB = new URL(storeEnv.DATABASE_URL);
       const database = fixtureDB.pathname.slice(1);
@@ -1478,14 +1590,47 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         SESSION_ABSOLUTE_TTL:'24h',SESSION_IDLE_TTL:'2h',
       });
       if (privileged) Object.assign(apiEnvironment, { T17A_DISPOSABLE_PRIVILEGED_LOGIN: 'true', GOMAXPROCS: '2' });
+      else {
+        if (sqlSMS) {
+          const smsTLS = createFixtureTLS(runID);
+          const smsCA = resolve(temporary, 'sms-ca.pem');
+          await writeFile(smsCA, smsTLS.ca, { mode: 0o400, flag: 'wx' });
+          const smsKey = randomBytes(32).toString('hex');
+          const templateId = 1793984;
+          secrets.push(smsKey, smsTLS.key);
+          sms = await startSMSIRSink({ tls: smsTLS, apiKey: smsKey, templateId, parameter: 'OTP', onSecrets: (values) => secrets.push(...values) });
+          cleanup.push(sms.close);
+          Object.assign(apiEnvironment, {
+            SMS_ENABLED: 'true', SMS_PROVIDER: 'smsir', SMS_IR_KEY_MODE: 'sandbox', SMS_GATEWAY_API_KEY: smsKey,
+            SMS_IR_TEMPLATE_ID: String(templateId), SMS_IR_CODE_PARAMETER: 'OTP', SMS_OTP_HASH_PEPPER: randomBytes(32).toString('base64'),
+            HTTPS_PROXY: sms.proxyURL, SSL_CERT_FILE: smsCA, NO_PROXY: '127.0.0.1,localhost',
+          });
+        }
+        Object.assign(apiEnvironment, { APP_ENV: 'test', T22A_DISPOSABLE_ACTIONS: 'true',
+          CONTACT_ADMISSION_HMAC_KEY: randomBytes(32).toString('base64'),
+          LOGIN_CODE_HMAC_KEY: randomBytes(32).toString('base64'),
+          LOGIN_SMTP_HOST: '127.0.0.1', LOGIN_SMTP_PORT: String(mail.port), LOGIN_SMTP_TLS_MODE: 'implicit',
+          LOGIN_SMTP_USERNAME: smtpUsername, LOGIN_SMTP_PASSWORD: smtpPassword, LOGIN_SMTP_FROM: smtpFrom, LOGIN_SMTP_CA_BUNDLE: caBundle,
+          CONTACT_MANAGEMENT_EMAIL_OWNERSHIP_ENABLED: 'true', CONTACT_MANAGEMENT_PROOFS_ENABLED: 'true', CONTACT_MANAGEMENT_PROOFS_EMAIL_ENABLED: 'true',
+          CONTACT_MANAGEMENT_BINDING_KEY: randomBytes(32).toString('base64'),
+        });
+        for (const purpose of ['PASSWORD_CHANGE', 'FIRST_PASSKEY', 'MFA_ENROLLMENT']) {
+          apiEnvironment[`${purpose}_PROOFS_ENABLED`] = 'true';
+          apiEnvironment[`${purpose}_PROOFS_EMAIL_ENABLED`] = 'true';
+          apiEnvironment[`${purpose}_PROOFS_SMS_ENABLED`] = 'false';
+          apiEnvironment[`${purpose}_PROOFS_BINDING_KEY`] = randomBytes(32).toString('base64');
+        }
+      }
       const digest = spawnSync(apiBinary,[],{cwd:backend, env:{...cleanEnvironment(),...apiEnvironment,SESSION_AUTHORITY_MODE:'sql-fingerprint'},
         encoding:'utf8',timeout:10000,maxBuffer:8192});
       assert(digest.status===0 && /^[a-f0-9]{64}\n$/.test(digest.stdout),'Invalid replica configuration fingerprint');
       const grants = await readFile(resolve(backend,'db/roles/session.sql'),'utf8');
+      const actions = privileged ? '' : await readFile(resolve(backend,'db/roles/session_actions.sql'),'utf8');
       services.sqlControl.query(`CREATE ROLE session_fixture_api LOGIN NOINHERIT PASSWORD '${password}';
         CREATE ROLE session_fixture_cleanup LOGIN NOINHERIT;
         ALTER DATABASE "${database}" SET identity.session_configuration_v1='${digest.stdout.trim()}';
-        ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}`);
+        ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}
+        ${actions.replaceAll(':"api_role"','session_fixture_api')}`);
       services.sqlControl.query("INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('session_fixture_api','identity.audit.logs','enqueue')");
       if (privileged) {
         const adminPassword = randomBytes(32).toString('hex');
@@ -1572,12 +1717,48 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       assert(!rejected.error && rejected.status !== null && rejected.status !== 0,
         'API accepted an unverified signer fixture or failed to stop');
     }
+    const retired = new Set();
+    const assertHealthy = () => assert(children.every(({ child }) => retired.has(child) ||
+      (child.exitCode === null && child.signalCode === null)), 'A supervised portal process exited');
+    if (historicalRedis) {
+      const probeEnvironment = { ...apiEnvironment, PORT: String(apiA) };
+      // Exercise all six proof issuers with their switches ON against the
+      // owned SMTPUTF8 sink. Do not change the historical replicas' settings.
+      if (firstPasskey) {
+        for (const purpose of ['ACCOUNT_DELETION', 'PASSWORD_CHANGE', 'MFA_ENROLLMENT', 'CONTACT_MANAGEMENT']) {
+          probeEnvironment[`${purpose}_PROOFS_ENABLED`] = 'true';
+          probeEnvironment[`${purpose}_PROOFS_EMAIL_ENABLED`] = 'true';
+          probeEnvironment[purpose === 'CONTACT_MANAGEMENT' ? 'CONTACT_MANAGEMENT_BINDING_KEY' : `${purpose}_PROOFS_BINDING_KEY`] =
+            randomBytes(32).toString('base64');
+        }
+        probeEnvironment.CONTACT_MANAGEMENT_EMAIL_OWNERSHIP_ENABLED = 'true';
+        secrets.push(...secretEnvironmentValues(probeEnvironment));
+      }
+      const probe = start('Production Redis closure', apiBinary, [], probeEnvironment, backend);
+      await waitForPortal(async () => {
+        assertHealthy();
+        try {
+          const response = await fetch(`http://127.0.0.1:${apiA}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(1000) });
+          return response.ok && (await response.json()).service === 'identity-api';
+        } catch { return false; }
+      }, 'production Redis API');
+      await verifyRedisClosure(apiA, origin);
+      assertHealthy();
+      const exit = once(probe, 'exit');
+      assert(probe.kill('SIGTERM'), 'Production Redis probe did not accept shutdown');
+      const [code, signal] = await Promise.race([exit,
+        delay(15_000, undefined, { ref: false }).then(() => { throw new Error('Production Redis probe did not stop'); })]);
+      assert(process.platform === 'win32' ? signal === 'SIGTERM' : code === 0 && signal === null,
+        'Production Redis probe did not shut down cleanly');
+      retired.add(probe);
+      console.log('Production Redis route closures verified; starting isolated historical Redis browser regressions');
+    }
     const apiChildren = [];
     const startAPIs = () => {
       for (const [index, port] of apiPorts.entries()) {
         apiChildren[index] = start(
           `API replica ${index + 1}`,
-          apiBinary,
+          browserBinary,
           [],
           { ...apiEnvironment, PORT: String(port) },
           backend
@@ -1617,10 +1798,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       ['production Next', nextPort, '/login'],
     ]) {
       await waitForPortal(async () => {
-        assert(
-          children.every(({ child }) => child.exitCode === null),
-          'A portal server exited during startup'
-        );
+        assertHealthy();
         try {
           const result = await fetch(`http://127.0.0.1:${port}${path}`, {
             signal: AbortSignal.timeout(1000),
@@ -1633,9 +1811,6 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         }
       }, label);
     }
-    const retired = new Set();
-    const assertHealthy = () => assert(children.every(({ child }) => retired.has(child) ||
-      (child.exitCode === null && child.signalCode === null)), 'A supervised portal process exited');
     const stopSignerForDestructiveFixtures = async () => {
       assert(admin && signer && !retired.has(signer), 'No live owned signer to retire');
       assertHealthy();
@@ -1692,7 +1867,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     lifecycle.check();
     starting = false;
-    return { runID, origin, tlsSPKI, fixture, mail, captureJSON, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
+    return { runID, origin, tlsSPKI, fixture, mail, sms, captureJSON, sqlSessions, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };
   } catch (error) {
     try { diagnostics(); } finally { await close(); }
     throw error;

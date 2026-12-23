@@ -128,6 +128,12 @@ See `actionproof/service.go:211-227`, `session/manager.go:315-329` and
 PR remains draft even if the automated
 workflow passes, pending an approved resolution of that boundary.
 
+**T22A note, 2026-12-20.** The SQL action path now rechecks the primary
+session inside the caller-owned transaction and does not call Redis
+`LookupByID` under the account lock. The historical finding above remains the
+baseline record. T22-C01 is not closed by that replacement. See
+[the T22A record](t22a-deciding-transaction-verification.md).
+
 T22A still owns comprehensive final primary-SQL session/grant/policy/target,
 version, contact/evidence and deadline checks after every applicable lock wait
 across all sensitive consumers. Existing frozen contact/enrollment authorization

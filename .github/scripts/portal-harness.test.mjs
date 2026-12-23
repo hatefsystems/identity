@@ -30,6 +30,7 @@ import {
   firstPasskeyActionProof,
   legalCoordinateRequest,
   legalIdempotencyKey,
+  maintenanceActionProof,
   legalReferenceRequest,
   lookupProbeFixture,
   portalCleanup,
@@ -43,9 +44,10 @@ import {
   runPortalIntegrationTarget,
   secretEnvironmentValues,
   startPortalServices,
+  verifyRedisClosure,
 } from './portal-harness.mjs';
 import { adminLocales, identityGoModule, integrationPackages, racePackages, raceToolchainProfile } from './acceptance-report.mjs';
-import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, startMailSink } from './portal-mail-sink.mjs';
+import { decodeQuotedPrintableUTF8, deletionMail, firstPasskeyMail, loginMail, maintenanceMail, startMailSink } from './portal-mail-sink.mjs';
 import { adminAppearance, adminBrowserLocales, adminEvidenceEnvironment, adminInvocation, adminWorktreeIdentity, observeAdminMarkers, observeLegalPrivacy, observeLegalWrites, observeStatusPatches, reviewAppearance, runAdminBrowser, visibleKeyboardStops } from './web-admin.browser.mjs';
 import { api, clean, destructiveAppearance, keyStorage, nativeFirstPasskey, newContext, operationResponse, portalDocumentState, recoveryAction, runPortalBrowser, validatePortal } from './web-portal.browser.mjs';
 
@@ -86,6 +88,59 @@ test('portal harness refuses HTTP, remote, and noncanonical origins', () => {
     'https://localhost',
   ])
     assert.throws(() => assertLocalOrigin(value));
+});
+
+test('production Redis checks require absent routes and live login/read controls', async (t) => {
+  const origin = 'https://localhost:43210';
+  const requests = new Set();
+  let mounted;
+  t.mock.method(globalThis, 'fetch', async (url, { method, headers, redirect }) => {
+    assert.equal(new URL(url).origin, 'http://127.0.0.1:43211');
+    assert.equal(headers.Origin, origin);
+    assert.equal(redirect, 'error');
+    const request = `${method} ${new URL(url).pathname}`;
+    requests.add(request);
+    const status = request === mounted ? 401 :
+      request === 'DELETE /api/v1/users/me' ? 405 :
+      request === 'POST /api/v1/auth/login/mfa' ? 400 :
+      ['GET /api/v1/users/me', 'GET /api/v1/users/me/contacts', 'GET /api/v1/auth/webauthn/keys',
+        'GET /api/v1/auth/recovery-codes/status'].includes(request) ? 401 : 404;
+    return new Response(null, { status, headers: { 'Cache-Control': 'private, no-store' } });
+  });
+  await verifyRedisClosure(43211, origin);
+  for (const route of [
+    'DELETE /api/v1/users/me', 'PUT /api/v1/users/me/password', 'DELETE /api/v1/users/me/password',
+    'POST /api/v1/users/me/email/verify', 'POST /api/v1/users/me/phone/verify',
+    'POST /api/v1/auth/stepup/verify', 'POST /api/v1/auth/mfa/verify', 'DELETE /api/v1/auth/mfa',
+    'POST /api/v1/auth/webauthn/register/verify', 'POST /api/v1/auth/enrollment/webauthn/register/verify',
+    'POST /api/v1/auth/recovery-codes/generate', 'POST /api/v1/auth/mfa/verify-recovery-code',
+    'GET /api/v1/admin/capabilities', 'POST /api/v1/admin/legal-holds', 'POST /api/v1/auth/privileged/action-proof/verify',
+    ...['account-deletion', 'password-change', 'first-passkey', 'mfa-enrollment', 'contact-change', 'contact-removal']
+      .flatMap((name) => ['challenge', 'verify'].map((stage) => `POST /api/v1/auth/action-proofs/${name}/${stage}`)),
+  ]) {
+    assert(requests.has(route) && requests.has(`${route}/`), `Missing production closure probe: ${route}`);
+  }
+  for (mounted of ['POST /api/v1/auth/mfa/verify', 'DELETE /api/v1/users/me/', 'POST /api/v1/auth/login/mfa'])
+    await assert.rejects(verifyRedisClosure(43211, origin), /Production Redis route check/);
+});
+
+test('only historical Redis journeys use a temporary tagged build after the production gate', () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const harness = read('.github/scripts/portal-harness.mjs');
+  const production = harness.indexOf('serverBuild(apiBinary, undefined, lifecycle)');
+  const probe = harness.indexOf("start('Production Redis closure', apiBinary");
+  const gate = harness.indexOf('await verifyRedisClosure(apiA, origin)');
+  assert(production > 0 && probe > production && gate > probe && harness.indexOf('startAPIs();') > gate);
+  assert.match(harness, /const historicalRedis = !sqlSessions && !privileged &&/);
+  assert.match(harness, /const browserBinary = historicalRedis \? await buildRedisRegression\(production, cleanup, lifecycle\) : apiBinary/);
+  assert.match(harness, /`API replica \$\{index \+ 1\}`,\s+browserBinary,/);
+  assert.match(harness, /mkdtemp\(resolve\(tmpdir\(\), 'portal-redis-regression-'\)\)/);
+  assert.match(harness, /cleanup\.push\(\(\) => rm\(directory, \{ recursive: true, force: true \}\)\)/);
+  assert.match(read('apps/identity-api/cmd/server/redis_routes.go'), /^\/\/go:build !redisbrowserregression\r?\n/);
+  assert.match(read('apps/identity-api/cmd/server/redis_browser_regression.go'), /^\/\/go:build redisbrowserregression\r?\n/);
+  assert.match(read('apps/identity-api/Dockerfile.dockerignore'), /^apps\/identity-api\/cmd\/server\/redis_browser_regression\*\.go$/m);
+  for (const path of ['apps/identity-api/Dockerfile', 'apps/identity-api/project.json', '.github/workflows/identity-api.yml'])
+    assert.doesNotMatch(read(path), /redisbrowserregression|portal-redis-regression-/);
 });
 
 test('ceremony starts and nonce retries stay on A, completions stay on B', () => {
@@ -396,7 +451,7 @@ test('browser failures never print request headers, bodies or locator values', (
   const helperMessage = browserFailure(helperFailure, 'profile-sessions');
   assert.match(helperMessage, /at browser-localization\.mjs:187:9/);
   assert.doesNotMatch(helperMessage, /PRIVATE|cookie=|secret/);
-  for (const file of ['geography-browser.mjs', 'geography-harness.mjs']) {
+  for (const file of ['geography-browser.mjs', 'geography-harness.mjs', 'sql-session-actions.mjs']) {
     const message = browserFailure(
       { stack: `PRIVATE query\n at run (${file}:15:8)` },
       'geography-browser'
@@ -2715,4 +2770,28 @@ test('source changes during cleanup invalidate otherwise passing partial evidenc
     startServices: async () => ({ environment: {}, close: async () => { cleaned = true; return { completed: true }; } }),
   }), /identity mismatch/);
   assert.equal(cleaned, true);
+});
+
+
+test('SQL maintenance proof probes are bounded to the exact consuming methods and paths', () => {
+  const value = Buffer.alloc(32, 31).toString('base64url');
+  for (const [method, path] of [['PUT', '/api/v1/users/me/password'], ['POST', '/api/v1/auth/mfa/generate'],
+    ['POST', '/api/v1/users/me/phone/send-code'], ['POST', '/api/v1/users/me/email/send-code'],
+    ['DELETE', '/api/v1/users/me/phone'], ['DELETE', '/api/v1/users/me/email']]) {
+    assert.equal(maintenanceActionProof(path, method, value), value);
+    assert.throws(() => maintenanceActionProof(path + '?', method, value));
+    assert.throws(() => maintenanceActionProof(path, 'GET', value));
+    assert.throws(() => maintenanceActionProof(path, method, value + '='));
+  }
+  for (const path of ['/api/v1/auth/mfa/verify', '/api/v1/users/me/email/verify', '/api/v1/auth/webauthn/register/verify', '/api/v1/users/me'])
+    assert.throws(() => maintenanceActionProof(path, 'POST', value));
+});
+
+test('maintenance SMTP fixture preserves the exact ownership purpose and frozen deadline', () => {
+  const mail = `From: <${mailPolicy.from}>\r\nTo: <${mailPolicy.recipient}>\r\nSubject: Verify your new contact email\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nEnter this code only in the browser where you requested this new contact email:\r\n004219\r\n\r\nThis code proves ownership of this exact new email address and expires at 2026-11-25T12:00:00.123Z. It is not authorization to modify an account, remove a contact, sign in or verify a signup. If you did not request this address, do not share or enter this code.\r\n`;
+  assert.deepEqual(maintenanceMail(mail, mailPolicy), { kind: 'contact-ownership', recipient: mailPolicy.recipient, code: '004219', expires_at: '2026-11-25T12:00:00.123Z' });
+  for (const changed of [mail.replace('Verify your new contact email', 'Your contact-removal authorization code'),
+    mail.replace('004219', '00421'), mail.replace(mailPolicy.recipient, 'foreign@example.test'),
+    mail.replace('It is not authorization', 'It is authorization'), mail + 'extra text'])
+    assert.throws(() => maintenanceMail(changed, mailPolicy));
 });

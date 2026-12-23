@@ -33,7 +33,7 @@ func TestMFAEnrollmentReaderConstructsWithoutDelivery(t *testing.T) {
 		if _, err := reader.ConsumeMFAEnrollmentStartTx(t.Context(), f.database, f.sess, testCapability(8), username.GuardAuthority{}); err != ErrTransaction {
 			t.Fatal("consumer accepted stale isolation")
 		}
-		if err := reader.ValidateMFAEnrollmentTx(t.Context(), f.database, f.sess, MFAEnrollmentAuthorization{time.Now().Add(time.Minute), "email", make([]byte, 32)}, username.GuardAuthority{}); err != ErrTransaction {
+		if err := reader.ValidateMFAEnrollmentTx(t.Context(), f.database, f.sess, MFAEnrollmentAuthorization{ExpiresAt: time.Now().Add(time.Minute), Channel: "email", ContactBinding: make([]byte, 32)}, username.GuardAuthority{}); err != ErrTransaction {
 			t.Fatal("validator accepted stale isolation")
 		}
 	}
@@ -95,11 +95,11 @@ func TestMFAEnrollmentExpiryDoesNotReclassifyInvalidBinding(t *testing.T) {
 		{ExpiresAt: expired, Channel: "email", ContactBinding: make([]byte, 31)},
 		{ExpiresAt: expired, Channel: "login", ContactBinding: make([]byte, 32)},
 	} {
-		if err := f.service.mfaEnrollmentBinding(t.Context(), f.service.deps.Queries, binding, authorization); err != ErrUnauthorized {
+		if err := f.service.checkMFAEnrollmentBinding(t.Context(), f.service.deps.Queries, f.sess, binding, authorization); err != ErrUnauthorized {
 			t.Fatal("invalid binding was classified as expiry", err)
 		}
 	}
-	if err := f.service.mfaEnrollmentBinding(t.Context(), f.service.deps.Queries, binding, MFAEnrollmentAuthorization{ExpiresAt: expired, Channel: "email", ContactBinding: make([]byte, 32)}); err != ErrMFAEnrollmentExpired {
+	if err := f.service.checkMFAEnrollmentBinding(t.Context(), f.service.deps.Queries, f.sess, binding, MFAEnrollmentAuthorization{ExpiresAt: expired, Channel: "email", ContactBinding: make([]byte, 32)}); err != ErrMFAEnrollmentExpired {
 		t.Fatal("expired bounded authority was not identified distinctly", err)
 	}
 }

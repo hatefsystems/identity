@@ -116,6 +116,7 @@ type Service struct {
 	accounts       session.AccountState
 	policy         accountpolicy.Policy
 	firstProofs    FirstPasskeyProofs
+	sqlGrants      session.ActionGrantAuthority
 	firstSessions  SessionReader
 	firstUsernames *username.Store
 	bindEmail      contactproof.EmailBinder

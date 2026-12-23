@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
@@ -76,6 +78,10 @@ func (s *Server) handlePasswordMutation() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if s.deps.Passwords == nil || (s.deps.SQLSessions != nil) != (sess.SQLSource() != uuid.Nil) {
+			writePasswordError(w, passwordmanager.ErrUnauthorized)
+			return
+		}
 		operation, secret, ok := readPasswordRequest(r)
 		if !ok {
 			writePasswordError(w, passwordmanager.ErrInvalid)
@@ -88,16 +94,25 @@ func (s *Server) handlePasswordMutation() http.HandlerFunc {
 		}
 		auth := passwordmanager.Authorization{}
 		if len(grants) == 1 {
-			if s.deps.StepUp == nil || grants[0] == "" || strings.Contains(grants[0], ",") || len(grants[0]) > 16*1024 {
+			if grants[0] == "" || strings.Contains(grants[0], ",") || len(grants[0]) > 16*1024 {
 				writePasswordError(w, passwordmanager.ErrUnauthorized)
 				return
 			}
-			grant, err := s.deps.StepUp.Validate(r.Context(), grants[0], sess)
-			if err != nil {
-				writePasswordError(w, err)
-				return
+			if sess.SQLSource() != uuid.Nil {
+				// Only the deciding transaction may spend this token.
+				auth.SQLToken = grants[0]
+			} else {
+				if s.deps.StepUp == nil {
+					writePasswordError(w, passwordmanager.ErrUnauthorized)
+					return
+				}
+				grant, err := s.deps.StepUp.Validate(r.Context(), grants[0], sess)
+				if err != nil {
+					writePasswordError(w, err)
+					return
+				}
+				auth.Grant = grant
 			}
-			auth.Grant = grant
 		} else {
 			if proofs[0] == "" || strings.Contains(proofs[0], ",") || len(proofs[0]) > 128 {
 				writePasswordError(w, passwordmanager.ErrUnauthorized)

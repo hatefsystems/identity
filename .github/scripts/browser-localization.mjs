@@ -242,6 +242,14 @@ export async function assertBrowserTheme(page, theme) {
   await page.waitForFunction(browserThemeMatchesDocument, theme);
 }
 
+async function waitForPreferenceControl(page, field) {
+  // SSR leaves preference controls disabled until the client provider is
+  // interactive. Poll DOM readiness independently of animation frames.
+  const selector = `[data-ui-preferences] select[id$="-${field}"]`;
+  await page.waitForFunction((selector) => document.querySelector(selector)?.disabled === false,
+    selector, { polling: 100 });
+}
+
 // Shared by the real registration/account/admin suites. Never fake a theme by
 // changing classes: one explicit save owns persistence and the stable controller.
 export async function setBrowserTheme(page, theme) {
@@ -259,10 +267,13 @@ export async function setBrowserTheme(page, theme) {
   };
   page.on('request', observe);
   try {
+    // A native disclosure can open before React hydrates its controls.
+    // Establish the interactive baseline before the first user operation.
+    await waitForPreferenceControl(page, 'language');
     if (!wasOpen) await summary.click();
     const control = page.getByRole('combobox', { name: locale === 'en' ? 'Appearance' : 'ظاهر', exact: true });
     await control.waitFor({ state: 'visible' });
-    await page.waitForFunction(() => !document.querySelector('[data-ui-preferences] select')?.disabled);
+    await waitForPreferenceControl(page, 'theme');
     const changed = await control.inputValue() !== theme;
     await page.evaluate(() => {
       document.__themeSnapshot = [...document.querySelectorAll('input, textarea, [data-testid="recovery-code"]')]
@@ -274,7 +285,7 @@ export async function setBrowserTheme(page, theme) {
     await page.waitForFunction(({ theme }) => {
       const control = document.querySelector('[data-ui-preferences] select[id$="-theme"]');
       return control?.value === theme && !control.disabled;
-    }, { theme });
+    }, { theme }, { polling: 100 });
     await assertBrowserTheme(page, theme);
     await waitForFonts(page);
     assert.equal(page.url(), initialURL, 'Appearance save navigated or changed a private URL');

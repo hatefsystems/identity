@@ -105,7 +105,7 @@ func TestFirstPasskeyStaleStartAndFinalBindings(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			f := firstPasskeyFixture(t, "email")
 			proof, deadline := f.issueFirstPasskey(t, "email")
-			authorization := FirstPasskeyAuthorization{deadline, "email", append([]byte(nil), f.database.firstSaved.ContactBinding...)}
+			authorization := FirstPasskeyAuthorization{ExpiresAt: deadline, Channel: "email", ContactBinding: append([]byte(nil), f.database.firstSaved.ContactBinding...)}
 			sess, want := f.sess, ErrUnauthorized
 			switch scenario {
 			case "contact-time":
@@ -190,7 +190,7 @@ func TestFirstPasskeyExactPasswordUnknownIssuanceAndTransactionIsolation(t *test
 		if _, err := f.service.ConsumeFirstPasskeyStartTx(t.Context(), f.database, f.sess, proof); err != ErrTransaction {
 			t.Fatal("start accepted stale isolation")
 		}
-		if err := f.service.ValidateFirstPasskeyTx(t.Context(), f.database, f.sess, FirstPasskeyAuthorization{deadline, "email", make([]byte, 32)}); err != ErrTransaction {
+		if err := f.service.ValidateFirstPasskeyTx(t.Context(), f.database, f.sess, FirstPasskeyAuthorization{ExpiresAt: deadline, Channel: "email", ContactBinding: make([]byte, 32)}); err != ErrTransaction {
 			t.Fatal("final accepted stale isolation")
 		}
 	}
