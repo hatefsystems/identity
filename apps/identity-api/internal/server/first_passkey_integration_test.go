@@ -101,6 +101,7 @@ func newFirstHTTPFixture(t *testing.T, channel string) *firstHTTPFixture {
 	exec("GRANT CONNECT ON DATABASE " + pgx.Identifier{f.pool.Config().ConnConfig.Database}.Sanitize() + " TO " + quoted)
 	exec("GRANT USAGE ON SCHEMA public TO " + quoted)
 	exec("GRANT USAGE ON SCHEMA session_auth TO " + quoted)
+	exec("GRANT SELECT (account, reset_attempt) ON session_auth.repair_barrier TO " + quoted)
 	exec("GRANT SELECT,INSERT ON session_auth.admission_charge,session_auth.contact_code TO " + quoted)
 	exec("GRANT UPDATE(attempts,state,claim) ON session_auth.contact_code TO " + quoted)
 	exec("GRANT SELECT ON users,webauthn_credentials,roles,user_roles,contact_verification_evidence,username_policy_artifacts,username_lookup_keys,username_active_policy TO " + quoted)

@@ -228,3 +228,46 @@ repository's admitted npm 11.21.0 pairing.
 The owned-service selection is a focused check. The complete eight integration
 and fourteen race package matrix, source-bound browser evidence, container and
 frontend gates will be recorded against the implementation workflow revision.
+
+### First implementation workflow (2026-12-23)
+
+[Identity API run 51247605088](https://github.com/hatefsystems/identity/actions/runs/51247605088)
+attempt 1 tested PR #31 head `1660dccfa613ce3bf4fcd3fde8f6277f3b6a5caf` at
+merge revision `cbad1539eac704ed791df3c1a22949425f360345`. Its verified
+parents were the authorized baseline and that head. The tested source digest
+was `35e83de8298fcc5fbe8ce269582aae89db37f64018973fc7af3ce22c89f36df8`.
+The generated SQL digest was
+`be5c56fd24778851e284d16f8040cee90963a83d7ad287766ca7719b37925fe2`.
+The Go and TypeScript protobuf digests match the baseline fingerprints above.
+
+The run concluded with 26 successful jobs, eight failed jobs, and the expected
+task-branch publication skip. Source-bound registration browser evidence
+recorded 36 tests, zero failed or skipped, and completed teardown. This result
+applies to the first implementation revision.
+
+| Failed check | Observed result and correction |
+| --- | --- |
+| First-passkey integration and WebAuthn race | The separate restricted WebAuthn and HTTP fixture roles lacked access to the active-barrier lookup used by the shared management reader. Owned PostgreSQL reproduced the failure. The two roles now have the precise two-column read, with schema usage where absent. |
+| Security DB purge-safety inventory | The new barrier's restrictive account foreign key was missing from the explicit list for the existing account-purge guard. The inventory now names that exact constraint. T23A's owned retention suite covers ordinary cleanup, active-barrier refusal and guarded terminal erasure. |
+| Integration and race aggregation | The inventory aggregators refused the upstream failed cells. |
+| Production SQL session browser | The password-add mutation succeeded, then the subsequent password sign-in returned HTTP 503 at the existing assertion. A local exact-revision run also recorded an HTTP 503 at an earlier native passkey verification. |
+
+A diagnostic run with temporary stage logging passed the entire local
+production-binary SQL browser suite, with owned teardown completed. It
+exercised both locales, password-only and mandatory-MFA repair reset, active
+state across restart, an uncertain response without replay, and Redis flush and
+loss in the Persian case. The original HTTP 503 cause remains unconfirmed.
+The diagnostic run had source digest
+`d8d81450cb3b73e87df984ee09eb1e3964357319da1e72804bd62c450feeadd0`
+and log SHA-256
+`fe725fece9d37abcc1dd614783ac2b1bf9fbadab24102f6be4f8b5f4ca3b4134`.
+Stage logging was removed. Final browser acceptance remains tied to the
+source-bound hosted result.
+
+The corrected fixture and retention checks passed locally on 2026-12-24 with
+the pinned toolchain and `-race -tags=integration`. The owned harness observed
+23 distinct passing cases, including 11 top-level tests, across `privacy`,
+`webauthn` and `server`. Two Nx executions produced 46 passes with zero
+failures or skips. Teardown completed. Log SHA-256
+`d8e47c7c32873760889bb1b492a6a26260aa73d7fae282d0a47ab345e45b9ead`.
+Tagged Go vet, tagged lint, formatting and documentation references passed.
