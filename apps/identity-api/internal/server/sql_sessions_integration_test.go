@@ -1122,6 +1122,20 @@ func TestSQLSessionRetentionAndPrimaryFencesIntegration(t *testing.T) {
 	if err = p.Ping(f.ctx); err != nil {
 		t.Fatal("restoring valid grants did not restore readiness", err)
 	}
+	for _, grantee := range []string{pgx.Identifier{id.Role}.Sanitize(), "PUBLIC"} {
+		if _, err = f.pool.Exec(f.ctx, "GRANT EXECUTE ON FUNCTION pg_catalog.lo_export(oid,text) TO "+grantee); err != nil {
+			t.Fatal("granting fixture native routine", err)
+		}
+		if err = p.Ping(f.ctx); err == nil {
+			t.Fatal("warm pool admitted a native routine whose initial ACL withheld EXECUTE")
+		}
+		if _, err = f.pool.Exec(f.ctx, "REVOKE EXECUTE ON FUNCTION pg_catalog.lo_export(oid,text) FROM "+grantee); err != nil {
+			t.Fatal("restoring fixture native routine ACL", err)
+		}
+	}
+	if err = p.Ping(f.ctx); err != nil {
+		t.Fatal("restoring the native routine ACL did not restore readiness", err)
+	}
 	if _, err = f.pool.Exec(f.ctx, "ALTER TABLE session_auth.attempt DISABLE TRIGGER session_graph"); err != nil {
 		t.Fatal(err)
 	}

@@ -271,3 +271,104 @@ the pinned toolchain and `-race -tags=integration`. The owned harness observed
 failures or skips. Teardown completed. Log SHA-256
 `d8e47c7c32873760889bb1b492a6a26260aa73d7fae282d0a47ab345e45b9ead`.
 Tagged Go vet, tagged lint, formatting and documentation references passed.
+
+### Corrected implementation workflow (2026-12-24)
+
+[Identity API run 51510546975](https://github.com/hatefsystems/identity/actions/runs/51510546975)
+tested PR #31 head `3ef124cdaa494b19482f890b3cea8e0109ad9f62` at
+merge revision `18097b3689d9f44c1c6a80b9705bf0e0a864b603`, whose verified
+parents were the authorized baseline and the pushed head. The merge tree
+matched the head tree. The source digest was
+`65bbb247bc291f96777223504b3325efa7f3076ec504cbc5110b38076e105656`.
+The generated SQL, Go protobuf and TypeScript protobuf inventories matched
+the first implementation workflow (`36`, `4` and `3` files respectively).
+
+Attempt 1 passed 32 jobs. The complete source-bound integration inventory
+covered eight suites, 65 package executions and 15,236 tests. The race
+inventory covered 14 packages and 1,621 tests with Go 1.26.11 and GCC 13.3.0.
+Both aggregates recorded zero failures and skips and completed teardown.
+Registration and geography browser evidence recorded 36 and 22 tests
+respectively, zero failed or skipped, and completed teardown. The SQL portal
+and privileged browser artifacts matched the exact source and generated
+identities, covered both locales, and recorded completed teardown. The SQL
+portal proved password-only and required-MFA repair reset, restart with an
+active barrier, uncertain response without replay, and Persian Redis flush
+and loss. The admin aggregate recorded 29 checks across a 70-case layout
+inventory in both locales and carried the same tested clean worktree revision.
+
+The frontend job reached the standalone image CSP smoke and failed waiting
+for the English public preference control to hydrate. One script failure
+and one browser error were observed, with zero classified CSP errors. The
+required Compose job was skipped after the frontend failure. Publication was
+skipped for the task branch. The preceding implementation run passed this
+smoke, and the correction changed only Go test fixtures and evidence. The
+entire existing workflow was rerun to regenerate attempt-bound artifacts.
+
+On attempt 2 the frontend CSP smoke and Compose acceptance both passed.
+The exact source and generated fingerprints matched attempt 1. Integration,
+race, registration, geography and SQL portal recorded the same passing
+inventories and teardown on attempt 2. Of the 34 applicable jobs, 33 passed.
+The portal job failed after the passing SQL browser matrix, in the distinct
+T22A HTTP race command. A sign-in in
+`TestT22AGrantBindingsAndReplicaRaceIntegration` returned HTTP 503 before
+issuing MFA preauthentication. Subsequent privileged fault and browser
+steps in that job were skipped. [Attempt 2 T22A HTTP race job](https://github.com/hatefsystems/identity/actions/runs/51510546975/job/159738108780)
+
+The unmodified local standalone image CSP smoke also passed, including 12
+English/Persian appearance combinations and completed container teardown.
+The locally built image ID was
+`sha256:d4c75f907d59fd51c50c53c53b39c631f5b1daf46dd04ab1879d54298b7084f4`.
+Log SHA-256
+`2523e6b4c52fdb065ce8514c28b6b116578f7551203f666666f8fd763caf5dad`.
+A disposable loopback relay allowed the pinned image build to reach the npm
+registry after the local Docker proxy failed. The relay was closed.
+
+### SQL connection-check latency diagnosis (2026-12-26)
+
+A temporary diagnostic build against owned PostgreSQL reproduced the exact
+MFA-pending HTTP 503 and two other 503s across eight executions of the
+grant-binding race test. The connection acquisition expired at about 100 ms
+during live ACL or schema inspection, before the deciding transaction. The
+trace kept only stage, duration, SQLSTATE and error class. Log SHA-256
+`fe6ba2f3f78bfc9f2a706f39587a56e3d762a99074d1ba541df8a6439169678b`.
+
+The sampled ACL plan spent 13.82 ms evaluating native procedure privileges
+and ran the initial ACL lookup 3,254 times. The native-function check now
+starts with procedure rows in `pg_init_privs`. PostgreSQL's default
+function ACL already grants PUBLIC EXECUTE, so procedures without a
+recorded initial ACL could never trigger this particular denial. Each
+checkout checks effective EXECUTE and restricted application functions within
+the 100 ms budget.
+[PostgreSQL initial privileges](https://www.postgresql.org/docs/16/catalog-pg-init-privs.html)
+[PostgreSQL privilege defaults](https://www.postgresql.org/docs/16/ddl-priv.html)
+
+With the smaller scan, the sampled ACL query executed in 21.09 ms versus
+32.41 ms. Four of five traced race executions passed. One still reached the
+acquisition deadline under local scheduling. The full local T22A command
+passed the original failing grant-binding test. It denied three expiry cases
+before the intended lock and returned 503 in one UV scenario, then reached
+the existing six-minute suite limit. Diagnostic builds remained disposable.
+Log SHA-256 for the five targeted executions
+`80caf8bdd446569845fdba0cd4b3273323f5b25bab91630f06985873308a06b0`;
+full local T22A log SHA-256
+`576cb4e8ea3e24218d18a5a34a2fe6123ecafc69c0c911a8a2361541a7584a21`.
+
+The same three early expiry denials were reproduced from a clean archive of
+the authorized main baseline `4cb97ae46c02c1435e0c49ac29e2e6c409f5b99c` on
+the same local toolchain and owned service configuration. Baseline grant
+binding and the completion-revocation group passed. Baseline teardown
+completed. Log SHA-256
+`bc8c4aeb3d778fdb566a99765c3a308dd01a551e38c4b2ad4c2e05b1185c9a2d`.
+
+The corrected-source focused race run passed 13 cases, including eight
+top-level tests, with zero failures or skips and completed teardown. The
+selection included the exact failing grant-binding test, all six T23A
+integration groups, and the primary/retention fence test. The latter certifies
+that both a direct runtime-role grant and a PUBLIC grant on the restricted
+native function block a warm checkout, and that revoking them restores
+readiness. Log SHA-256
+`7ff233b746b5fae9bdbc92ca11ba38a2c53bc970c8521afaae67c672790dc231`.
+
+Focused unit race checks in `dbprivilege` and `session` passed 241 distinct
+tests with zero failures or skips. A second Nx execution passed the same
+inventory. Tagged vet, tagged lint and formatting passed.
