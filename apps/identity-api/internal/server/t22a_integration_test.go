@@ -423,13 +423,12 @@ func TestT22AGrantBindingsAndReplicaRaceIntegration(t *testing.T) {
 
 // Observe the waiting API login, exact blocking backend and statement in
 // the isolated database. Never infer admission from a scheduler delay.
-func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, statement string, expire bool, a t22aActor) *httptest.ResponseRecorder {
+func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, statement string, a t22aActor) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	defer cancel()
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
-	var waiter int
 	for {
 		var pid int
 		var remaining int64
@@ -443,16 +442,10 @@ func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, stat
 			t.Fatal("observing action wait", err)
 		}
 		if pid != 0 {
-			if waiter == 0 && remaining <= 0 {
+			if remaining <= 0 {
 				t.Fatal("did not observe a live grant waiting")
 			}
-			if waiter != 0 && pid != waiter {
-				t.Fatal("deciding backend changed during wait")
-			}
-			waiter = pid
-			if !expire || remaining <= 0 {
-				break
-			}
+			break
 		}
 		select {
 		case r := <-result:
@@ -513,7 +506,7 @@ func TestT22ARevocationAfterAdmissionIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := f.blocked(t, hold, req, statement, false, a)
+			r := f.blocked(t, hold, req, statement, a)
 			if change == "replace key registration" {
 				requireLoginHTTPDenial(t, r, 404)
 			} else {
@@ -551,23 +544,14 @@ func TestT22AExpiryDuringCredentialAndIntentWaitIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			replica, barrier := f.traceStatement(t, statement)
 			f.earn(t, &a)
-			req := a.prepare(t, f.two, f.browser, method, path, body)
+			req := a.prepare(t, replica, f.browser, method, path, body)
 			var accepted time.Time
 			if err := f.pool.QueryRow(f.ctx, "SELECT accepted FROM session_auth.accepted_step WHERE account=$1 AND purpose='stepup'", a.user.ID).Scan(&accepted); err != nil {
 				t.Fatal(err)
 			}
-			// Password removal performs extra admission transactions before the
-			// outbox insert. Start early enough for that work, but late enough
-			// that the observed wait stays inside the 200ms lock budget.
-			lead := "180 milliseconds"
-			if action == "remove password" {
-				lead = "280 milliseconds"
-			}
-			if _, err := f.pool.Exec(f.ctx, "SELECT pg_sleep_until($1::timestamptz - $2::interval)", accepted.Add(f.ttl), lead); err != nil {
-				t.Fatal(err)
-			}
-			t22aDenied(t, f.blocked(t, hold, req, statement, true, a))
+			t22aDenied(t, f.expireAtStatement(t, hold, replica, barrier, req, accepted.Add(f.ttl)))
 			f.unchanged(t, a, 0)
 		})
 	}

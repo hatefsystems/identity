@@ -372,3 +372,35 @@ readiness. Log SHA-256
 Focused unit race checks in `dbprivilege` and `session` passed 241 distinct
 tests with zero failures or skips. A second Nx execution passed the same
 inventory. Tagged vet, tagged lint and formatting passed.
+
+### Checkout correction workflow and expiry fixture (2026-12-26)
+
+Run 51866985273 attempt 1 tested head
+`c509379ce7c25e233c6c4ffc29ee107b762ffbcd` at merge revision
+`461d10643efc35e10c420df450ce6a8b258bf5da`, source digest
+`7eaf1fa824aefc5ddd008161ef2b04c563ce8c634e8db9796dab63a2367fd2db`.
+The generated fingerprints matched the earlier implementation runs.
+Frontend CSP, Compose, the full portal job including its T22A HTTP race,
+and the source-bound 14-package race aggregate passed. The race aggregate
+recorded 1,621 tests with zero failures or skips and completed teardown.
+The registration and geography browser reports recorded 36 and 22 passing
+tests, respectively, with zero skips and completed teardown.
+[Identity API run 51866985273](https://github.com/hatefsystems/identity/actions/runs/51866985273)
+
+The legal, security DB and portal integration cells each failed
+`TestT22AExpiryDuringCredentialAndIntentWaitIntegration` and completed
+owned teardown. The integration aggregate rejected the failed inventory.
+The test had reproduced the same early denials on clean main. Its fixed
+request launch offset included initial HTTP admission work, which could
+consume the grant lifetime before the target statement began waiting.
+
+The corrected fixture reuses the disposable PostgreSQL statement tracer
+from the existing maintenance completion test. The real request reaches the
+specific credential or outbox statement and is then released into the
+database lock wait. The test observes `pg_blocking_pids` for the same
+backend while the original grant is live and again after it expires. It
+then releases the blocker and requires denial and unchanged persisted state.
+Both expiry groups and the existing post-admission revocation group passed
+a focused owned-PostgreSQL race run with 13 cases, zero failures or skips,
+and completed teardown. Log SHA-256
+`543d829ab04e38db47f0f05da99cae9a8b3b4f6a10bd24c0d2d460d3794e838a`.
