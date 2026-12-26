@@ -148,15 +148,15 @@ func Check(ctx context.Context, q db.DBTX, contract Contract) error {
    pg_catalog.has_sequence_privilege(r.oid,c.oid,'SELECT,UPDATE') OR
    (pg_catalog.has_sequence_privilege(r.oid,c.oid,'USAGE') AND NOT EXISTS(SELECT 1 FROM sequences WHERE oid=c.oid))))
  AND NOT EXISTS(SELECT 1 FROM functions WHERE oid IS NULL OR NOT pg_catalog.has_function_privilege(r.oid,oid,'EXECUTE'))
- -- Initial catalog/extension ACLs identify privileged native routines even if
- -- deployment accidentally grants them to PUBLIC (for example lo_export).
- AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-   LEFT JOIN pg_catalog.pg_init_privs i ON i.classoid='pg_catalog.pg_proc'::regclass AND i.objoid=p.oid AND i.objsubid=0
-   WHERE (n.nspname ~ '^pg_' OR i.objoid IS NOT NULL)
-   AND pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')
-   AND NOT EXISTS(SELECT 1 FROM pg_catalog.aclexplode(coalesce(i.initprivs,pg_catalog.acldefault('f',p.proowner))) acl
+ -- Default function ACLs already allow PUBLIC EXECUTE. Start with recorded
+ -- initial ACLs to find native/extension routines whose initial grants
+ -- withheld that privilege, even if deployment later grants it (lo_export).
+ AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_init_privs i
+   WHERE i.classoid='pg_catalog.pg_proc'::regclass AND i.objsubid=0
+   AND pg_catalog.has_function_privilege(r.oid,i.objoid,'EXECUTE')
+   AND NOT EXISTS(SELECT 1 FROM pg_catalog.aclexplode(i.initprivs) acl
      WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE')
-   AND NOT EXISTS(SELECT 1 FROM functions WHERE oid=p.oid))
+   AND NOT EXISTS(SELECT 1 FROM functions WHERE oid=i.objoid))
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
    WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
    AND (p.prosecdef OR p.proname IN ('advance_chain_head','chain_table_guard','security_event_ledger_guard',

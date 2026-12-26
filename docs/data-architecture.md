@@ -1111,3 +1111,19 @@ checking resulting state before version and intent writes. An independently
 committed TOTP code burn survives a subsequent rejection by the deciding
 transaction's SID or policy fence.
 See [the T22A record](t22a-deciding-transaction-verification.md).
+
+## T23A applied repair-barrier relation
+
+Migration `00029_repair_barrier.sql` adds `session_auth.repair_barrier` with a
+unique active account index and immutable successful-repair and exact clearing
+facts. The repair epoch supplies monotonic barrier ordering, alongside the
+existing account authentication/security version, policy revision and applicable
+TOTP generation. Session policy revision 4 fences incompatible SQL binaries.
+The clearing transition derives all evidence from a newly staged normal SQL graph
+and commits with that session. The account mutex serializes absent and present
+barrier rows, with active-row locking immediately after the user row. Runtime
+session roles can request only the exact clearing attempt/SID transition;
+activation rights remain reserved for future repair writers. Routine expiry does
+not remove the barrier or its proof of clearance. Physical erasure follows the
+existing pending-deletion and legal-hold retention fence. See the [CP04
+transaction and ACL contract](t23a-repair-barrier-verification.md).

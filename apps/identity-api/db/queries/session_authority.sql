@@ -83,8 +83,9 @@ AND (sqlc.narg(subject)::uuid IS NULL OR s.account=sqlc.narg(subject)::uuid)
 AND (sqlc.narg(jkt)::bytea IS NULL OR p.key=sqlc.narg(jkt)::bytea)
 AND s.revoked IS NULL AND clock_timestamp() < least(s.idle_until,s.absolute_until,sqlc.arg(consumer_until)::timestamptz)
 AND u.status='active' AND u.deleted_at IS NULL AND u.is_mfa_enabled=p.requires_mfa AND NOT u.privileged_governed
-AND p.category='ordinary' AND pol.rules_hash=sqlc.arg(policy_digest)::bytea AND pol.revision=3
+AND p.category='ordinary' AND pol.rules_hash=sqlc.arg(policy_digest)::bytea AND pol.revision=4
 AND NOT EXISTS (SELECT FROM public.user_roles r WHERE r.user_id=s.account)
+AND NOT EXISTS (SELECT FROM session_auth.repair_barrier b WHERE b.account=s.account AND b.reset_attempt IS NULL)
 AND ((NOT p.requires_mfa AND c.mechanism='none') OR
     (p.requires_mfa AND c.mechanism='totp' AND EXISTS (SELECT FROM session_auth.factor_generation f
      WHERE f.account=s.account AND f.enabled AND f.generation=c.factor_generation)));
@@ -130,6 +131,7 @@ JOIN session_auth.policy pol ON pol.revision=p.policy_revision
 JOIN public.users u ON u.id=s.account AND u.auth_version=p.version AND u.is_mfa_enabled=p.requires_mfa
 WHERE (NOT p.requires_mfa OR EXISTS (SELECT FROM session_auth.factor_generation f
     WHERE f.account=s.account AND f.enabled AND f.generation=c.factor_generation))
+AND NOT EXISTS (SELECT FROM session_auth.repair_barrier b WHERE b.account=s.account AND b.reset_attempt IS NULL)
 AND s.account=$1 AND p.version=$2 AND pol.rules_hash=$3 AND s.revoked IS NULL AND s.idle_until>clock_timestamp()
 ORDER BY s.issued DESC,s.sid;
 

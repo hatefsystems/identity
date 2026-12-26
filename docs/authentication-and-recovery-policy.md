@@ -373,3 +373,16 @@ attestation provenance, backup independence or an RP's FAL responsibilities.
 The [T23 resulting-state policy](t23-resulting-state-verification.md) preserves
 a verified current contact during credential and contact management. T27A
 separately determines recovery eligibility for each verified destination.
+
+## T23A durable repair-barrier foundation
+
+The [CP04 repair-barrier implementation and verification](t23a-repair-barrier-verification.md)
+adds one active SQL barrier per account and durable repair/clearing evidence.
+Repair grant admission and its deciding mutation must share the account lock,
+exact prior clear fence, repair identity, original deadline and current policy.
+No current route issues these grants. While active, the barrier denies normal
+session and action use, alternate factor management, legacy human token/session
+admission and further consumer repair. Only fresh normal SQL full-policy
+admission clears it atomically with the new session. A required-MFA primary
+alone leaves it active. The T29 writers, T28B backup admission and independent
+acceptance remain separately owned.

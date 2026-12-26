@@ -175,6 +175,9 @@ func (l HardwareLogin) Parent(ctx context.Context, account, sid uuid.UUID, cooki
 		if _, err := session.LockSQLAccountTx(ctx, tx, account, false); err != nil {
 			return err
 		}
+		if err := session.RequireRepairBarrierClearTx(ctx, tx, account); err != nil {
+			return err
+		}
 		var ref []byte
 		policy := session.AuthorityDigest()
 		err := tx.QueryRow(ctx, `SELECT s.account,s.sid,p.credential_ref,p.verified,s.absolute_until

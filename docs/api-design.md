@@ -1223,3 +1223,15 @@ authority is denied. T27 denies present primary email removal. Recovery code,
 restricted repair and deletion mutations remain closed. Production Redis
 composition denies sensitive management writes and ordinary SQL action
 activation remains independently gated. See [the T22A record](t22a-deciding-transaction-verification.md).
+
+## T23A repair-barrier admission
+
+The existing SQL login, preauth, session-use and action routes consume the
+[shared repair-barrier contract](t23a-repair-barrier-verification.md#entry-point-and-mutation-inventory).
+An active barrier denies old normal parents and scoped or Step-up authorization,
+including consumers waiting on the account lock. A complete fresh normal login
+may clear it in its own deciding transaction. No response exposes a barrier
+mutation or clearing capability. Human OAuth, saved-code issuance, restricted
+repair and the downstream T29 endpoints retain their existing activation gates.
+The legacy human session/token account reader can only deny an active barrier;
+SQL fresh login owns clearance.

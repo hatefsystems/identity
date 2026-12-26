@@ -120,3 +120,14 @@ Final acceptance requires the exact-source evidence and independent review
 recorded in [the T22A record](t22a-deciding-transaction-verification.md).
 Restricted repair, durable barrier, recovery-code issuance and deletion retain
 their named downstream owners; production activation is still gated.
+
+## T23A combined-source repair barrier
+
+The [CP04 assessment and implementation record](t23a-repair-barrier-verification.md)
+addresses the missing durable SEC07 state and session/action admission predicate.
+The new SQL guard joins the existing version, policy and earned-evidence graph.
+The barrier persists across API replicas and storage-independent cache faults.
+Its positive reset requires current primary SQL and full-policy authentication;
+old sources, required-MFA preauth, alternative management and category changes
+cannot clear it. Consumer grant/writer activation, external notification and
+independent security review remain future acceptance work.

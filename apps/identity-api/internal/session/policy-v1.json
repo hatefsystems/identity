@@ -1,5 +1,5 @@
 {
-  "revision": 3,
+  "revision": 4,
   "category": "ordinary",
   "primaries": ["password", "passkey-assertion-uv"],
   "contact": "current-verified",
@@ -10,6 +10,7 @@
   "mfa": "preauth-when-required",
   "foundation": ["primary", "preauth", "normal", "parent", "activity", "list", "revoke", "logout"],
   "publicMFACompletion": "requires-versioned-shared-keys",
+  "repairBarrier": "durable-one-repair-fresh-full-policy",
   "otherCapabilities": "closed",
   "absoluteSeconds": 86400,
   "idleSeconds": 7200,
