@@ -404,3 +404,52 @@ Both expiry groups and the existing post-admission revocation group passed
 a focused owned-PostgreSQL race run with 13 cases, zero failures or skips,
 and completed teardown. Log SHA-256
 `543d829ab04e38db47f0f05da99cae9a8b3b4f6a10bd24c0d2d460d3794e838a`.
+
+### Passing implementation workflow (2026-12-26)
+
+Run 51872429465 attempt 1 passed all 34 applicable jobs on PR #31 head
+`db117ea675868258f0b3aa30a94589049f7fd588`. Task-branch publication was
+skipped. The tested merge revision was
+`bc070e74021d2ed2679c74754b1c43a7016d3788`. Its verified parents were
+`4cb97ae46c02c1435e0c49ac29e2e6c409f5b99c` and the pushed head. The merge tree
+matched the head tree. The source digest was
+`5acd1ce6548ac83e58e068578fb5db53871685894139a86039e65638371b3274`.
+[Identity API run 51872429465](https://github.com/hatefsystems/identity/actions/runs/51872429465)
+
+| Generated input | Files | SHA-256 |
+| --- | ---: | --- |
+| SQL | 36 | `be5c56fd24778851e284d16f8040cee90963a83d7ad287766ca7719b37925fe2` |
+| Go protobuf | 4 | `75587d9200428ef0535ad7a880a20f341929b111b2be2db397629dd3118f5c2a` |
+| TypeScript protobuf | 3 | `c13d5649d6d94d8a873d085c565d777ded166ae7647a5bc09c00e16f0eb90c50` |
+
+| Gate | Observed evidence |
+| --- | --- |
+| Integration | Eight suites, 65 package executions and 15,236 tests. Zero failures or skips. Owned teardown completed. |
+| Security race | 14 packages and 1,621 tests. Zero failures or skips. Owned teardown completed. Go 1.26.11, Linux amd64 CGO, GCC 13.3.0. |
+| Registration browser | 36 tests with zero failures or skips and completed teardown. The artifact matched the exact tested API image and the downloaded archive matched its manifest checksum. |
+| Geography browser | 22 tests with zero failures or skips and completed teardown. |
+| SQL portal browser | `en` and `fa-IR`, two themes and five viewports per locale, 21 and 53 profile requests across the two API replicas. Both locale suites proved password-only reset, required-MFA reset, restart with an active barrier and uncertain response without replay. The Persian suite exercised Redis flush and loss. Teardown completed. |
+| Admin and privileged browser | The admin aggregate recorded 29 checks and 70 layouts across both locales on the clean tested merge revision. The exact-source privileged browser evidence passed in both locales with completed teardown. |
+| Hosted quality and runtime gates | Generation, backend and frontend quality checks, standalone CSP, T22A deciding-transaction HTTP race, privileged fault handling and Compose passed. |
+
+Registration used API image
+`sha256:1982f9761cfa7f19e4267b7fca2ddb1f60a3883ab6a6147039ede441d07798fc`
+with archive SHA-256
+`17f51ba4e864a400e8c12ca6b94d7ec3f269bc6140831c9a496e747e8c39dd29`.
+The workflow reports were checked against the source, generated fingerprints,
+run ID, attempt and expected inventories.
+
+| Criterion | Status | Evidence or remaining requirement |
+| --- | --- | --- |
+| T23A-F01 | PASS | Fixture repair, fresh password-only admission, and required-MFA preauth and completion. |
+| T23A-S01 | PASS | Implemented surfaces enforce anti-chaining, stale-proof, alternate mutation and downgrade denials. T28/T29 own their future admission paths. |
+| T23A-U01 | PASS | Repair decision, exact evidence binding and preservation tests, backed by the policy transition integration matrix. |
+| T23A-I01 | PASS | Restricted replica, HTTP, atomic audit and notice fixture, and exact persisted transition tests. |
+| T23A-X01 | PASS | PostgreSQL lock witnesses, restart and Redis-loss scenarios, rollback, uncertain COMMIT and retention. |
+| T23A-B01 | PARTIAL | Bilingual production-binary fixture journeys passed. Independent accessibility and Persian review, and real T29/T38C journeys require their own evidence. |
+| T23A-D01 | PASS | CP04 transaction, state, endpoint, permission and downstream contracts are recorded. |
+| T23A-C01 | PARTIAL | Automated foundation passed. Independent CP04, manual gates and real downstream repair writers remain open. |
+| GATE01 | PARTIAL | Applicable automated gates passed on the implementation source. Independent criteria remain open. |
+| GATE02 | PASS | Implemented runtime scope passed the exact-binding, original-deadline, fail-closed and deciding-transaction checks. |
+| GATE03 | PARTIAL | Bilingual automation passed. Independent accessibility, hardware and deployed-ingress evidence remain open. |
+| CP04 | PARTIAL | Design and disposable runtime checks are recorded. Independent review remains open. |

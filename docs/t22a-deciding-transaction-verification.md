@@ -604,7 +604,7 @@ The active barrier is checked after the account lock, and first-row absence
 serializes on that lock. A blocked-lock test stages a real repair transaction
 and observes an already admitted action waiting on PostgreSQL before the repair
 commits. The action is denied and leaves the required MFA state intact.
-This adds the previously missing SEC07 barrier foundation. T22A-S01 and C01
-remain open pending complete source-bound evidence and independent acceptance.
-The historical T22A results, T23-C01, T27 gate and T41C release boundary remain
-as recorded.
+The SEC07 portion of T22A-S01 passed automated verification on the combined
+T23A source. T22A-S01 overall and T22A-C01 require independent acceptance
+and their remaining upstream criteria.
+[Combined-source implementation workflow](https://github.com/hatefsystems/identity/actions/runs/51872429465)
