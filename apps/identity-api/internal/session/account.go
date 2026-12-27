@@ -127,7 +127,7 @@ func (a *DBAccountState) Validate(ctx context.Context, userID string, version in
 	if err != nil || version < 0 {
 		return ErrAccountIneligible
 	}
-	state, err := a.queries.GetAccountAuthState(ctx, id)
+	state, err := a.queries.GetUnbarredAccountAuthState(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAccountIneligible
 	}
@@ -165,6 +165,9 @@ func (a *DBAccountState) withActive(ctx context.Context, userID string, version 
 	}
 	if state.Status != "active" || state.DeletedAt.Valid || state.AuthVersion != version || state.PrivilegedGoverned {
 		return ErrAccountIneligible
+	}
+	if err := RequireRepairBarrierClearTx(ctx, tx, id); err != nil {
+		return err
 	}
 	if a.requireOrdinary {
 		privileged, err := queries.UserHasPrivilegedRole(ctx, id)

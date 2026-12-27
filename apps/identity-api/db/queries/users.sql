@@ -64,6 +64,13 @@ WHERE id = $1 AND deleted_at IS NULL AND status = 'active'
 -- name: GetAccountAuthState :one
 SELECT status, deleted_at, auth_version, auth_epoch, privileged_governed FROM users WHERE id = $1;
 
+-- name: GetUnbarredAccountAuthState :one
+-- Legacy session/token use can deny a repair-era account but cannot clear a
+-- barrier. Only the SQL fresh-login finalizer can perform that transition.
+SELECT status, deleted_at, auth_version, auth_epoch, privileged_governed
+FROM users u WHERE id = $1 AND NOT EXISTS (
+    SELECT FROM session_auth.repair_barrier b WHERE b.account=u.id AND b.reset_attempt IS NULL);
+
 -- name: GetAccountAuthStateForUpdate :one
 SELECT status, deleted_at, auth_version, auth_epoch, privileged_governed FROM users WHERE id = $1 FOR UPDATE;
 

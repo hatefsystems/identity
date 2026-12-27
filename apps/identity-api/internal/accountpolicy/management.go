@@ -12,6 +12,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
 
@@ -106,6 +107,9 @@ func EligiblePasskey(handle, id, key []byte) bool {
 // ReadManagement reads protection after the caller has acquired the account
 // advisory and row locks. It shares the caller's connection and transaction.
 func (p Policy) ReadManagement(ctx context.Context, tx pgx.Tx, user db.User, authority username.GuardAuthority) (ManagementState, error) {
+	if err := session.RequireRepairBarrierClearTx(ctx, tx, user.ID); err != nil {
+		return ManagementState{}, err
+	}
 	q := db.New(tx)
 	name, err := p.Usernames.GetInTx(ctx, tx, user.ID, user.AuthVersion, authority)
 	if err != nil {

@@ -594,3 +594,17 @@ conditions:
 - `T27` present-email-removal refusal, `T41C` runtime notification blocking,
   CP03 privileged hardware restrictions, empty hardware allowlists and
   `redisbrowserregression` container exclusion remain strictly enforced.
+
+### T23A combined-source SEC07 integration
+
+[The T23A CP04 and verification record](t23a-repair-barrier-verification.md)
+adds durable repair-era admission to `ResolveNormalTx` and the same final
+`RecheckActionTx` used by Step-up, scoped proofs and pending maintenance.
+The active barrier is checked after the account lock, and first-row absence
+serializes on that lock. A blocked-lock test stages a real repair transaction
+and observes an already admitted action waiting on PostgreSQL before the repair
+commits. The action is denied and leaves the required MFA state intact.
+The SEC07 portion of T22A-S01 passed automated verification on the combined
+T23A source. T22A-S01 overall and T22A-C01 require independent acceptance
+and their remaining upstream criteria.
+[Combined-source implementation workflow](https://github.com/hatefsystems/identity/actions/runs/51872429465)

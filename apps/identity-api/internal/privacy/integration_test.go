@@ -931,6 +931,7 @@ var sessionPurgeFKs = map[string]string{
 	"session_auth.primary_evidence":  "primary_evidence_account_fkey",
 	"session_auth.accepted_step":     "accepted_step_account_fkey",
 	"session_auth.code_burn":         "code_burn_account_fkey",
+	"session_auth.repair_barrier":    "repair_barrier_account_fkey",
 }
 
 // TestIntegrationUsersForeignKeysStayPurgeSafe is what keeps hard-delete honest as

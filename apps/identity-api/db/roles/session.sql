@@ -1,10 +1,10 @@
--- Apply with psql as the deployment migrator after migration 17. Supply
+-- Apply with psql as the deployment migrator after migration 29. Supply
 -- api_role and cleanup_role as distinct, existing, restricted LOGIN roles.
 BEGIN;
 GRANT USAGE ON SCHEMA public, session_auth TO :"api_role";
 GRANT USAGE ON SCHEMA session_auth TO :"cleanup_role";
 GRANT EXECUTE ON FUNCTION session_auth.purge_expired(integer) TO :"cleanup_role";
-GRANT EXECUTE ON FUNCTION session_auth.capture_discoverable_epoch() TO :"api_role";
+GRANT EXECUTE ON FUNCTION session_auth.capture_discoverable_epoch(), session_auth.lock_active_repair_v1(uuid) TO :"api_role";
 GRANT EXECUTE ON FUNCTION public.enqueue_security_change(uuid,text,text,timestamptz) TO :"api_role";
 GRANT EXECUTE ON FUNCTION public.security_enqueue_ready(text) TO :"api_role";
 -- Bind the exact ordinary audit subject separately using security_intent_enqueue.sql.
@@ -17,6 +17,7 @@ GRANT SELECT ON public.username_lookup_keys TO :"api_role";
 GRANT SELECT, UPDATE (guard) ON public.username_active_policy TO :"api_role";
 GRANT SELECT ON session_auth.policy TO :"api_role";
 GRANT SELECT ON session_auth.factor_generation TO :"api_role";
+GRANT SELECT, UPDATE (reset_attempt, reset_sid) ON session_auth.repair_barrier TO :"api_role";
 GRANT SELECT, INSERT (attempt_id, request_hash, challenge_hash, flow, account, version, begin_epoch, policy_revision, key, binding, opened, deadline), UPDATE (account, version, reserved, state) ON session_auth.attempt TO :"api_role";
 GRANT SELECT, INSERT (attempt_id, account, version, policy_revision, category, key, method, credential_ref, credential_generation, uv, verified, requires_mfa) ON session_auth.primary_evidence TO :"api_role";
 GRANT SELECT, INSERT (attempt_id, account, handle_hash, issued, expires), UPDATE (attempts, claim, state, ended) ON session_auth.preauth TO :"api_role";

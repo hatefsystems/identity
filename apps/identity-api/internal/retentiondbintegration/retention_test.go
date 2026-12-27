@@ -520,6 +520,7 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
  'privileged_credentials', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.device) FROM privileged_auth.credential c),
  'privileged_login_sources', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.attempt) FROM privileged_auth.login_source l),
  'privileged_reauthentication', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.attempt) FROM privileged_auth.reauthentication r),
+ 'repair_barriers', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.account,b.repair_epoch) FROM session_auth.repair_barrier b),
  'privileged_action_policy', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.singleton) FROM privileged_auth.action_policy p),
  'legacy_history', to_regclass('public.goose_db_version')::text
 )::text`).Scan(&state); err != nil {
@@ -528,7 +529,7 @@ func TestForwardOnlyMigrationIsRefused(t *testing.T) {
 		return state
 	}
 	var history string
-	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]"
+	const expectedHistory = "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]"
 	if err := f.admin.QueryRow(f.ctx, `SELECT jsonb_agg(version_id ORDER BY version_id)::text
 FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != nil || history != expectedHistory {
 		t.Fatalf("expected complete migration lineage %s, got %s: %v", expectedHistory, history, err)
@@ -537,7 +538,7 @@ FROM public.identity_schema_version WHERE is_applied`).Scan(&history); err != ni
 
 	if err := migrate.Down(f.ctx, sqldb); err == nil {
 		t.Fatal("the destructive down migration was not refused")
-	} else if !strings.Contains(err.Error(), "ordinary action ceremony migration is forward-only") {
+	} else if !strings.Contains(err.Error(), "repair barrier authority is forward-only") {
 		t.Fatalf("down migration failed for the wrong reason: %v", err)
 	}
 	if after := snapshot(); after != before {

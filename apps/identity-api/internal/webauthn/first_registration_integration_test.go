@@ -60,7 +60,8 @@ func restrictedRegistrationPool(ctx context.Context, t *testing.T, admin *pgxpoo
 		}
 	})
 	for _, sql := range []string{
-		"GRANT USAGE ON SCHEMA public TO " + role,
+		"GRANT USAGE ON SCHEMA public, session_auth TO " + role,
+		"GRANT SELECT (account, reset_attempt) ON session_auth.repair_barrier TO " + role,
 		"GRANT SELECT ON users, webauthn_credentials, user_roles, contact_verification_evidence, username_active_policy, username_policy_artifacts, username_lookup_keys TO " + role,
 		"GRANT UPDATE (webauthn_user_handle, auth_version, updated_at) ON users TO " + role,
 		"GRANT UPDATE (singleton) ON username_active_policy TO " + role,

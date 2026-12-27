@@ -27,5 +27,6 @@ GRANT SELECT, INSERT,
     ON public.legal_transparency_reports TO :"admin_login";
 GRANT EXECUTE ON FUNCTION public.legal_transparency_lock_year(integer),
     public.legal_transparency_count(timestamptz,text) TO :"admin_login";
+GRANT EXECUTE ON FUNCTION session_auth.lock_active_repair_v1(uuid) TO :"admin_login";
 GRANT EXECUTE ON FUNCTION privileged_auth.fresh_parent_v1(uuid,uuid,bytea,bytea),
     privileged_auth.consume_action_assertion_v1(uuid,uuid,uuid,bytea,bytea,text,uuid) TO :"admin_login";

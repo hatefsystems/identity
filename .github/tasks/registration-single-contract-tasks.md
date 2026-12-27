@@ -1403,7 +1403,7 @@ acceptance remain in force.
 
 | Section                         | Requirement                                                                                                                                                                         |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T23A - Enforce a Durable One-Repair Barrier. Status: Planned.                                                                                                                       |
+| ID/title                        | T23A - Enforce a Durable One-Repair Barrier. Status: Implemented foundation with passing automated verification. Independent acceptance remains open.                                |
 | Objective                       | Block recovery chaining and equivalent credential/MFA management bypass until genuinely fresh full-policy login.                                                                    |
 | Scope                           | SQL per-account repair barrier/provenance/version, common management guards and reset only inside fresh normal-login admission.                                                     |
 | Explicit out of scope           | Time/refresh/contact/ARC/regeneration reset, disabling MFA to make repaired primary sufficient, support bypass or a second recovery service.                                        |
@@ -1420,6 +1420,17 @@ acceptance remain in force.
 | Completion criteria             | T23A-C01: GATE01/GATE02/GATE03 and CP04 cross-endpoint/restart/reset evidence; each T29 writer must atomically set the barrier.                                                     |
 
 The T16A hook is a transaction interface only. This task exclusively owns durable barrier set, reset and all management guards. Verification of an inert hook cannot satisfy barrier acceptance.
+
+The [CP04 implementation and verification record](../../docs/t23a-repair-barrier-verification.md)
+tracks the exact baseline, owner-authorized limited development handoff,
+transaction/endpoint design and acceptance. The 2026-12-23 post-merge workflow
+passed all 34 technical jobs, with GHCR publication failing (`unknown blob`).
+The owner authorized development while leaving publication open. The T23A
+implementation passed all 34 applicable jobs on the recorded source.
+T23A-C01 requires independent CP04, manual accessibility and downstream
+writer evidence. T22A-C01 retains its independent and upstream criteria.
+T23-C01 remains accepted.
+[T23A implementation workflow](https://github.com/hatefsystems/identity/actions/runs/51872429465)
 
 ### T24
 

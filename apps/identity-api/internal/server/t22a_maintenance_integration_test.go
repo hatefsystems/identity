@@ -782,16 +782,14 @@ func TestT22APendingStartReplicaRaceIntegration(t *testing.T) {
 	}
 }
 
-// Pin the outbox class after staged writes. Observe the exact PostgreSQL
-// blocking dependency while the original grant is live and release only after
-// clock_timestamp crosses its exclusive deadline.
-type intentWaitBarrier struct {
+// Pause immediately before a deciding statement requests the held lock.
+type statementWaitBarrier struct {
 	marker           string
 	entered, release chan struct{}
 	once             sync.Once
 }
 
-func (b *intentWaitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (b *statementWaitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, b.marker) {
 		b.once.Do(func() {
 			close(b.entered)
@@ -803,14 +801,11 @@ func (b *intentWaitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 	}
 	return ctx
 }
-func (*intentWaitBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*statementWaitBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (f *t22aFixture) expireAtOutbox(t *testing.T, req *http.Request, deadline time.Time, marker string) *httptest.ResponseRecorder {
+func (f *t22aFixture) traceStatement(t *testing.T, marker string) (*Server, *statementWaitBarrier) {
 	t.Helper()
-	// Pause the real late-intent statement, then let PostgreSQL itself block
-	// on the held relation inside the 200ms budget. Earlier native/code work
-	// gets sufficient time without depending on its scheduler latency.
-	barrier := &intentWaitBarrier{marker: marker, entered: make(chan struct{}), release: make(chan struct{})}
+	barrier := &statementWaitBarrier{marker: marker, entered: make(chan struct{}), release: make(chan struct{})}
 	cfg := f.two.deps.SQLSessions.Login.Admission.Primary.Pool.Config()
 	cfg.ConnConfig.Tracer = barrier
 	pool, err := pgxpool.NewWithConfig(f.ctx, cfg)
@@ -821,7 +816,12 @@ func (f *t22aFixture) expireAtOutbox(t *testing.T, req *http.Request, deadline t
 	if err := pool.Ping(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	replica := f.replica(t, pool)
+	return f.replica(t, pool), barrier
+}
+
+func (f *t22aFixture) expireAtOutbox(t *testing.T, req *http.Request, deadline time.Time, marker string) *httptest.ResponseRecorder {
+	t.Helper()
+	replica, barrier := f.traceStatement(t, marker)
 	hold, err := f.pool.Begin(f.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -830,6 +830,14 @@ func (f *t22aFixture) expireAtOutbox(t *testing.T, req *http.Request, deadline t
 	if _, err := hold.Exec(f.ctx, "LOCK TABLE public.event_outbox IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
+	return f.expireAtStatement(t, hold, replica, barrier, req, deadline)
+}
+
+func (f *t22aFixture) expireAtStatement(t *testing.T, hold pgx.Tx, replica *Server, barrier *statementWaitBarrier, req *http.Request, deadline time.Time) *httptest.ResponseRecorder {
+	t.Helper()
+	// Allow the earlier authentication work to finish, then admit the target
+	// statement to its actual PostgreSQL lock wait just before the original
+	// deadline. The request and lock retain their production time budgets.
 	if _, err := hold.Exec(f.ctx, "SELECT pg_sleep_until($1::timestamptz-interval '600 milliseconds')", deadline); err != nil {
 		t.Fatal(err)
 	}
@@ -840,33 +848,45 @@ func (f *t22aFixture) expireAtOutbox(t *testing.T, req *http.Request, deadline t
 	select {
 	case <-barrier.entered:
 	case r := <-result:
-		t.Fatal("completion returned before late intent", r.Code)
+		t.Fatal("action returned before target statement", barrier.marker, r.Code)
 	case <-ctx.Done():
-		t.Fatal("late intent missing")
+		t.Fatal("target statement missing", barrier.marker)
 	}
 	if _, err := hold.Exec(ctx, "SELECT pg_sleep_until($1::timestamptz-interval '90 milliseconds')", deadline); err != nil {
 		t.Fatal(err)
 	}
 	close(barrier.release)
-	var waiting, live bool
+	var waiter int
 	for {
-		err = hold.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND usename=$1 AND pg_backend_pid()=ANY(pg_blocking_pids(pid)) AND position($2 in query)>0),clock_timestamp()<$3`, f.role, marker, deadline).Scan(&waiting, &live)
-		if err != nil || waiting || !live {
+		var pid int
+		var live bool
+		err := f.pool.QueryRow(ctx, `SELECT coalesce((SELECT pid FROM pg_stat_activity
+			WHERE datname=current_database() AND usename=$1 AND wait_event_type='Lock'
+			AND $2::integer=ANY(pg_blocking_pids(pid)) AND position($3 in query)>0),0),
+			clock_timestamp()<$4`,
+			f.role, hold.Conn().PgConn().PID(), barrier.marker, deadline).Scan(&pid, &live)
+		if err != nil {
+			t.Fatal("observing target lock", barrier.marker, err)
+		}
+		if pid != 0 && live {
+			if waiter != 0 && pid != waiter {
+				t.Fatal("deciding backend changed during target lock wait", barrier.marker)
+			}
+			waiter = pid
+		}
+		if !live {
+			if waiter == 0 || pid != waiter {
+				t.Fatal("same live action did not wait through its deadline", barrier.marker)
+			}
 			break
 		}
 		select {
 		case r := <-result:
-			t.Fatal("completion returned before outbox wait", r.Code)
+			t.Fatal("action returned before target lock wait", barrier.marker, r.Code)
 		case <-ctx.Done():
-			t.Fatal("outbox wait missing")
-		default:
+			t.Fatal("target lock wait missing", barrier.marker)
+		case <-time.After(time.Millisecond):
 		}
-	}
-	if err != nil || !waiting || !live {
-		t.Fatal("live completion did not reach exact outbox lock", waiting, live, err)
-	}
-	if _, err := hold.Exec(ctx, "SELECT pg_sleep_until($1)", deadline); err != nil {
-		t.Fatal(err)
 	}
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)
