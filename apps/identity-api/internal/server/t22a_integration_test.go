@@ -405,10 +405,10 @@ func TestT22AGrantBindingsAndReplicaRaceIntegration(t *testing.T) {
 	secondResult := make(chan *httptest.ResponseRecorder, 1)
 	go func() { firstResult <- t22aServe(first, firstRequest.WithContext(ctx)) }()
 	go func() { secondResult <- t22aServe(second, secondRequest.WithContext(ctx)) }()
-	locking.waitForEntry(t, ctx, secondResult)
-	finalizing.waitForEntry(t, ctx, firstResult)
+	locking.waitForEntry(ctx, t, secondResult)
+	finalizing.waitForEntry(ctx, t, firstResult)
 	close(locking.release)
-	f.waitForActionLock(t, ctx, observer, finalizing.pid, accountLock, a, secondResult)
+	f.waitForActionLock(ctx, t, observer, finalizing.pid, accountLock, a, secondResult)
 	close(finalizing.release)
 
 	var firstResponse, secondResponse *httptest.ResponseRecorder
@@ -455,7 +455,7 @@ func (f *t22aFixture) actionWaitObserver(t *testing.T) *pgx.Conn {
 	return conn
 }
 
-func (f *t22aFixture) waitForActionLock(t *testing.T, ctx context.Context, observer *pgx.Conn, blocker uint32, statement string, a t22aActor, result <-chan *httptest.ResponseRecorder) {
+func (f *t22aFixture) waitForActionLock(ctx context.Context, t *testing.T, observer *pgx.Conn, blocker uint32, statement string, a t22aActor, result <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	for {
 		var pid int
@@ -487,7 +487,7 @@ func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, stat
 	defer cancel()
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
-	f.waitForActionLock(t, ctx, observer, hold.Conn().PgConn().PID(), statement, a, result)
+	f.waitForActionLock(ctx, t, observer, hold.Conn().PgConn().PID(), statement, a, result)
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -805,7 +805,7 @@ func (b *statementWaitBarrier) TraceQueryStart(ctx context.Context, conn *pgx.Co
 }
 func (*statementWaitBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (b *statementWaitBarrier) waitForEntry(t *testing.T, ctx context.Context, result <-chan *httptest.ResponseRecorder) {
+func (b *statementWaitBarrier) waitForEntry(ctx context.Context, t *testing.T, result <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	select {
 	case <-b.entered:
@@ -858,7 +858,7 @@ func (f *t22aFixture) expireAtStatement(t *testing.T, hold pgx.Tx, replica *Serv
 	defer cancel()
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() { result <- t22aServe(replica, req.WithContext(ctx)) }()
-	barrier.waitForEntry(t, ctx, result)
+	barrier.waitForEntry(ctx, t, result)
 	if _, err := hold.Exec(ctx, "SELECT pg_sleep_until($1::timestamptz-interval '90 milliseconds')", deadline); err != nil {
 		t.Fatal(err)
 	}
