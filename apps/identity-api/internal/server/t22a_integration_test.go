@@ -390,54 +390,77 @@ func TestT22AGrantBindingsAndReplicaRaceIntegration(t *testing.T) {
 	requireLoginHTTPDenial(t, wrongTarget, 404)
 	f.unchanged(t, a, 0)
 
-	// Both cosmetic mutations would succeed on their own. A version bump
-	// cannot hide a broken one-use check here.
-	start, results := make(chan struct{}), make(chan *httptest.ResponseRecorder, 2)
-	for i, s := range []*Server{f.one, f.two} {
-		body := loginHTTPBody(t, map[string]string{"name": []string{"Office", "Home"}[i]})
-		req := a.prepare(t, s, f.browser, "PATCH", a.keyPath, body)
-		go func() {
-			<-start
-			results <- t22aServe(s, req)
-		}()
+	// Both renames are admitted concurrently. Start the PostgreSQL lock wait
+	// once the first replica has staged its write and is ready to finalize.
+	// This exercises one-use consumption within the normal lock budget.
+	const accountLock = "SELECT pg_advisory_xact_lock($1::bigint)"
+	observer := f.actionWaitObserver(t)
+	first, finalizing := f.traceStatement(t, "SET CONSTRAINTS ALL IMMEDIATE")
+	second, locking := f.traceStatement(t, accountLock)
+	firstRequest := a.prepare(t, first, f.browser, "PATCH", a.keyPath, `{"name":"Office"}`)
+	secondRequest := a.prepare(t, second, f.browser, "PATCH", a.keyPath, `{"name":"Home"}`)
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	firstResult := make(chan *httptest.ResponseRecorder, 1)
+	secondResult := make(chan *httptest.ResponseRecorder, 1)
+	go func() { firstResult <- t22aServe(first, firstRequest.WithContext(ctx)) }()
+	go func() { secondResult <- t22aServe(second, secondRequest.WithContext(ctx)) }()
+	locking.waitForEntry(t, ctx, secondResult)
+	finalizing.waitForEntry(t, ctx, firstResult)
+	close(locking.release)
+	f.waitForActionLock(t, ctx, observer, finalizing.pid, accountLock, a, secondResult)
+	close(finalizing.release)
+
+	var firstResponse, secondResponse *httptest.ResponseRecorder
+	select {
+	case firstResponse = <-firstResult:
+	case <-ctx.Done():
+		t.Fatal("first replica did not finish the rename")
 	}
-	close(start)
+	select {
+	case secondResponse = <-secondResult:
+	case <-ctx.Done():
+		t.Fatal("second replica did not finish the rename")
+	}
+	t22aDenied(t, secondResponse)
 	var winner webauthnCredentialResponse
-	for range 2 {
-		r := <-results
-		if r.Code != 200 {
-			t22aDenied(t, r)
-			continue
-		}
-		if winner.ID != "" || json.Unmarshal(r.Body.Bytes(), &winner) != nil || winner.ID == "" {
-			t.Fatal("expected exactly one successful rename")
-		}
+	if firstResponse.Code != 200 || json.Unmarshal(firstResponse.Body.Bytes(), &winner) != nil || winner.ID == "" || winner.Name != "Office" {
+		t.Fatal("expected the first replica to commit the sole rename", firstResponse.Code)
 	}
 	var label string
 	err := f.pool.QueryRow(f.ctx, "SELECT name FROM webauthn_credentials WHERE user_id=$1", a.user.ID).Scan(&label)
-	if err != nil || label != winner.Name || label != "Office" && label != "Home" {
+	if err != nil || label != winner.Name {
 		t.Fatal("durable label does not match the sole winner", err)
 	}
 	f.check(t, a, 1, "", "")
 }
 
-// Observe the waiting API login, exact blocking backend and statement in
-// the isolated database. Never infer admission from a scheduler delay.
-func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, statement string, a t22aActor) *httptest.ResponseRecorder {
+// Prepare the observer before starting either contender, so it can witness the
+// exact blocker and statement without opening a connection during the wait.
+func (f *t22aFixture) actionWaitObserver(t *testing.T) *pgx.Conn {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
-	defer cancel()
-	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
+	observer, err := f.pool.Acquire(f.ctx)
+	if err != nil {
+		t.Fatal("acquiring action wait observer", err)
+	}
+	t.Cleanup(observer.Release)
+	conn := observer.Conn()
+	if _, err := conn.Prepare(f.ctx, "t22a_action_wait", `SELECT coalesce((SELECT pid FROM pg_stat_activity
+		WHERE datname=current_database() AND usename=$1 AND wait_event_type='Lock'
+		AND $2::integer=ANY(pg_blocking_pids(pid)) AND position($3 in query)>0),0),
+		(SELECT (extract(epoch FROM (accepted-clock_timestamp()))*1000000)::bigint+$4::bigint
+		 FROM session_auth.accepted_step WHERE account=$5 AND purpose='stepup')`); err != nil {
+		t.Fatal("preparing action wait observer", err)
+	}
+	return conn
+}
+
+func (f *t22aFixture) waitForActionLock(t *testing.T, ctx context.Context, observer *pgx.Conn, blocker uint32, statement string, a t22aActor, result <-chan *httptest.ResponseRecorder) {
+	t.Helper()
 	for {
 		var pid int
 		var remaining int64
-		err := f.pool.QueryRow(ctx, `SELECT coalesce((SELECT pid FROM pg_stat_activity
-			WHERE datname=current_database() AND usename=$1 AND wait_event_type='Lock'
-			AND $2::integer=ANY(pg_blocking_pids(pid)) AND position($3 in query)>0),0),
-			(SELECT (extract(epoch FROM (accepted-clock_timestamp()))*1000000)::bigint+$4::bigint
-			 FROM session_auth.accepted_step WHERE account=$5 AND purpose='stepup')`,
-			f.role, hold.Conn().PgConn().PID(), statement, f.ttl.Microseconds(), a.user.ID).Scan(&pid, &remaining)
+		err := observer.QueryRow(ctx, "t22a_action_wait", f.role, blocker, statement, f.ttl.Microseconds(), a.user.ID).Scan(&pid, &remaining)
 		if err != nil {
 			t.Fatal("observing action wait", err)
 		}
@@ -445,7 +468,7 @@ func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, stat
 			if remaining <= 0 {
 				t.Fatal("did not observe a live grant waiting")
 			}
-			break
+			return
 		}
 		select {
 		case r := <-result:
@@ -455,6 +478,16 @@ func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, stat
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+func (f *t22aFixture) blocked(t *testing.T, hold pgx.Tx, req *http.Request, statement string, a t22aActor) *httptest.ResponseRecorder {
+	t.Helper()
+	observer := f.actionWaitObserver(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
+	f.waitForActionLock(t, ctx, observer, hold.Conn().PgConn().PID(), statement, a, result)
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
