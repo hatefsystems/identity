@@ -787,11 +787,13 @@ type statementWaitBarrier struct {
 	marker           string
 	entered, release chan struct{}
 	once             sync.Once
+	pid              uint32
 }
 
-func (b *statementWaitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (b *statementWaitBarrier) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, b.marker) {
 		b.once.Do(func() {
+			b.pid = conn.PgConn().PID()
 			close(b.entered)
 			select {
 			case <-b.release:
@@ -802,6 +804,17 @@ func (b *statementWaitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 	return ctx
 }
 func (*statementWaitBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b *statementWaitBarrier) waitForEntry(ctx context.Context, t *testing.T, result <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	select {
+	case <-b.entered:
+	case r := <-result:
+		t.Fatal("action returned before target statement", b.marker, r.Code)
+	case <-ctx.Done():
+		t.Fatal("target statement missing", b.marker)
+	}
+}
 
 func (f *t22aFixture) traceStatement(t *testing.T, marker string) (*Server, *statementWaitBarrier) {
 	t.Helper()
@@ -845,13 +858,7 @@ func (f *t22aFixture) expireAtStatement(t *testing.T, hold pgx.Tx, replica *Serv
 	defer cancel()
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() { result <- t22aServe(replica, req.WithContext(ctx)) }()
-	select {
-	case <-barrier.entered:
-	case r := <-result:
-		t.Fatal("action returned before target statement", barrier.marker, r.Code)
-	case <-ctx.Done():
-		t.Fatal("target statement missing", barrier.marker)
-	}
+	barrier.waitForEntry(ctx, t, result)
 	if _, err := hold.Exec(ctx, "SELECT pg_sleep_until($1::timestamptz-interval '90 milliseconds')", deadline); err != nil {
 		t.Fatal(err)
 	}
