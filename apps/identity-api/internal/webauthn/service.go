@@ -1067,6 +1067,18 @@ func (s *Service) ListCredentialsWithPolicy(ctx context.Context, userID uuid.UUI
 //   - The challenge is tagged FlowStepUp, so it can never be redeemed at the
 //     login verifier to mint a session.
 func (s *Service) BeginStepUp(ctx context.Context, userID uuid.UUID, sessionID string) (*protocol.CredentialAssertion, error) {
+	return s.beginStepUp(ctx, userID, sessionID, "")
+}
+
+// BeginSQLStepUp binds the native ceremony to the SQL caller's selected action.
+func (s *Service) BeginSQLStepUp(ctx context.Context, userID uuid.UUID, sessionID, purpose string) (*protocol.CredentialAssertion, error) {
+	if _, ok := s.challenges.(*SQLChallenges); !ok {
+		return nil, ErrChallengeStoreUnavailable
+	}
+	return s.beginStepUp(ctx, userID, sessionID, purpose)
+}
+
+func (s *Service) beginStepUp(ctx context.Context, userID uuid.UUID, sessionID, purpose string) (*protocol.CredentialAssertion, error) {
 	if sessionID == "" {
 		return nil, errors.New("webauthn: initiating session id is required")
 	}
@@ -1109,6 +1121,7 @@ func (s *Service) BeginStepUp(ctx context.Context, userID uuid.UUID, sessionID s
 		UserRef:     user.ID,
 		SessionID:   sessionID,
 		Flow:        FlowStepUp,
+		Purpose:     purpose,
 		DPoPJKT:     challengeDPoPJKT(ctx),
 		Expires:     s.now().Add(s.challengeTTL),
 	}); err != nil {

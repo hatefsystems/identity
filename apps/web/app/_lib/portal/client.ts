@@ -22,7 +22,7 @@ import { nonzeroUUID } from '../admin/validation';
 import { createPasskey, firstPasskeyCreationOptions } from './webauthn';
 
 type RequestOptions = {
-  method?: 'GET' | 'HEAD' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   query?: Readonly<Record<string, string | number | undefined>>;
   body?: unknown;
   signal?: AbortSignal;
@@ -53,7 +53,8 @@ type FirstPasskeyRequestOptions = RequestOptions & {
 export type LoginMfa = { status: 'mfa_required'; preauthentication: string; expires_at: string };
 export type SecurityChange =
   | 'passkeyAdded' | 'passkeyRemoved' | 'totpEnabled' | 'totpDisabled'
-  | 'phoneVerified' | 'phoneRemoved';
+  | 'phoneVerified' | 'phoneRemoved' | 'passwordUpdated';
+export type PasswordOperation = 'add' | 'change' | 'remove';
 
 const adminQueryKeys: Readonly<Record<string, readonly string[]>> = {
   '/api/v1/admin/users': ['limit', 'offset', 'status'],
@@ -204,6 +205,7 @@ export class PortalClient {
     const loginMfa = login && path === loginMfaPath;
     const primaryLogin = login && !loginMfa;
     const mutation = method !== 'GET' && method !== 'HEAD';
+    const passwordMutation = path === '/api/v1/users/me/password' && (method === 'PUT' || method === 'DELETE');
     const legalLookup = method === 'POST' && path === '/api/v1/admin/legal-inquiry/lookup';
     const legalCreate =
       method === 'POST' &&
@@ -212,14 +214,14 @@ export class PortalClient {
     if (
       typeof path !== 'string' ||
       !/^\/api\/v1\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
-      (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method) && !(bootstrap && method === 'HEAD')) ||
+      (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method) && !passwordMutation && !(bootstrap && method === 'HEAD')) ||
       (!mutation && options.body !== undefined)
     )
       throw new PortalError('invalid_request');
-    // Presentation authority is confined to the single notification-producing route.
+    // Only the notification-producing operations accept the presentation hint.
     if (
       notificationLocale !== undefined &&
-      (path !== '/api/v1/users/me' || method !== 'DELETE' || !isLocale(notificationLocale))
+      (!((path === '/api/v1/users/me' && method === 'DELETE') || passwordMutation) || !isLocale(notificationLocale))
     )
       throw new PortalError('invalid_request');
     let idempotencyKey: string | undefined;
@@ -289,7 +291,8 @@ export class PortalClient {
         : undefined;
     let securityTarget: SecurityChange | undefined;
     if (!options.anonymous) {
-      if (method === 'POST' && path === '/api/v1/auth/webauthn/register/verify')
+      if (passwordMutation) securityTarget = 'passwordUpdated';
+      else if (method === 'POST' && path === '/api/v1/auth/webauthn/register/verify')
         securityTarget = 'passkeyAdded';
       else if (method === 'DELETE' && /^\/api\/v1\/auth\/webauthn\/keys\/[^/]+$/.test(path))
         securityTarget = 'passkeyRemoved';
@@ -899,16 +902,17 @@ export class PortalClient {
       signal,
     });
   }
-  stepUpChallenge(signal: AbortSignal) {
+  stepUpChallenge(signal: AbortSignal, passwordOperation?: PasswordOperation) {
     return this.request('/api/v1/auth/stepup/challenge', stepUpChallengeResponse, {
       method: 'POST',
-      body: {},
+      body: passwordOperation ? { purpose: `password_${passwordOperation}` } : {},
       signal,
     });
   }
   stepUpVerify(
     body: { method: 'webauthn'; assertion: unknown } | { method: 'totp'; code: string },
-    signal: AbortSignal
+    signal: AbortSignal,
+    passwordOperation?: PasswordOperation
   ) {
     const profile = this.assertSession();
     const requestedAt = Date.now();
@@ -921,7 +925,19 @@ export class PortalClient {
           requestedAt,
           Date.parse(profile.session.expires_at)
         ),
-      { method: 'POST', body, signal }
+      { method: 'POST', body: passwordOperation ? { ...body, purpose: `password_${passwordOperation}` } : body, signal }
     );
+  }
+
+  mutatePassword(operation: PasswordOperation, password: string, grant: StepUpGrant,
+    signal: AbortSignal, locale: Locale, onSend: () => void) {
+    return this.request('/api/v1/users/me/password', (value, status) => {
+      if (status !== 204) throw new PortalError('invalid_response');
+      emptyResponse(value);
+    }, {
+      method: operation === 'remove' ? 'DELETE' : 'PUT',
+      body: operation === 'remove' ? undefined : { operation, new_password: password },
+      grant, signal, notificationLocale: locale, onSend,
+    });
   }
 }

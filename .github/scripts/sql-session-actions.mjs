@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { setBrowserLocale } from './browser-localization.mjs';
+import { localizedText, setBrowserLocale } from './browser-localization.mjs';
 import {
   addAuthenticator,
   api,
@@ -49,7 +49,7 @@ async function signInForAction(browser, harness, scenario, contexts) {
   return { account, context, page, observed, sessionID, cookie };
 }
 
-async function earn(harness, { account, page, sessionID }, replayLogin = false) {
+async function earn(harness, { account, page, sessionID }, replayLogin = false, purpose) {
   const request = { method: 'POST', sessionID };
   const offered = await api(page, challenge, { ...request, body: {} });
   assert.equal(offered.status, 200);
@@ -64,7 +64,7 @@ async function earn(harness, { account, page, sessionID }, replayLogin = false) 
       'unsupported_method'
     );
   }
-  const result = await api(page, verify, { ...request, body: { method: 'totp', code } });
+  const result = await api(page, verify, { ...request, body: { method: 'totp', code, ...(purpose ? { purpose } : {}) } });
   if (replayLogin) return denied(result, 401, 'invalid_credentials');
   assert.equal(result.status, 200, 'Fresh SQL TOTP step did not earn authority');
   const { token, token_type: type, expires_in: lifetime } = result.body;
@@ -74,16 +74,16 @@ async function earn(harness, { account, page, sessionID }, replayLogin = false) 
   return token;
 }
 
-async function earnUV(harness, { page, sessionID }) {
+async function earnUV(harness, { page, sessionID }, purpose) {
   const request = { method: 'POST', sessionID };
-  const offered = await api(page, challenge, { ...request, body: {} });
+  const offered = await api(page, challenge, { ...request, body: purpose ? { purpose } : {} });
   assert.equal(offered.status, 200);
   assert.equal(offered.body.webauthn.publicKey.userVerification, 'required');
   const assertion = await page.evaluate(async (options) => {
     const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
     return (await navigator.credentials.get({ publicKey })).toJSON();
   }, offered.body.webauthn.publicKey);
-  const body = { method: 'webauthn', assertion };
+  const body = { method: 'webauthn', assertion, ...(purpose ? { purpose } : {}) };
   const result = await api(page, verify, { ...request, body });
   assert.equal(result.status, 200, 'Fresh native UV assertion did not earn SQL authority');
   assert(typeof result.body.token === 'string' && result.body.token.length > 0);
@@ -122,7 +122,8 @@ async function mutate(
   const request = { method, body, sessionID };
   denied(await api(page, path, request), 403, 'insufficient_user_authentication');
   checkAccount(harness, actor);
-  const stepUpToken = useUV ? await earnUV(harness, actor) : await earn(harness, actor);
+  const purpose = path === password ? `password_${method === 'DELETE' ? 'remove' : body.operation}` : undefined;
+  const stepUpToken = useUV ? await earnUV(harness, actor, purpose) : await earn(harness, actor, false, purpose);
   const authorized = { ...request, stepUpToken };
   denied(await api(page, path, { ...authorized, sessionID: randomUUID() }), 409, 'session_changed');
   checkAccount(harness, actor);
@@ -194,6 +195,83 @@ async function maintenanceActor(browser, harness, contexts, scenario) {
   assert(uuid.test(sessionID));
   harness.secrets.push(sessionID);
   return { account, context, page, observed, sessionID, authenticator };
+}
+
+async function passwordConfirmation(harness, { page, account }) {
+  await page.goto(harness.origin + '/dashboard/security');
+  const operation = localizedText('Change password');
+  const edit = page.getByRole('button', { name: operation, exact: true });
+  const dialog = page.getByRole('dialog', { name: operation, exact: true });
+  const prepare = async () => {
+    await edit.click();
+    await dialog.getByRole('button', { name: localizedText('Continue to verification'), exact: true }).click();
+    await dialog.getByRole('button', { name: localizedText('Verify with a passkey'), exact: true }).click();
+    const field = dialog.getByLabel(localizedText('New password'), { exact: true });
+    await field.waitFor();
+    return field;
+  };
+  const draft = await prepare();
+  assert.equal(await draft.getAttribute('autocomplete'), 'new-password');
+  const confirmation = dialog.getByLabel(localizedText('Confirm new password'), { exact: true });
+  assert.equal(await confirmation.getAttribute('autocomplete'), 'new-password');
+  // Model keyboard paste through Chromium's native clipboard path. Browser
+  // context clipboard data is synthetic and never appears in screenshots.
+  const replacement = '  ' + randomBytes(24).toString('base64url') + ' e\u0301  ';
+  harness.secrets.push(replacement, replacement.trim());
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: harness.origin });
+  await page.evaluate((value) => navigator.clipboard.writeText(value), replacement);
+  await draft.focus();
+  await page.keyboard.press('Control+v');
+  await confirmation.focus();
+  await page.keyboard.press('Control+v');
+  await page.waitForFunction((value) => {
+    const dialog = document.querySelector('dialog[open]');
+    return [...(dialog?.querySelectorAll('input[type="password"]') ?? [])]
+      .filter((field) => field.value === value).length === 2;
+  }, replacement);
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+
+  const fresh = await prepare();
+  assert.equal(await fresh.inputValue(), '', 'Cancelled dialog retained password input');
+  await fresh.fill(account.password);
+  await confirmation.fill(account.password);
+  let sends = 0;
+  let decided = false;
+  const loseReply = async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    const result = await route.fetch({ maxRetries: 0 });
+    if (result.status() === 401 && result.headers()['dpop-nonce']) return route.fulfill({ response: result });
+    sends++;
+    decided = result.status() === 204;
+    await route.abort();
+  };
+  await page.route('**/api/v1/users/me/password', loseReply);
+  try {
+    await dialog.getByRole('button', { name: operation, exact: true }).click();
+    const check = page.getByRole('button', { name: localizedText('Check password configuration'), exact: true });
+    await check.waitFor();
+    assert(decided, 'Production API did not commit the authorized equal-password decision');
+    assert.equal(await edit.count(), 0, 'An uncertain decision offered repeat submission');
+    await check.click();
+    await edit.waitFor();
+    assert.equal(sends, 1, 'Read-only reconciliation repeated a password operation');
+    checkAccount(harness, { account });
+  } finally {
+    await page.unroute('**/api/v1/users/me/password', loseReply);
+  }
+
+  const confirmed = await prepare();
+  await confirmed.fill(replacement);
+  await confirmation.fill(replacement);
+  const receipt = operationResponse(page, password, 'PUT');
+  await dialog.getByRole('button', { name: operation, exact: true }).press('Enter');
+  assert.equal((await receipt).status(), 204);
+  await page.getByText(localizedText(
+    'Your password settings were updated. Sign in again with an available sign-in method.'
+  ), { exact: true }).waitFor();
+  checkAccount(harness, { account }, { bumped: true });
 }
 
 async function passwordProof(harness, actor, purpose, target) {
@@ -442,7 +520,7 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
   assert.equal(harness.sqlControl.query(
     `SELECT password_hash IS NULL AND NOT is_mfa_enabled FROM users WHERE id='${uvPassword.account.user_id}'`
   ), 't');
-  const uv = await earnUV(harness, uvPassword);
+  const uv = await earnUV(harness, uvPassword, 'password_add');
   assert.equal((await api(uvPassword.page, password, {
     method: 'PUT', sessionID: uvPassword.sessionID, stepUpToken: uv,
     body: { operation: 'add', new_password: addedPassword },
@@ -453,10 +531,14 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
   assert.equal((await api(uvPassword.page, '/api/v1/auth/login', {
     method: 'POST', body: { identifier_type: 'username', identifier: uvPassword.account.username, password: addedPassword },
   })).status, 204, 'Password added with UV supports ordinary password login');
+  const uiActor = await maintenanceActor(browser, harness, contexts, 'dual');
+  actors.push(uiActor);
+  await passwordConfirmation(harness, uiActor);
   for (const { page, observed } of actors) await clean(page, observed);
   return {
     locale,
     firstPasskeyProof: true,
+    passwordConfirmationAndReconciliation: true,
     additionalPasskeyUV: true,
     mfaProofAndUV: true,
     mfaDisable: true,

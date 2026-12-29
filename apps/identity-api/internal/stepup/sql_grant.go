@@ -59,19 +59,36 @@ func sqlExpiry(token string) (time.Time, error) {
 // The source is a commitment to the canonical token (including the exact
 // original deadline), the immutable parent, current factor and policy. No
 // secret or mutable activity timestamp is stored as part of the lookup key.
-func sqlSourceID(token string, sess session.Session, attempt uuid.UUID, generation int64, contact [32]byte) uuid.UUID {
-	digest := sqlSourceDigest(token, sess, attempt, generation, contact)
+func sqlSourceID(token string, sess session.Session, attempt uuid.UUID, generation int64, contact [32]byte, purpose string) uuid.UUID {
+	digest := sqlSourceDigest(token, sess, attempt, generation, contact, purpose)
 	return uuid.UUID(digest[:16])
 }
 
-func sqlSourceDigest(token string, sess session.Session, attempt uuid.UUID, generation int64, contact [32]byte) [32]byte {
+func sqlSourceDigest(token string, sess session.Session, attempt uuid.UUID, generation int64, contact [32]byte, purpose string) [32]byte {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "session_auth/stepup/totp/v1\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d",
 		token, sess.UserID, sess.ID, attempt, sess.DPoPJKT, sess.AuthVersion, generation, session.SQLPolicyRevision)
 	policy := session.AuthorityDigest()
 	_, _ = h.Write(policy[:])
 	_, _ = h.Write(contact[:])
+	if purpose != "" {
+		_, _ = fmt.Fprintf(h, "\x00password_action\x00%s", purpose)
+	}
 	return [32]byte(h.Sum(nil))
+}
+
+// PasswordPurpose is the closed set shared by earning and the exact consumer.
+func PasswordPurpose(operation string) string {
+	switch operation {
+	case "add", "change", "remove":
+		return "password_" + operation
+	default:
+		return ""
+	}
+}
+
+func ValidPasswordPurpose(purpose string) bool {
+	return purpose == "password_add" || purpose == "password_change" || purpose == "password_remove"
 }
 
 // The earning authority verifies current contact evidence. Commit to those
@@ -127,17 +144,30 @@ func ConsumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token st
 // ConsumeSQLGrantTx returns a reference to the exact spent evidence for a
 // caller-owned pending operation. Persist the binding in the same transaction.
 func ConsumeSQLGrantTx(ctx context.Context, tx pgx.Tx, sess session.Session, token string) (session.ActionGrant, error) {
+	return consumeSQLGrantTx(ctx, tx, sess, token, "")
+}
+
+// ConsumePasswordGrantTx spends only evidence earned for this operation.
+func ConsumePasswordGrantTx(ctx context.Context, tx pgx.Tx, sess session.Session, token, operation string) (session.ActionGrant, error) {
+	purpose := PasswordPurpose(operation)
+	if purpose == "" {
+		return session.ActionGrant{}, ErrInvalidGrant
+	}
+	return consumeSQLGrantTx(ctx, tx, sess, token, purpose)
+}
+
+func consumeSQLGrantTx(ctx context.Context, tx pgx.Tx, sess session.Session, token, purpose string) (session.ActionGrant, error) {
 	var grant session.ActionGrant
-	_, err := consumeSQLTx(ctx, tx, sess, token, &grant)
+	_, err := consumeSQLTx(ctx, tx, sess, token, purpose, &grant)
 	if err != nil {
 		return session.ActionGrant{}, err
 	}
 	return grant, nil
 }
 
-func consumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token string, grant *session.ActionGrant) (time.Time, error) {
+func consumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token, purpose string, grant *session.ActionGrant) (time.Time, error) {
 	if len(token) == base64.RawURLEncoding.EncodedLen(sqlUVBytes) {
-		return consumeUVTx(ctx, tx, sess, token, grant)
+		return consumeUVTx(ctx, tx, sess, token, purpose, grant)
 	}
 	expiry, err := sqlExpiry(token)
 	if err != nil {
@@ -163,7 +193,7 @@ func consumeSQLTx(ctx context.Context, tx pgx.Tx, sess session.Session, token st
 	if err != nil {
 		return time.Time{}, err
 	}
-	source := sqlSourceID(token, sess, sess.SQLSource(), generation, contact)
+	source := sqlSourceID(token, sess, sess.SQLSource(), generation, contact, purpose)
 	var step int64
 	var accepted, until time.Time
 	err = tx.QueryRow(ctx, `SELECT f.step,f.accepted,f.valid_through

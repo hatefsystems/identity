@@ -1895,3 +1895,11 @@ tested merge revision to the run.
 T22A-C01, T16A-C01, T17A-C01, T21A-C01 and T22-C01 remain open independently.
 T23A-C01, CP04 independent review, manual G02–G14, T28/T29/T38C journeys,
 T41C activation and T42 acceptance remain gated by their actual evidence.
+
+## T24 development authorization
+
+The [owner decision](pre-launch-development-authorization.md#t24-authorization)
+authorizes isolated T24 development against the verified SQL foundations while
+the independent upstream acceptance and production criteria remain open.
+The [T24 record](t24-password-management-verification.md) specifies the
+password management decisions and verification inventory.

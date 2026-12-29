@@ -196,7 +196,7 @@ func (s *Service) registrationBinding(ctx context.Context, tx pgx.Tx, sess sessi
 	if src.Flow != ordinaryRegistrationFlow || json.Unmarshal(src.Binding, &binding) != nil || (binding.Grant == nil) == (binding.Proof == nil) {
 		return binding, ErrRegistrationUnauthorized
 	}
-	pc, err := readActionChallenge(src, sess, challenge, FlowRegistration)
+	pc, err := readActionChallenge(src, sess, challenge, FlowRegistration, "")
 	if err != nil || pc.Session.UserVerification != protocol.VerificationRequired || !pc.Session.Expires.Equal(pc.Expires) {
 		return binding, ErrRegistrationUnauthorized
 	}

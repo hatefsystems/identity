@@ -163,6 +163,8 @@ func OpenActionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pg
 		dbprivilege.Table{Name: "public.contact_change_attempts", Select: true, Delete: true, InsertColumns: strings.Fields("digest user_id session_id dpop_jkt auth_version target authorization_method authorization_expires_at channel contact_mac original_state_digest destination_encrypted expires_at sql_authority")},
 		dbprivilege.Table{Name: "public.event_outbox", InsertColumns: strings.Fields("id subject payload created_at next_attempt_at lifecycle_user_id lifecycle_revision")})
 	contract.Guards = append(contract.Guards, dbprivilege.Guard{Table: "session_auth.contact_code", Name: "contact_code_transition", Function: "session_auth.guard_contact_code()", Type: 23})
+	contract.Functions = append(contract.Functions, "public.security_notice_policy_v1(integer)", "public.security_notice_routes_v1(integer)",
+		"public.record_security_notice_v1(uuid,text,text,timestamptz,uuid,integer,text,public.security_notice_channel,uuid,text,bytea,bytea,text)")
 	contract.Sequences = []string{"public.account_auth_epoch_seq"}
 	return openCheckedPrimary(ctx, dsn, id, true, "session_auth", contract)
 }

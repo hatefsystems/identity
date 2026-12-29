@@ -96,6 +96,7 @@ func (f Flow) String() string {
 // Finish step can load the account and issue a session without re-deriving it
 // from the anonymised handle.
 type PendingChallenge struct {
+	Purpose           string                     `json:"purpose,omitempty"`
 	FirstRegistration *FirstRegistrationMetadata `json:"first_registration,omitempty"`
 	// Named ceremonies pin a version; usernameless ceremonies pin a global
 	// epoch so a ban/reactivation during the challenge cannot be overlooked.

@@ -191,8 +191,10 @@ unverified.
 For an authorized implementation task, after the focused local pass and the
 diff review, commit the intended files and push the task branch. A
 higher-priority session control, or a task instruction to stay local, review
-only, or plan only, overrides that standing authorization. Creating a pull
-request, merging, releasing, and deploying need their own authorization.
+only, or plan only, overrides that standing authorization. The standing pre-launch
+decision in `docs/pre-launch-development-authorization.md` covers draft pull
+requests for selected tasks. Merging, releasing and deploying require their own
+authorization.
 
 Preserve existing commits and uncommitted user changes. Stage named files.
 Keep secrets, private fixtures, generated trees, and unrelated edits out of

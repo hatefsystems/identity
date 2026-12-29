@@ -98,11 +98,11 @@ func (s *SQLChallenges) saveStepUp(ctx context.Context, challenge string, pc Pen
 	})
 }
 
-func readActionChallenge(src db.SessionAuthAttempt, sess session.Session, challenge string, flow Flow) (PendingChallenge, error) {
+func readActionChallenge(src db.SessionAuthAttempt, sess session.Session, challenge string, flow Flow, purpose string) (PendingChallenge, error) {
 	var binding actionChallenge
 	pc := &binding.Pending
 	if json.Unmarshal(src.Binding, &binding) != nil || binding.Parent != sess.SQLSource() ||
-		pc.Flow != flow || pc.SessionID != sess.ID || pc.UserRef.String() != sess.UserID || pc.DPoPJKT != sess.DPoPJKT ||
+		pc.Flow != flow || pc.Purpose != purpose || pc.SessionID != sess.ID || pc.UserRef.String() != sess.UserID || pc.DPoPJKT != sess.DPoPJKT ||
 		pc.AuthVersion != sess.AuthVersion || src.Account.UUID != pc.UserRef || !src.Account.Valid ||
 		src.Version == nil || *src.Version != sess.AuthVersion || src.PolicyRevision != session.SQLPolicyRevision ||
 		!src.Deadline.Valid || !pc.Expires.Equal(src.Deadline.Time) || validatePendingChallenge(challenge, *pc) != nil {
@@ -114,7 +114,7 @@ func readActionChallenge(src db.SessionAuthAttempt, sess session.Session, challe
 // FinishSQLStepUp commits a one-use native UV assertion. earn stages the
 // immutable grant evidence in the same transaction as the counter update.
 // A reservation is independently durable before expensive native verification.
-func (s *Service) FinishSQLStepUp(ctx context.Context, sess session.Session, body []byte,
+func (s *Service) FinishSQLStepUp(ctx context.Context, sess session.Session, body []byte, purpose string,
 	earn func(context.Context, pgx.Tx, uuid.UUID, db.WebauthnCredential, time.Time, time.Time) (time.Time, error)) error {
 	store, ok := s.challenges.(*SQLChallenges)
 	if !ok || store.Admission == nil || earn == nil || sess.SQLSource() == uuid.Nil || challengeDPoPJKT(ctx) != sess.DPoPJKT {
@@ -151,7 +151,7 @@ func (s *Service) FinishSQLStepUp(ctx context.Context, sess session.Session, bod
 		if err != nil {
 			return err
 		}
-		pending, err = readActionChallenge(locked, sess, challenge, FlowStepUp)
+		pending, err = readActionChallenge(locked, sess, challenge, FlowStepUp, purpose)
 		if err != nil || locked.Flow != ordinaryStepUpFlow || !bytes.Equal(locked.Key, key) ||
 			pending.Session.RelyingPartyID != store.RPID || pending.Session.UserVerification != protocol.VerificationRequired {
 			return ErrInvalidChallenge

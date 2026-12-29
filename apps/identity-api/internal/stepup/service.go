@@ -39,6 +39,9 @@ type VerifyParams struct {
 	SessionID string
 	// Method selects the factor: MethodWebAuthn or MethodTOTP.
 	Method string
+	// Purpose binds ordinary SQL Step-up to an exact password operation.
+	// Empty selects the existing ordinary Step-up contract.
+	Purpose string
 	// Assertion is the raw navigator.credentials.get() JSON for MethodWebAuthn.
 	Assertion []byte
 	// Code is the passcode for MethodTOTP.

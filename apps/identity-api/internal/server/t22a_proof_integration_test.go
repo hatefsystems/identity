@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/dbprivilege"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
@@ -45,7 +46,9 @@ func t22aProofPrimary(t *testing.T, f *realLoginFixture) session.PrimaryDB {
 	})
 	contract := dbprivilege.Contract{
 		Sequences: []string{"public.account_auth_epoch_seq"},
-		Functions: []string{"public.enqueue_security_change(uuid,text,text,timestamptz)", "session_auth.lock_active_repair_v1(uuid)"},
+		Functions: []string{"public.enqueue_security_change(uuid,text,text,timestamptz)", "session_auth.lock_active_repair_v1(uuid)",
+			"public.security_notice_policy_v1(integer)", "public.security_notice_routes_v1(integer)",
+			"public.record_security_notice_v1(uuid,text,text,timestamptz,uuid,integer,text,public.security_notice_channel,uuid,text,bytea,bytea,text)"},
 		Tables: []dbprivilege.Table{
 			{Name: "public.users", Select: true, UpdateColumns: []string{"password_hash", "auth_version", "updated_at"}},
 			{Name: "public.webauthn_credentials", Select: true},
@@ -227,7 +230,11 @@ func TestT22ASQLPasswordChangeProofIntegration(t *testing.T) {
 		}
 	}
 	check(false)
-	mutations, err := passwordmanager.New(passwordmanager.Deps{Primary: &primary, Queries: q, Limiter: admission, Policy: policy, Proofs: proofs})
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO public.security_notice_policies(revision,admit_new) VALUES(1,true)"); err != nil {
+		t.Fatal(err)
+	}
+	mutations, err := passwordmanager.New(passwordmanager.Deps{Primary: &primary, Queries: q, Limiter: admission, Policy: policy, Proofs: proofs,
+		Notices: &securitynotice.Writer{PolicyRevision: 1, ContactKey: f.cipher}})
 	if err != nil {
 		t.Fatal(err)
 	}

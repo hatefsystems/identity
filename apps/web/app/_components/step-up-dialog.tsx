@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { normalizeNumericInput } from '../_lib/numeric-input';
 import type { StepUpChallenge, StepUpGrant } from '../_lib/portal/contracts';
 import type { StepUpIntent } from '../_lib/portal/action-intent';
+import type { PasswordOperation } from '../_lib/portal/client';
 import { errorMessage, isAborted, PortalError, throwIfAborted } from '../_lib/portal/errors';
 import { sensitiveClearEvent, sensitiveSuspendEvent } from '../_lib/portal/invalidation';
 import { usePasskey } from '../_lib/portal/webauthn';
@@ -28,6 +29,7 @@ export function StepUpDialog({
   verifiedContent,
   verifiedActions,
   verifiedStatus = { key: 'security.stepUp.applying' },
+  passwordOperation,
 }: {
   title: string;
   description: ReactNode;
@@ -43,6 +45,7 @@ export function StepUpDialog({
   verifiedContent?: ReactNode;
   verifiedActions?: ReactNode;
   verifiedStatus?: MessageDescriptor;
+  passwordOperation?: PasswordOperation;
 }) {
   const t = useTranslations('security.stepUp');
   const message = useMessage();
@@ -126,7 +129,9 @@ export function StepUpDialog({
     setError('');
     setPending({ key: 'security.stepUp.preparing' });
     try {
-      const value = await client.stepUpChallenge(signal);
+      const value = await (passwordOperation
+        ? client.stepUpChallenge(signal, passwordOperation)
+        : client.stepUpChallenge(signal));
       throwIfAborted(signal);
       if (webauthnOnly && !value.methods.includes('webauthn'))
         throw new PortalError('no_stepup_factor');
@@ -176,7 +181,9 @@ export function StepUpDialog({
             }
           : { method: 'totp' as const, code: normalizedCode };
       throwIfAborted(signal);
-      grant = await client.stepUpVerify(proof, signal);
+      grant = await (passwordOperation
+        ? client.stepUpVerify(proof, signal, passwordOperation)
+        : client.stepUpVerify(proof, signal));
       authority.current = grant;
       clearCodeInput(input.current);
       setCode('');

@@ -52,14 +52,28 @@ func (f *t22aFixture) withoutMFA(t *testing.T, credential string) t22aActor {
 	return t22aActor{realLoginAccount: a, cookie: r.Result().Cookies()[0], sid: r.Header().Get(portalSessionHeader), key: key}
 }
 
-func (f *t22aFixture) earnUV(t *testing.T, a *t22aActor, count uint32) {
+func (f *t22aFixture) earnUV(t *testing.T, a *t22aActor, count uint32, purpose ...string) {
 	t.Helper()
-	r := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/stepup/challenge", []byte("{}"), a.cookie, a.sid, false)
+	fields := map[string]string{}
+	if len(purpose) == 1 {
+		fields["purpose"] = purpose[0]
+	}
+	r := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/stepup/challenge", []byte(loginHTTPBody(t, fields)), a.cookie, a.sid, false)
 	var challenge stepUpChallengeResponse
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &challenge) != nil || challenge.WebAuthn == nil {
 		t.Fatal("UV options", r.Code)
 	}
-	body, err := json.Marshal(map[string]any{"method": stepup.MethodWebAuthn, "assertion": json.RawMessage(a.key.assertionWithCount(t, challenge.WebAuthn, count))})
+	verification := map[string]any{"method": stepup.MethodWebAuthn, "assertion": json.RawMessage(a.key.assertionWithCount(t, challenge.WebAuthn, count))}
+	if len(purpose) == 1 {
+		// A generic verification cannot redeem a password-scoped native challenge.
+		wrong, err := json.Marshal(verification)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireLoginHTTPDenial(t, sqlRequest(t, f.two, f.browser, "POST", stepUpVerifyPath, wrong, a.cookie, a.sid, false), 401)
+		verification["purpose"] = purpose[0]
+	}
+	body, err := json.Marshal(verification)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +144,7 @@ func TestT22AUVPasswordActionsIntegration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := f.withoutMFA(t, tc.credential)
-			f.earnUV(t, &a, 2)
+			f.earnUV(t, &a, 2, stepup.PasswordPurpose(tc.operation))
 			const spends = `SELECT count(*) FROM session_auth.proof_use e JOIN session_auth.proof_use s USING(key,jti_hash)
 				WHERE e.realm='session_auth/stepup/webauthn/earned/v1' AND s.realm='session_auth/stepup/spend/v1'
 				AND s.valid_through=e.valid_through AND s.accepted>=e.accepted AND s.accepted<s.valid_through`
@@ -148,6 +162,15 @@ func TestT22AUVPasswordActionsIntegration(t *testing.T) {
 				method, body, want = "DELETE", "", nil
 			}
 			changed := tc.name != "equal" && tc.name != "absent"
+			wrongMethod, wrongBody := "DELETE", ""
+			if method == "DELETE" {
+				wrongOperation := "change"
+				if tc.name == "absent" {
+					wrongOperation = "add"
+				}
+				wrongMethod, wrongBody = "PUT", passwordMutationBody(t, wrongOperation, secret)
+			}
+			maintenanceDenied(t, t22aServe(f.one, f.maintenanceRequest(t, f.one, a, wrongMethod, passwordPath, wrongBody, "")))
 			r := t22aServe(f.two, f.maintenanceRequest(t, f.two, a, method, passwordPath, body, ""))
 			if r.Code != 204 || (r.Header().Get(session.HeaderAuthInvalidated) == "true") != changed {
 				t.Fatal("native UV password mutation", r.Code)
@@ -166,6 +189,12 @@ func TestT22AUVPasswordActionsIntegration(t *testing.T) {
 				AND payload::jsonb->>'event_type'='security.change.password' AND payload::jsonb->>'subject_id'=$1::uuid::text
 				AND payload::jsonb->>'actor_id'=$1::uuid::text AND (payload::jsonb->>'payload')::jsonb->>'revision'=$2::bigint::text`, u.ID, u.AuthVersion).Scan(&intents); err != nil || intents != wantIntents {
 				t.Fatal("native UV password intent mismatch", intents, err)
+			}
+			if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM public.security_notices n
+				JOIN public.event_outbox o ON o.id=n.source_event_id
+				WHERE n.account_id=$1 AND n.kind LIKE 'password_%' AND n.state='suppressed'
+				AND n.reason='no_admitted_route' AND o.security_change`, u.ID).Scan(&intents); err != nil || intents != wantIntents {
+				t.Fatal("paired dormant password notice mismatch", intents, err)
 			}
 			if !changed {
 				maintenanceDenied(t, t22aServe(f.one, f.maintenanceRequest(t, f.one, a, method, passwordPath, body, "")))
@@ -1115,5 +1144,81 @@ func (f *t22aFixture) completeRace(t *testing.T, a t22aActor, path, body string,
 	}
 	if winners != 1 {
 		t.Fatal("pending completion was not a single-winner decision", winners)
+	}
+}
+
+func TestT24ConcurrentPrimaryRemovalIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	a := f.signIn(t, "dual")
+	f.earnUV(t, &a, 2, "password_remove")
+	removePassword := a.prepare(t, f.one, f.browser, "DELETE", passwordPath, "")
+	f.earn(t, &a)
+	removePasskey := a.prepare(t, f.two, f.browser, "DELETE", a.keyPath, "")
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	go func() { <-start; results <- t22aServe(f.one, removePassword) }()
+	go func() { <-start; results <- t22aServe(f.two, removePasskey) }()
+	close(start)
+
+	var winners int
+	for range 2 {
+		select {
+		case r := <-results:
+			if r.Code == http.StatusNoContent {
+				winners++
+			} else {
+				t22aDenied(t, r)
+			}
+		case <-f.ctx.Done():
+			t.Fatal("competing removals did not finish")
+		}
+	}
+	u := f.stateVersion(t, a, true)
+	keys, err := db.New(f.pool).CountWebauthnCredentialsByUser(f.ctx, u.ID)
+	if err != nil || winners != 1 || (u.PasswordHash == nil && keys != 1) ||
+		(u.PasswordHash != nil && keys != 0) || !u.IsMfaEnabled {
+		t.Fatal("competing removals did not preserve exactly one primary and required MFA", winners, keys, err)
+	}
+}
+
+func TestT24PairedPasswordNoticeIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	a := f.signIn(t, "dual")
+	f.earn(t, &a, "password_change")
+	f.passwordNotices.EmailKey = f.cipher
+	f.passwordNotices.MailSenders = map[string]string{"fixture_mail": "sender@fixture.invalid"}
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO public.security_notice_routes
+		(id,policy_revision,channel,locale,profile,worker_role,eai_allowed,admit_new)
+		VALUES($1,1,'email','fa-IR','fixture_mail',$2,true,true)`, uuid.New(), f.role); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, "UPDATE public.security_notice_policies SET admit_new=false WHERE revision=1"); err != nil {
+		t.Fatal(err)
+	}
+	secret := "  aa\u200c e\u0301 " + uuid.NewString() + "  "
+	request := func() *http.Request {
+		r := a.prepare(t, f.two, f.browser, "PUT", passwordPath, passwordMutationBody(t, "change", secret))
+		r.Header.Set("X-Hatef-Notification-Locale", "fa-IR")
+		return r
+	}
+	requireLoginHTTPDenial(t, t22aServe(f.two, request()), 503)
+	f.unchanged(t, a, 0)
+	if _, err := f.pool.Exec(f.ctx, "UPDATE public.security_notice_policies SET admit_new=true WHERE revision=1"); err != nil {
+		t.Fatal(err)
+	}
+	if r := t22aServe(f.two, request()); r.Code != 204 || r.Body.Len() != 0 {
+		t.Fatal("password change with admitted notice route failed", r.Code)
+	}
+	f.check(t, a, 1, "password", "changed")
+	(&realPasswordFixture{realLoginFixture: f.realLoginFixture}).assertState(t, a.realLoginAccount, a.user.AuthVersion+1, &secret)
+	var count int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM public.security_notices n
+		JOIN public.event_outbox o ON o.id=n.source_event_id
+		WHERE n.account_id=$1 AND n.kind='password_changed' AND n.state='queued'
+		AND n.locale='fa-IR' AND n.channel='email' AND n.payload_encrypted IS NOT NULL
+		AND o.security_change AND o.payload::jsonb->>'subject_id'=$1::uuid::text
+		AND (o.payload::jsonb->>'payload')::jsonb - 'operation' - 'revision' = '{}'::jsonb`,
+		a.user.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("password, version and paired queued intent did not commit together", count, err)
 	}
 }

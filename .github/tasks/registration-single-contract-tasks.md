@@ -76,7 +76,7 @@ recorded documentation evidence.
 | T21        | T21, T21A                         | No explicit status recorded                         | Planned primary-bound MFA and durable replay          |
 | T22        | T22, T22A                         | No explicit status recorded                         | Planned scoped proof and deciding checks              |
 | T23        | T23, T23A                         | No explicit status recorded                         | Planned resulting-state and repair barrier            |
-| T24        | T24                               | No explicit status recorded                         | Planned policy-aligned password management            |
+| T24        | T24                               | No explicit status recorded                         | Implemented for disposable verification; acceptance open |
 | T25        | T25                               | No explicit status recorded                         | Planned policy-aligned first passkey                  |
 | T26        | T26                               | Completed local verification, 2026-11-23            | Planned target revalidation, not historical closure   |
 | T27        | T27, T27A                         | Implemented; verification in progress, 2026-11-23   | Planned maintenance/cooldown; keep email gate         |
@@ -1434,9 +1434,14 @@ T23-C01 remains accepted.
 
 ### T24
 
+The [owner decision](../../docs/pre-launch-development-authorization.md#t24-authorization)
+authorizes isolated T24 implementation and transactional notification intents
+before T27A, preserving every independent and production gate.
+[T24 verification record](../../docs/t24-password-management-verification.md).
+
 | Section                         | Requirement                                                                                                                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T24 - Manage Passwords Without Recovery Bypass. Status: Planned.                                                                                                                                                    |
+| ID/title                        | T24 - Manage Passwords Without Recovery Bypass. Status: Implemented for disposable verification. Acceptance open.                                                                                                                                                    |
 | Objective                       | Preserve add/change/remove behavior with fresh exact action and complete resulting-state/barrier policy.                                                                                                            |
 | Scope                           | Existing shared hasher, outside-lock native work, final SQL authority, real-change version fence and metadata/notification intent.                                                                                  |
 | Explicit out of scope           | ARC repair via management endpoint, general password Step-up, byte normalization, removing final primary or required-MFA downgrade.                                                                                 |

@@ -24,15 +24,16 @@ import (
 const profileUpdatedEvent = "profile.updated"
 
 type profileResponse struct {
-	ID                uuid.UUID              `json:"id"`
-	Email             *string                `json:"email"`
-	EmailVerified     bool                   `json:"email_verified"`
-	EmailVerifiedAt   *time.Time             `json:"email_verified_at"`
-	DisplayName       string                 `json:"display_name"`
-	Status            string                 `json:"status"`
-	LifecycleRevision string                 `json:"lifecycle_revision"`
-	DeletionEnabled   bool                   `json:"deletion_enabled"`
-	Session           profileSessionResponse `json:"session"`
+	ID                 uuid.UUID              `json:"id"`
+	Email              *string                `json:"email"`
+	EmailVerified      bool                   `json:"email_verified"`
+	EmailVerifiedAt    *time.Time             `json:"email_verified_at"`
+	DisplayName        string                 `json:"display_name"`
+	Status             string                 `json:"status"`
+	LifecycleRevision  string                 `json:"lifecycle_revision"`
+	DeletionEnabled    bool                   `json:"deletion_enabled"`
+	PasswordConfigured *bool                  `json:"password_configured,omitempty"`
+	Session            profileSessionResponse `json:"session"`
 }
 
 type profileSessionResponse struct {
@@ -71,7 +72,8 @@ func (s *Server) writeProfile(w http.ResponseWriter, p profile.Profile, sess ses
 	writeJSON(w, http.StatusOK, profileResponse{
 		ID: p.ID, Email: p.Email, DisplayName: p.DisplayName, Status: p.Status,
 		EmailVerified: p.EmailVerifiedAt != nil, EmailVerifiedAt: p.EmailVerifiedAt,
-		LifecycleRevision: p.LifecycleRevision,
+		LifecycleRevision:  p.LifecycleRevision,
+		PasswordConfigured: p.PasswordConfigured,
 		DeletionEnabled: s.deps.PrivacyDeletionEnabled && s.deps.Privacy != nil &&
 			s.deps.StepUp != nil && s.deps.SessionManager != nil && s.deps.DPoPValidator != nil,
 		Session: profileSessionResponse{ID: sess.ID, ExpiresAt: sess.AbsoluteExpiry.UTC()},

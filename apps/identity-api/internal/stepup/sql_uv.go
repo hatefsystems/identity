@@ -32,10 +32,10 @@ func uvCredentialDigest(c db.WebauthnCredential) [32]byte {
 		base64.RawURLEncoding.EncodeToString(c.PublicKey)+":"+c.CreatedAt.Time.UTC().Format(time.RFC3339Nano)))
 }
 
-func uvGrantHash(token string, sess session.Session, contact [32]byte) [32]byte {
+func uvGrantHash(token string, sess session.Session, contact [32]byte, purpose string) [32]byte {
 	// The first component pins the same immutable CP02 parent and policy as
 	// TOTP. The token itself includes the ceremony and credential commitment.
-	source := sqlSourceDigest(token, sess, sess.SQLSource(), sess.AuthVersion, contact)
+	source := sqlSourceDigest(token, sess, sess.SQLSource(), sess.AuthVersion, contact, purpose)
 	return sha256.Sum256(append([]byte("session_auth/stepup/webauthn/v1\x00"), source[:]...))
 }
 
@@ -48,7 +48,7 @@ func (s *SQL) verifyUV(ctx context.Context, sess session.Session, p VerifyParams
 	}
 	var token string
 	var expiry time.Time
-	err := s.Passkeys.FinishSQLStepUp(ctx, sess, p.Assertion, func(ctx context.Context, tx pgx.Tx, ceremony uuid.UUID, credential db.WebauthnCredential, verified, ceremonyDeadline time.Time) (time.Time, error) {
+	err := s.Passkeys.FinishSQLStepUp(ctx, sess, p.Assertion, p.Purpose, func(ctx context.Context, tx pgx.Tx, ceremony uuid.UUID, credential db.WebauthnCredential, verified, ceremonyDeadline time.Time) (time.Time, error) {
 		expiry = session.ActionDeadline(sess, verified.Add(s.TTL), ceremonyDeadline).Truncate(time.Microsecond)
 		if !verified.Before(expiry) {
 			return time.Time{}, ErrInvalidCredentials
@@ -82,7 +82,7 @@ func (s *SQL) verifyUV(ctx context.Context, sess session.Session, p VerifyParams
 		if err != nil || verified.Before(sess.CreatedAt) || verified.After(now.Time) || !now.Time.Before(expiry) {
 			return time.Time{}, ErrInvalidCredentials
 		}
-		tag := uvGrantHash(token, sess, contact)
+		tag := uvGrantHash(token, sess, contact, p.Purpose)
 		n, err := q.InsertBrowserProof(ctx, db.InsertBrowserProofParams{Realm: sqlUVEarnRealm, Key: key, JtiHash: tag[:],
 			Accepted: pgtype.Timestamptz{Time: verified, Valid: true}, ValidThrough: pgtype.Timestamptz{Time: expiry, Valid: true}})
 		if err != nil {
@@ -110,7 +110,7 @@ func (s *SQL) verifyUV(ctx context.Context, sess session.Session, p VerifyParams
 	return token, expiry, nil
 }
 
-func consumeUVTx(ctx context.Context, tx pgx.Tx, sess session.Session, token string, grant *session.ActionGrant) (time.Time, error) {
+func consumeUVTx(ctx context.Context, tx pgx.Tx, sess session.Session, token, purpose string, grant *session.ActionGrant) (time.Time, error) {
 	if tx == nil || sess.SQLSource() == uuid.Nil {
 		return time.Time{}, ErrInvalidGrant
 	}
@@ -140,7 +140,7 @@ func consumeUVTx(ctx context.Context, tx pgx.Tx, sess session.Session, token str
 	if err != nil {
 		return time.Time{}, err
 	}
-	tag := uvGrantHash(token, sess, contact)
+	tag := uvGrantHash(token, sess, contact, purpose)
 	var accepted, expires, ceremonyDeadline time.Time
 	err = tx.QueryRow(ctx, `SELECT p.accepted,p.valid_through,a.deadline FROM session_auth.proof_use p
 		JOIN session_auth.attempt a ON a.attempt_id=$4

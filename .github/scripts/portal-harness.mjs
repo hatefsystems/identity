@@ -1632,6 +1632,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         ${grants.replaceAll(':"api_role"','session_fixture_api').replaceAll(':"cleanup_role"','session_fixture_cleanup')}
         ${actions.replaceAll(':"api_role"','session_fixture_api')}`);
       services.sqlControl.query("INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('session_fixture_api','identity.audit.logs','enqueue')");
+      if (!privileged) services.sqlControl.query("INSERT INTO public.security_notice_policies(revision,admit_new) VALUES(1,true)");
       if (privileged) {
         const adminPassword = randomBytes(32).toString('hex');
         const enrollmentGrants = await readFile(resolve(backend, 'db/roles/privileged_enrollment.sql'), 'utf8');
