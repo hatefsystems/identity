@@ -87,6 +87,7 @@ func PasswordPurpose(operation string) string {
 	}
 }
 
+// ValidPasswordPurpose reports whether a value identifies one password action.
 func ValidPasswordPurpose(purpose string) bool {
 	return purpose == "password_add" || purpose == "password_change" || purpose == "password_remove"
 }

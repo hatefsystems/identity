@@ -197,7 +197,7 @@ async function maintenanceActor(browser, harness, contexts, scenario) {
   return { account, context, page, observed, sessionID, authenticator };
 }
 
-async function passwordConfirmation(harness, { page, account }) {
+async function passwordConfirmation(harness, { context, page, account }) {
   await page.goto(harness.origin + '/dashboard/security');
   const operation = localizedText('Change password');
   const edit = page.getByRole('button', { name: operation, exact: true });
@@ -238,28 +238,41 @@ async function passwordConfirmation(harness, { page, account }) {
   await fresh.fill(account.password);
   await confirmation.fill(account.password);
   let sends = 0;
-  let decided = false;
-  const loseReply = async (route) => {
-    if (route.request().method() !== 'PUT') return route.continue();
-    const result = await route.fetch({ maxRetries: 0 });
-    if (result.status() === 401 && result.headers()['dpop-nonce']) return route.fulfill({ response: result });
-    sends++;
-    decided = result.status() === 204;
-    await route.abort();
-  };
-  await page.route('**/api/v1/users/me/password', loseReply);
+  let interceptionFailed = false;
+  const interception = await context.newCDPSession(page);
+  const paused = [];
+  interception.on('Fetch.requestPaused', (event) => {
+    paused.push((async () => {
+      try {
+        if (event.responseStatusCode === 204) {
+          sends++;
+          await interception.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+        } else {
+          if (event.responseStatusCode !== 401) interceptionFailed = true;
+          await interception.send('Fetch.continueRequest', { requestId: event.requestId });
+        }
+      } catch {
+        interceptionFailed = true;
+      }
+    })());
+  });
+  await interception.send('Fetch.enable', {
+    patterns: [{ urlPattern: '*/api/v1/users/me/password', requestStage: 'Response' }],
+  });
   try {
     await dialog.getByRole('button', { name: operation, exact: true }).click();
     const check = page.getByRole('button', { name: localizedText('Check password configuration'), exact: true });
     await check.waitFor();
-    assert(decided, 'Production API did not commit the authorized equal-password decision');
+    assert(!interceptionFailed && sends === 1, 'Production API did not commit one authorized equal-password decision');
     assert.equal(await edit.count(), 0, 'An uncertain decision offered repeat submission');
     await check.click();
     await edit.waitFor();
     assert.equal(sends, 1, 'Read-only reconciliation repeated a password operation');
     checkAccount(harness, { account });
   } finally {
-    await page.unroute('**/api/v1/users/me/password', loseReply);
+    await Promise.all(paused);
+    await interception.send('Fetch.disable');
+    await interception.detach();
   }
 
   const confirmed = await prepare();

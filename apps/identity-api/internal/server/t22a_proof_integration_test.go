@@ -70,7 +70,8 @@ func t22aProofPrimary(t *testing.T, f *realLoginFixture) session.PrimaryDB {
 			{Name: "public.password_change_action_proofs", Select: true, Delete: true, InsertColumns: strings.Fields("proof_digest user_id session_id jkt auth_version action channel contact_binding expires_at")},
 		},
 	}
-	grants := []string{"USAGE ON SCHEMA public, session_auth", "USAGE ON SEQUENCE " + contract.Sequences[0]}
+	grants := []string{"USAGE ON SCHEMA public, session_auth", "USAGE ON SEQUENCE " + contract.Sequences[0],
+		"USAGE ON TYPE public.security_notice_channel"}
 	for _, function := range contract.Functions {
 		grants = append(grants, "EXECUTE ON FUNCTION "+function)
 	}
