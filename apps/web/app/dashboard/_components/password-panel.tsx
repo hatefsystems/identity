@@ -113,8 +113,8 @@ export function PasswordPanel() {
       <p>{t(profile.password_configured ? 'configured' : 'absent')}</p>
       <Feedback error={blocked && !action ? { key: 'security.password.uncertain' } : error} status={status} />
       <div className="flex flex-wrap gap-2">
-        {blocked ? (
-          <Button type="button" className={controlClass} disabled={checking || !!action} onClick={() => void check()}>
+        {blocked ? !action && (
+          <Button type="button" className={controlClass} disabled={checking} onClick={() => void check()}>
             {t('check')}
           </Button>
         ) : choices.map((operation) => (

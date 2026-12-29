@@ -90,6 +90,26 @@ T24-specific additions and inherited evidence are tracked below.
 | T24-D01 | This record, the owner decision, backlog, API and readiness references. |
 | T24-C01 | Independent review and applicable GATE01, GATE02 and GATE03 evidence remain required. |
 
+## Recorded evidence
+
+The focused production-binary maintenance diagnostic passed in `en` and
+`fa-IR` with owned-service teardown. It observed password paste, transient
+field clearing, a confirmed equal-password decision whose reply Chromium
+discarded, explicit read-only reconciliation without replay, and a subsequent
+keyboard-confirmed change. The diagnostic ran on `1605a2bc0acdaa5d681499b26f0c3d3a08f53720`
+with the final browser corrections in the working tree and live source digest
+`203d2d5330a8d3072388ad09bf95bd6e3a18907abead71d377059c8a8cf779b4`
+before this documentation addition. The local full portal integration attempt
+reached the harness deadline and completed teardown. The earlier hosted
+portal integration job passed 5,100 tests across 21 packages with zero
+failures or skips and completed teardown. That job tested merge revision
+`cf61a75cdaddb2050c811b5a85dd04343defedda` with source digest
+`e5de09792fe5b3fd9f499a2775f26547c284bbb763f1643145c408cba5198e81`.
+[Initial hosted portal integration](https://github.com/hatefsystems/identity/actions/runs/52511589656/job/162459550403)
+
+[Draft PR #33 and hosted checks](https://github.com/hatefsystems/identity/pull/33)
+track the final head and the source-bound acceptance evidence.
+
 Native password manager, independent accessibility and Persian security review,
 and deployed-ingress observations remain separate. Production ordinary SQL
 management, real notification delivery and downstream task activation require
