@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { localizedText, setBrowserLocale } from './browser-localization.mjs';
+import { assertBrowserTheme, browserViewports, configureBrowserPreferences, localizedText, setBrowserLocale } from './browser-localization.mjs';
 import {
   addAuthenticator,
   api,
@@ -11,6 +11,7 @@ import {
   newContext,
   operationResponse,
   signIn,
+  visit,
 } from './web-portal.browser.mjs';
 
 const challenge = '/api/v1/auth/stepup/challenge';
@@ -197,21 +198,86 @@ async function maintenanceActor(browser, harness, contexts, scenario) {
   return { account, context, page, observed, sessionID, authenticator };
 }
 
-async function passwordConfirmation(harness, { authenticator, context, page, account }) {
+const button = (scope, text) => scope.getByRole('button', { name: localizedText(text), exact: true });
+const label = (scope, text) => scope.getByLabel(localizedText(text), { exact: true });
+
+async function focused(control) {
+  await control.waitFor();
+  assert(await control.evaluate((node) => node === document.activeElement), 'Password keyboard focus');
+}
+
+async function passwordReview(page, action, totp) {
+  const dialog = page.getByRole('dialog', { name: localizedText(action), exact: true });
+  await button(page, action).press('Enter');
+  await dialog.locator('h2:focus').waitFor();
+  await page.keyboard.press('Tab');
+  await focused(button(dialog, 'Continue to verification'));
+  await page.keyboard.press('Enter');
+  if (totp) {
+    const field = label(dialog, 'Authenticator code');
+    await focused(field);
+    await field.fill(await totp());
+  } else await focused(button(dialog, 'Verify with a passkey'));
+  const verification = operationResponse(page, verify, 'POST');
+  await page.keyboard.press('Enter');
+  assert.equal((await verification).status(), 200, 'Password-specific verification failed');
+  const submit = button(dialog, action);
+  await submit.waitFor();
+  const field = label(dialog, 'New password');
+  const confirmation = label(dialog, 'Confirm new password');
+  const cancel = button(dialog, 'Cancel');
+  await focused(action === 'Remove password' ? cancel : field);
+  return { dialog, field, confirmation, submit, cancel };
+}
+
+async function passwordRemovalDenial(browser, harness, contexts) {
+  const account = harness.fixture('login-seed', { scenario: 'password-only', totp: true, role: 'ordinary' });
+  assert(uuid.test(account.user_id) && /^\d+$/.test(account.auth_version));
+  const { context, observed } = await newContext(browser, harness);
+  contexts.push(context);
+  const page = await context.newPage();
+  await visit(page, harness.origin, '/login');
+  await label(page, 'Username').fill(account.username);
+  await label(page, 'Password').fill(account.password);
+  await button(page, 'Sign in with password').click();
+  const code = label(page, 'Authenticator code');
+  await code.waitFor();
+  const totp = async () => (await freshTOTP(harness, account)).code;
+  await code.fill(await totp());
+  await button(page, 'Verify code').click();
+  await page.getByTestId('portal-ready').waitFor();
+  await visit(page, harness.origin, '/dashboard/security');
+  const { dialog, submit } = await passwordReview(page, 'Remove password', totp);
+  await page.keyboard.press('Shift+Tab');
+  await focused(submit);
+  const receipt = operationResponse(page, password, 'DELETE');
+  await page.keyboard.press('Enter');
+  const response = await receipt;
+  assert.equal(response.status(), 409);
+  assert((await response.json()).error === 'last_credential');
+  await dialog.getByText(localizedText('Your password was not removed. You need another eligible primary sign-in method before you can remove it.'), { exact: true }).waitFor();
+  await focused(button(dialog, 'Start new verification'));
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await focused(button(page, 'Remove password'));
+  assert.equal(harness.sqlControl.query(`SELECT auth_version=${account.auth_version} AND is_mfa_enabled
+    AND password_hash IS NOT NULL AND NOT EXISTS (SELECT FROM webauthn_credentials WHERE user_id=u.id)
+    AND NOT EXISTS (SELECT FROM security_notices WHERE account_id=u.id AND kind='password_removed')
+    FROM users u WHERE id='${account.user_id}'`), 't');
+  const login = await api(page, '/api/v1/auth/login', { method: 'POST', body: {
+    identifier_type: 'username', identifier: account.username, password: account.password,
+  } });
+  assert(login.status === 200 && login.body.status === 'mfa_required' && login.body.preauthentication);
+  harness.secrets.push(login.body.preauthentication);
+  await clean(page, observed);
+}
+
+async function passwordConfirmation(harness, { authenticator, page, account }) {
   await page.goto(harness.origin + '/dashboard/security');
   const operation = localizedText('Change password');
   const edit = page.getByRole('button', { name: operation, exact: true });
   const dialog = page.getByRole('dialog', { name: operation, exact: true });
-  const prepare = async () => {
-    await edit.click();
-    await dialog.getByRole('button', { name: localizedText('Continue to verification'), exact: true }).click();
-    const verification = operationResponse(page, verify, 'POST');
-    await dialog.getByRole('button', { name: localizedText('Verify with a passkey'), exact: true }).click();
-    assert.equal((await verification).status(), 200, 'Password-specific passkey verification failed');
-    const field = dialog.getByLabel(localizedText('New password'), { exact: true });
-    await field.waitFor();
-    return field;
-  };
+  const prepare = async () => (await passwordReview(page, 'Change password')).field;
   const draft = await prepare();
   assert.equal(await draft.getAttribute('autocomplete'), 'new-password');
   const confirmation = dialog.getByLabel(localizedText('Confirm new password'), { exact: true });
@@ -222,9 +288,16 @@ async function passwordConfirmation(harness, { authenticator, context, page, acc
   harness.secrets.push(replacement, replacement.trim());
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: harness.origin });
   await page.evaluate((value) => navigator.clipboard.writeText(value), replacement);
-  await draft.focus();
   await page.keyboard.press('Control+v');
-  await confirmation.focus();
+  await page.keyboard.press('Tab');
+  await focused(confirmation);
+  await page.keyboard.insertText('x');
+  await page.keyboard.press('Enter');
+  await dialog.getByText(localizedText('Enter the same password in both fields.'), { exact: true }).waitFor();
+  await focused(confirmation);
+  assert(await confirmation.evaluate((node) => node.ariaInvalid === 'true' &&
+    document.getElementById(node.getAttribute('aria-describedby'))?.contains(node.form.querySelector('[role=alert]'))));
+  await page.keyboard.press('Control+a');
   await page.keyboard.press('Control+v');
   await page.waitForFunction((value) => {
     const dialog = document.querySelector('dialog[open]');
@@ -232,11 +305,15 @@ async function passwordConfirmation(harness, { authenticator, context, page, acc
       .filter((field) => field.value === value).length === 2;
   }, replacement);
   await page.evaluate(() => navigator.clipboard.writeText(''));
+  assert.equal(await dialog.getByRole('alert').count(), 0);
+  const fields = await dialog.locator('input[type=password]').elementHandles();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
+  await focused(edit);
+  for (const field of fields) assert(await field.evaluate((node) => node.value === ''));
 
   const fresh = await prepare();
-  assert.equal(await fresh.inputValue(), '', 'Cancelled dialog retained password input');
+  assert(await fresh.evaluate((node) => !node.value), 'Cancelled dialog retained password input');
   await fresh.fill(account.password);
   await confirmation.fill(account.password);
   let sends = 0;
@@ -288,7 +365,166 @@ async function passwordConfirmation(harness, { authenticator, context, page, acc
   await page.getByText(localizedText(
     'Your password settings were updated. Sign in again with an available sign-in method.'
   ), { exact: true }).waitFor();
+  await page.getByTestId('security-outcome').locator('h1:focus').waitFor();
   checkAccount(harness, { account }, { bumped: true });
+}
+
+async function passwordExpiry(harness, { page, account }) {
+  await configureBrowserPreferences(page.context(), harness.origin, undefined, 'dark');
+  await visit(page, harness.origin, '/dashboard/security');
+  await page.clock.install();
+  const { field, dialog, submit } = await passwordReview(page, 'Add password');
+  const draft = randomUUID();
+  harness.secrets.push(draft);
+  await field.fill(draft);
+  const node = await field.elementHandle();
+  for (const viewport of browserViewports) {
+    await page.setViewportSize(viewport);
+    await assertBrowserTheme(page, 'dark');
+    await focused(field);
+    assert(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth));
+    assert(await submit.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+    }), 'Password confirmation outside viewport');
+  }
+  await page.clock.fastForward(310_000);
+  await dialog.waitFor({ state: 'detached' });
+  assert(await node.evaluate((input) => input.value === ''));
+  await focused(button(page, 'Add password'));
+  checkAccount(harness, { account }, { hasPassword: false });
+}
+
+// Pause only the response of a real committed decision. The client must not
+// infer success from a cleared cookie, an abandoned dialog or a rejected read.
+async function committedPasswordLoss(harness, { page, account, authenticator }, mode) {
+  assert(uuid.test(account.user_id) && /^\d+$/.test(account.auth_version));
+  const committed = () => {
+    checkAccount(harness, { account }, { bumped: true });
+    assert.equal(harness.sqlControl.query(`WITH origins AS (
+      SELECT id FROM event_outbox WHERE security_change AND payload::jsonb->>'event_type'='security.change.password'
+        AND payload::jsonb->>'subject_id'='${account.user_id}')
+      SELECT (SELECT count(*) FROM origins)=1 AND count(*)=1 AND bool_and(n.source_event_id IN (SELECT id FROM origins)
+        AND n.state='suppressed' AND n.reason='no_admitted_route')
+      FROM security_notices n WHERE account_id='${account.user_id}' AND kind='password_changed'`), 't');
+  };
+  await configureBrowserPreferences(page.context(), harness.origin, undefined, 'light');
+  await visit(page, harness.origin, '/dashboard/security');
+  await assertBrowserTheme(page, 'light');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { dialog, field, confirmation, submit, cancel } = await passwordReview(page, 'Change password');
+  const replacement = randomUUID();
+  assert(replacement !== account.password);
+  harness.secrets.push(replacement);
+  // Password managers can populate the fields without a React change event.
+  for (const input of [field, confirmation]) await input.evaluate((node, value) => { node.value = value; }, replacement);
+  await page.keyboard.press('Tab');
+  await focused(confirmation);
+  await page.keyboard.press('Tab');
+  await focused(submit);
+  if (mode !== 'late') await harness.restartAPIs();
+  if (mode === 'offline') harness.sqlControl.setCache('down');
+  const { cdp } = authenticator;
+  const statuses = [];
+  const requests = [];
+  const observe = (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/')) requests.push([request.method(), path]);
+  };
+  page.on('request', observe);
+  const paused = Promise.withResolvers();
+  const onResponse = (event) => {
+    statuses.push(event.responseStatusCode);
+    if (event.responseStatusCode !== 401) paused.resolve(event);
+    else cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(paused.reject);
+  };
+  cdp.on('Fetch.requestPaused', onResponse);
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `*${password}`, requestStage: 'Response' }] });
+  try {
+    await page.evaluate(() => {
+      window.__passwordSuccess = false;
+      new MutationObserver((records) => {
+        for (const record of records) for (const node of record.addedNodes) {
+          const selector = '[data-testid="security-outcome"]';
+          if (node.matches?.(selector) || node.querySelector?.(selector)) window.__passwordSuccess = true;
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.keyboard.press('Enter');
+    const event = await Promise.race([paused.promise, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Password response not observed')), 10_000).unref();
+    })]);
+    assert.equal(event.responseStatusCode, 204);
+    assert(event.responseHeaders.some(({ name, value }) => name.toLowerCase() === 'x-identity-auth-invalidated' && value === 'true'));
+    await focused(cancel);
+    assert(await submit.isDisabled());
+    for (const input of [field, confirmation]) assert(await input.evaluate((node) => !node.value && node.disabled));
+    committed();
+    if (mode === 'late') {
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      // Chromium may already have cancelled the fetch along with the dialog.
+      await cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch((error) => {
+        if (!error.message.includes('Invalid InterceptionId')) throw error;
+      });
+    } else await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+    const check = button(page, 'Check password configuration');
+    await check.waitFor();
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await page.locator('input[type=password]').count(), 0);
+    assert.equal(await button(page, 'Change password').count(), 0);
+    assert(statuses.join() === '204' || statuses.join() === '401,204');
+    assert.equal(requests.filter(([, path]) => path === password).length, statuses.length);
+    const before = requests.length;
+    const read = operationResponse(page, '/api/v1/users/me', 'GET');
+    await check.press('Enter');
+    assert.equal((await read).status(), 401);
+    await page.getByText(localizedText('Your session is no longer available. Sign in again to continue.'), { exact: true }).waitFor();
+    await page.locator('main a[href^="/login"]').first().waitFor();
+    assert.equal(await page.getByTestId('portal-ready').count(), 0);
+    assert.equal(await page.evaluate(() => window.__passwordSuccess), false);
+    assert(requests.length > before && requests.slice(before).every(([method, path]) => method === 'GET' && path === '/api/v1/users/me'));
+    committed();
+  } finally {
+    page.off('request', observe);
+    cdp.off('Fetch.requestPaused', onResponse);
+    await cdp.send('Fetch.disable');
+  }
+  // A separate, explicit ordinary login verifies the replacement, not a
+  // reconciliation retry. No previous authority is supplied.
+  const login = await api(page, '/api/v1/auth/login', { method: 'POST', body: {
+    identifier_type: 'username', identifier: account.username, password: replacement,
+  } });
+  assert.equal(login.status, 204);
+}
+
+export async function passwordJourneys(browser, harness, contexts, locale) {
+  setBrowserLocale(locale);
+  const actor = async (scenario, check) => {
+    const value = await maintenanceActor(browser, harness, contexts, scenario);
+    await check(harness, value);
+    await clean(value.page, value.observed);
+  };
+  console.log(JSON.stringify({ sqlSessionStage: 'password-denial', locale }));
+  await passwordRemovalDenial(browser, harness, contexts);
+  console.log(JSON.stringify({ sqlSessionStage: 'password-expiry', locale }));
+  await actor('passkey-only', passwordExpiry);
+  console.log(JSON.stringify({ sqlSessionStage: 'password-noop-and-change', locale }));
+  await actor('dual', passwordConfirmation);
+  for (const mode of ['late', locale === 'fa-IR' ? 'offline' : 'lost']) {
+    console.log(JSON.stringify({ sqlSessionStage: 'password-committed', locale, mode }));
+    await actor('dual', (h, a) => committedPasswordLoss(h, a, mode));
+  }
+  return {
+    passwordConfirmationAndReconciliation: true,
+    passwordRemovalDenial: true,
+    passwordKeyboardAndExpiry: true,
+    passwordNoopUncertainty: true,
+    passwordCommittedUncertainty: true,
+    passwordLateResponse: true,
+    passwordAPIRestart: true,
+    passwordRedisUnavailable: locale === 'fa-IR',
+  };
 }
 
 async function passwordProof(harness, actor, purpose, target) {
@@ -548,14 +784,10 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
   assert.equal((await api(uvPassword.page, '/api/v1/auth/login', {
     method: 'POST', body: { identifier_type: 'username', identifier: uvPassword.account.username, password: addedPassword },
   })).status, 204, 'Password added with UV supports ordinary password login');
-  const uiActor = await maintenanceActor(browser, harness, contexts, 'dual');
-  actors.push(uiActor);
-  await passwordConfirmation(harness, uiActor);
   for (const { page, observed } of actors) await clean(page, observed);
   return {
     locale,
     firstPasskeyProof: true,
-    passwordConfirmationAndReconciliation: true,
     additionalPasskeyUV: true,
     mfaProofAndUV: true,
     mfaDisable: true,

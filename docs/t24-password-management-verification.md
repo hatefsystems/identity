@@ -25,6 +25,13 @@ Generic Step-up and the three password purposes have distinct spend
 identities. Current password plus admitted contact proof remains a change-only
 path. Contact-only, ARC and repair authority do not enter these routes.
 
+Eligible password-only users can authenticate normally, subject to required
+MFA. Sign-in is not authorization to manage a password. The disposable panel
+supports scoped native UV or enrolled TOTP. With neither factor the user sees
+the no-supported-factor message; the separately enabled password plus current
+verified-contact change API has no panel journey. T38C owns the comprehensive
+management interface. T29A restricted repair is not ordinary management.
+
 All successful decisions return `204`. The existing invalidation header and
 cookie behavior distinguish a committed mutation from a no-op. Invalid inputs,
 ineligible states and authorization failures preserve the committed state. A
@@ -90,7 +97,31 @@ T24-specific additions and inherited evidence are tracked below.
 | T24-D01 | This record, the owner decision, backlog, API and readiness references. |
 | T24-C01 | Independent review and applicable GATE01, GATE02 and GATE03 evidence remain required. |
 
-## Recorded evidence
+## Independent review remediation
+
+The review of `4011fcdefd7069604f33a504fce66657d67e0a71` found two browser
+defects and gaps in durable evidence. The following focused diagnostics ran on
+the correction worktree using disposable services. They are not final hosted
+evidence or independent acceptance of the corrections.
+
+| Finding | Change and focused observation |
+| --- | --- |
+| R01: passkey copy on password denial | Password removal maps `last_credential` locally. In English and Persian a password plus TOTP account without a passkey received the password-specific denial, kept its version and password and still required MFA at fresh login. |
+| R02: focus lost after verification | Add/change focus the new password; removal and pending submission focus Cancel. Keyboard assertions cover mismatch feedback linked to confirmation, Escape, expiry, cleared fields, late response after cancellation and the confirmed outcome heading. The add dialog runs at the four shared viewports in dark mode; committed loss runs on a phone in light mode. |
+| R03: only a no-op reply was lost | `passwordNoopUncertainty` and `passwordCommittedUncertainty` are separate per-locale observations. After an API restart Chromium drops the real invalidating response (Redis also stopped in Persian). One version increment and one linked audit/suppression persist. Only an explicit profile read follows; `401` withdraws private UI without success or replay. A separate normal login verifies the new password. |
+| R04: non-SQL hash-time evidence | `TestT24SQLHashTimeAuthorityIntegration` uses restricted SQL HTTP replicas and the real hasher. An integration-only service copy synchronizes independent lock probes and writers at derivation boundaries. The live control commits; session revocation, version drift, policy epoch change, expiry at the original database deadline and repair deny the obsolete decision with no password spend or intent. Only the independent winner's effects remain. |
+| R05: implicit saved-code retention | `TestT24PasswordSavedCodeLifecycleIntegration` exercises add, change, removal, equal and absent. Two retained untyped codes remain redeemable once; prior restricted enrollment is fenced on real changes and preserved on no-ops. This uses the existing recovery service and enrollment session store, not future typed families, generations, ARC grants or T28/T29 repair flows. |
+| R06: password-only scope unclear | The [page inventory](frontend-pages.md), [API](api-design.md) and [readiness record](security-testing-and-readiness.md) distinguish login, scoped management, API-only change and deferred UI/repair. |
+| R07: historical local timeout | Unresolved operational observation, not a pass. The earlier [reviewed-head portal cell](https://github.com/hatefsystems/identity/actions/runs/52516783055/job/162477076469) passed 5,100 tests in 21 packages with teardown on its own source only. Keep the existing budgets, sanitized stage and timing diagnostics, exact inventory and teardown requirements. |
+
+Both new integration tests passed all eleven subcases under `-race` with owned
+teardown. They also join the existing `t22a-decisions.mjs` inventory. Browser
+diagnostics used production binaries with virtual authenticators, not physical
+hardware or actual password-manager save prompts. Require a fresh automatic
+PR workflow, source-bound artifacts and independent review before closing
+T24-C01. No activation, provider receipt or upstream checkpoint is inferred.
+
+## Historical evidence
 
 The focused production-binary maintenance diagnostic passed in `en` and
 `fa-IR` with owned-service teardown. It observed password paste, transient

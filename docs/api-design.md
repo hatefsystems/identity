@@ -437,6 +437,17 @@ The committed handler marks self-invalidating success before response release; s
 - `PUT /api/v1/users/me/password`: Current strict `{operation:"add"|"change",new_password}` under normal bound-session admission. Exactly one fresh operation-scoped `X-Step-Up-Auth`, or fixed password-change `X-Action-Proof` for `change` only. `DELETE` on the same path requires removal-specific authority and an empty body. The [T24 record](t24-password-management-verification.md) specifies SQL and browser behavior. Source: `apps/identity-api/internal/server/passwords.go:20-70,84-118`. This is normal maintenance, not anonymous lost-password recovery.
 - `POST /api/v1/users/me/export-data`: Planned, unmounted interface; no completed data-export capability is implied.
 
+The disposable ordinary SQL composition alone includes the optional boolean
+`password_configured` in the authenticated profile for the password panel.
+Normal password authentication does not earn management Step-up. The panel
+requires enrolled TOTP or native UV for the selected operation; with neither,
+the separately enabled current-password and verified-contact change proof is
+API-only. It cannot authorize add or removal. `409 last_credential` on password
+removal means another eligible primary is required. A lost response permits a
+read-only profile check, not a retry or a success claim. Session loss requires
+fresh normal authentication. T38C owns full management UI; T29A owns restricted
+repair, not this endpoint.
+
 For private-data edits, copy the exact `lifecycle_revision` string from the
 snapshot into `expected_revision`. It is the shared account revision, so a
 public profile edit can make a private edit stale. The private ciphertext binds

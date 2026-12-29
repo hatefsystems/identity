@@ -12,6 +12,10 @@ import { controlClass, Feedback, inputClass, Panel } from './controls';
 import { usePortal } from './portal-provider';
 import { StepUpDialog } from './step-up-dialog';
 
+function focusNewPassword(field: HTMLInputElement | null) {
+  field?.focus();
+}
+
 export function PasswordPanel() {
   const t = useTranslations('security.password');
   const { client, profile, updateProfile } = usePortal();
@@ -19,6 +23,8 @@ export function PasswordPanel() {
   const [action, setAction] = useState<PasswordOperation | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [mismatch, setMismatch] = useState(false);
+  const repeat = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<Message>('');
   const [status, setStatus] = useState<Message>('');
   const pending = useRef<PasswordOperation | null>(null);
@@ -39,6 +45,7 @@ export function PasswordPanel() {
 
   function close() {
     form.current?.reset();
+    setMismatch(false);
     pending.current = null;
     setAction(null);
   }
@@ -83,7 +90,9 @@ export function PasswordPanel() {
         setStatus({ key: 'security.password.unchanged' });
       }
     } catch (failure) {
-      const uncertain = sent && (signal.aborted || !(failure instanceof PortalError) || failure.uncertain);
+      // Cancellation already closed this dialog. Never close a later one.
+      if (signal.aborted) return;
+      const uncertain = sent && (!(failure instanceof PortalError) || failure.uncertain);
       if (uncertain) {
         close();
       } else {
@@ -128,34 +137,43 @@ export function PasswordPanel() {
           title={t(action)}
           description={t('verify')}
           passwordOperation={action}
+          passwordPending={blocked}
+          actionError={(failure) =>
+            action === 'remove' && failure instanceof PortalError && failure.code === 'last_credential'
+              ? { key: 'security.password.lastPrimary' }
+              : errorMessage(failure)
+          }
           layout="review"
           onCancel={close}
           onAuthorized={authorize}
-          verifiedStatus={{ key: 'security.password.review' }}
+          verifiedStatus={{ key: blocked ? 'security.stepUp.applying' : 'security.password.review' }}
           verifiedContent={(
             <form ref={form} id={id} className="space-y-3" onSubmit={(event) => {
               event.preventDefault();
               const fields = new FormData(event.currentTarget);
               const value = action === 'remove' ? '' : String(fields.get('new-password') ?? '');
               if (action !== 'remove' && value !== fields.get('confirm-password')) {
-                setError({ key: 'security.password.mismatch' });
+                setMismatch(true);
+                repeat.current?.focus();
                 return;
               }
-              setError('');
+              setMismatch(false);
               confirmation.current?.(value);
             }}>
               {action !== 'remove' && (
                 <>
                   <Label htmlFor={`${id}-password`}>{t('newPassword')}</Label>
-                  <Input id={`${id}-password`} name="new-password" type="password" autoComplete="new-password"
+                  <Input ref={focusNewPassword} disabled={blocked} id={`${id}-password`} name="new-password" type="password" autoComplete="new-password"
                     aria-describedby={`${id}-requirements`} className={inputClass} required />
                   <p id={`${id}-requirements`}>{t('requirements')}</p>
                   <Label htmlFor={`${id}-confirm`}>{t('confirmPassword')}</Label>
-                  <Input id={`${id}-confirm`} name="confirm-password" type="password" autoComplete="new-password"
+                  <Input ref={repeat} disabled={blocked} id={`${id}-confirm`} name="confirm-password" type="password" autoComplete="new-password"
+                    aria-invalid={mismatch} aria-describedby={mismatch ? `${id}-mismatch` : undefined}
+                    onInput={() => setMismatch(false)}
                     className={inputClass} required />
+                  {mismatch && <div id={`${id}-mismatch`}><Feedback error={{ key: 'security.password.mismatch' }} /></div>}
                 </>
               )}
-              <Feedback error={error} />
             </form>
           )}
           verifiedActions={(

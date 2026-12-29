@@ -25,11 +25,13 @@ const expected = [
   'TestT22AEarningUnknownCommitIntegration', 'TestT22AWebAuthnEarningLockIntegration', 'TestT22AScopedProofRevocationIntegration',
   'TestT22ATOTPEarningLockIntegration',
   'TestT22AUVPasswordActionsIntegration',
+  'TestT24SQLHashTimeAuthorityIntegration', 'TestT24PasswordSavedCodeLifecycleIntegration',
 ];
 let cleanup;
 try {
   const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));
-  const args = ['-C', backend, 'test', '-json', '-race', '-tags=integration', '-count=1', '-timeout=6m', '-run', '^TestT22A', './internal/server'];
+  const args = ['-C', backend, 'test', '-json', '-race', '-tags=integration', '-count=1', '-timeout=6m',
+    '-run', '^Test(T22A|T24SQLHashTimeAuthorityIntegration$|T24PasswordSavedCodeLifecycleIntegration$)', './internal/server'];
   const child = spawn('go', args, {
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, GOTOOLCHAIN: 'local', CGO_ENABLED: '1',

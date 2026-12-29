@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
-import { maintenanceJourneys, sqlSessionActions } from './sql-session-actions.mjs';
+import { maintenanceJourneys, passwordJourneys, sqlSessionActions } from './sql-session-actions.mjs';
 import {
   browserFailure,
   guardBrowserFailures,
@@ -997,12 +997,11 @@ try {
     'Both API replicas must serve profile requests'
   );
   await close();
-  // Each maintenance locale keeps its real shared one-hour contact quota and
-  // starts with fresh, owned services. No admission charges are erased.
   releaseGuard?.();
   releaseGuard = undefined;
-  const maintenance = [];
-  for (const locale of browserLocales) {
+  // Isolate the restart/cache-loss cases and preserve all real admission
+  // charges for the duration of each suite. Never reset a live quota.
+  async function runMaintenance(locale, journey, smsCount) {
     let owned, client, guard;
     const contexts = [];
     const finish = portalCleanup([
@@ -1013,16 +1012,22 @@ try {
       owned = await startPortalHarness({ login: true, sqlSessions: true, sqlSMS: true });
       guard = guardBrowserFailures(finish);
       client = await chromium.launch({ channel: 'chromium', args: [`--ignore-certificate-errors-spki-list=${owned.tlsSPKI}`] });
-      const result = await maintenanceJourneys(client, owned, contexts, locale);
-      owned.sms.assertComplete(1);
+      const result = await journey(client, owned, contexts, locale);
+      owned.sms.assertComplete(smsCount);
       owned.assertHealthy();
       owned.assertPrivateLogs();
       await finish();
-      maintenance.push({ ...result, teardown: 'completed' });
+      return result;
     } catch (error) {
       owned?.diagnostics();
       throw error;
     } finally { try { await finish(); } finally { guard?.(); } }
+  }
+  const maintenance = [];
+  for (const locale of browserLocales) {
+    const actions = await runMaintenance(locale, maintenanceJourneys, 1);
+    const passwords = await runMaintenance(locale, passwordJourneys, 0);
+    maintenance.push({ ...actions, ...passwords, teardown: 'completed' });
   }
   assertIdentity(await acceptanceIdentity(), identity);
   const evidence = {

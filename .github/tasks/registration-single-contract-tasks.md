@@ -1438,6 +1438,10 @@ The [owner decision](../../docs/pre-launch-development-authorization.md#t24-auth
 authorizes isolated T24 implementation and transactional notification intents
 before T27A, preserving every independent and production gate.
 [T24 verification record](../../docs/t24-password-management-verification.md).
+The [review remediation](../../docs/t24-password-management-verification.md#independent-review-remediation)
+covers password-specific denial, focus, response loss, SQL derivation and
+saved-code evidence. The password/contact change alternative remains API-only;
+T38C owns full management UI and T29A restricted repair. Acceptance stays open.
 
 | Section                         | Requirement                                                                                                                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

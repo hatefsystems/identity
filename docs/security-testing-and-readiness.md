@@ -1903,3 +1903,14 @@ authorizes isolated T24 development against the verified SQL foundations while
 the independent upstream acceptance and production criteria remain open.
 The [T24 record](t24-password-management-verification.md) specifies the
 password management decisions and verification inventory.
+
+Review remediation adds SQL derivation-time authority and saved-code tests
+to the deciding-transaction race gate. The SQL browser evidence separates
+equal-password uncertainty from a committed change that invalidates the
+session, including keyboard focus, removal denial and read-only reconciliation
+in both locales. This does not qualify real devices or production delivery.
+Normal password-only sign-in is distinct from management: the disposable
+panel uses scoped native UV or enrolled TOTP, not the API-only password and
+verified-contact change path. T38C owns full management UI and T29A restricted
+repair. T24-C01, T22A-C01, T23A-C01, T41A-C01, CP04 and CP05 remain independent
+decisions. The historical local portal deadline remains unresolved.
