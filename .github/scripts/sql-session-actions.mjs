@@ -250,12 +250,27 @@ async function passwordRemovalDenial(browser, harness, contexts) {
   const { dialog, submit } = await passwordReview(page, 'Remove password', totp);
   await page.keyboard.press('Shift+Tab');
   await focused(submit);
+  // Inspect only the denial code while the response is live. Chromium may
+  // discard the no-store body before Playwright asks for it via DevTools.
+  await page.evaluate((path) => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original.apply(window, args);
+      if (response.status === 409 && new URL(response.url).pathname === path) {
+        window.fetch = original;
+        window.__lastPrimaryDenied = response.clone().json().then(
+          (body) => body?.error === 'last_credential', () => false
+        );
+      }
+      return response;
+    };
+  }, password);
   const receipt = operationResponse(page, password, 'DELETE');
   await page.keyboard.press('Enter');
   const response = await receipt;
   assert.equal(response.status(), 409);
-  assert((await response.json()).error === 'last_credential');
   await dialog.getByText(localizedText('Your password was not removed. You need another eligible primary sign-in method before you can remove it.'), { exact: true }).waitFor();
+  assert(await page.evaluate(() => window.__lastPrimaryDenied), 'Expected last-primary denial');
   await focused(button(dialog, 'Start new verification'));
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
