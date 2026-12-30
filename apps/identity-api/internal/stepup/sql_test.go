@@ -39,12 +39,27 @@ func TestSQLStepUpFrozenBindings(t *testing.T) {
 	sess := session.Session{UserID: uuid.NewString(), ID: uuid.NewString(), DPoPJKT: "original", AuthVersion: 3}
 	parent := uuid.New()
 	contact := [32]byte{1}
-	id := sqlSourceID(token, sess, parent, 5, contact)
-	if id == uuid.Nil || id == sqlSourceID(other, sess, parent, 5, contact) ||
-		id == sqlSourceID(restamped, sess, parent, 5, contact) ||
-		id == sqlSourceID(token, sess, uuid.New(), 5, contact) ||
-		id == sqlSourceID(token, sess, parent, 6, contact) ||
-		id == sqlSourceID(token, sess, parent, 5, [32]byte{2}) {
+	id := sqlSourceID(token, sess, parent, 5, contact, "")
+	scopes := map[uuid.UUID]bool{id: true}
+	for _, operation := range []string{"add", "change", "remove"} {
+		purpose := PasswordPurpose(operation)
+		scoped := sqlSourceID(token, sess, parent, 5, contact, purpose)
+		if !ValidPasswordPurpose(purpose) || scopes[scoped] {
+			t.Fatal("password operation shares a grant scope", operation)
+		}
+		scopes[scoped] = true
+	}
+	for _, invalid := range []string{"", "manage", "repair", "password", "Password_change"} {
+		if PasswordPurpose(invalid) != "" || ValidPasswordPurpose(invalid) {
+			t.Fatal("unexpected password purpose", invalid)
+		}
+	}
+
+	if id == uuid.Nil || id == sqlSourceID(other, sess, parent, 5, contact, "") ||
+		id == sqlSourceID(restamped, sess, parent, 5, contact, "") ||
+		id == sqlSourceID(token, sess, uuid.New(), 5, contact, "") ||
+		id == sqlSourceID(token, sess, parent, 6, contact, "") ||
+		id == sqlSourceID(token, sess, parent, 5, [32]byte{2}, "") {
 		t.Fatal("capability, deadline, parent, generation or contact substitution")
 	}
 	for name, change := range map[string]func(*session.Session){
@@ -55,13 +70,13 @@ func TestSQLStepUpFrozenBindings(t *testing.T) {
 	} {
 		modified := sess
 		change(&modified)
-		if id == sqlSourceID(token, modified, parent, 5, contact) {
+		if id == sqlSourceID(token, modified, parent, 5, contact, "") {
 			t.Errorf("missing %s binding", name)
 		}
 	}
 	sess.IdleExpiry = expiry.Add(time.Hour)
 	sess.AbsoluteExpiry = expiry.Add(2 * time.Hour)
-	if id != sqlSourceID(token, sess, parent, 5, contact) || !session.ActionDeadline(sess, expiry).Equal(expiry) {
+	if id != sqlSourceID(token, sess, parent, 5, contact, "") || !session.ActionDeadline(sess, expiry).Equal(expiry) {
 		t.Fatal("session activity changed the source or extended the grant")
 	}
 	for _, malformed := range []string{"", "not.a.grant", token + "=", token[:len(token)-1], token[:len(token)-1] + "B",
@@ -119,7 +134,7 @@ func TestSQLStepUpAdmissionScopes(t *testing.T) {
 func TestSQLStepUpRejectsIncompleteAndUnsupported(t *testing.T) {
 	ctx := t.Context()
 	var disabled *SQL
-	if result, err := disabled.Challenge(ctx, session.Session{}); result != nil || !errors.Is(err, session.ErrStoreUnavailable) {
+	if result, err := disabled.Challenge(ctx, session.Session{}, ""); result != nil || !errors.Is(err, session.ErrStoreUnavailable) {
 		t.Fatal("missing SQL authority did not close challenge")
 	}
 	s := &SQL{

@@ -4,10 +4,11 @@ import { Button, Input, Label } from '@hatef/ui';
 import { useTranslations } from 'next-intl';
 import type { Message, MessageDescriptor } from '../../i18n/messages';
 import { useMessage } from '../../i18n/use-message';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { normalizeNumericInput } from '../_lib/numeric-input';
 import type { StepUpChallenge, StepUpGrant } from '../_lib/portal/contracts';
 import type { StepUpIntent } from '../_lib/portal/action-intent';
+import type { PasswordOperation } from '../_lib/portal/client';
 import { errorMessage, isAborted, PortalError, throwIfAborted } from '../_lib/portal/errors';
 import { sensitiveClearEvent, sensitiveSuspendEvent } from '../_lib/portal/invalidation';
 import { usePasskey } from '../_lib/portal/webauthn';
@@ -28,6 +29,8 @@ export function StepUpDialog({
   verifiedContent,
   verifiedActions,
   verifiedStatus = { key: 'security.stepUp.applying' },
+  passwordOperation,
+  passwordPending = false,
 }: {
   title: string;
   description: ReactNode;
@@ -43,6 +46,8 @@ export function StepUpDialog({
   verifiedContent?: ReactNode;
   verifiedActions?: ReactNode;
   verifiedStatus?: MessageDescriptor;
+  passwordOperation?: PasswordOperation;
+  passwordPending?: boolean;
 }) {
   const t = useTranslations('security.stepUp');
   const message = useMessage();
@@ -63,6 +68,8 @@ export function StepUpDialog({
   const lifetime = useRef<AbortController | null>(null);
   const authority = useRef<StepUpGrant | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const verifyButton = useRef<HTMLButtonElement>(null);
   const id = useId();
 
   useEffect(() => {
@@ -119,6 +126,16 @@ export function StepUpDialog({
     onCancel();
   }
 
+  useLayoutEffect(() => {
+    if (!passwordOperation) return;
+    if (verified) {
+      if (passwordOperation === 'remove' || passwordPending) cancelButton.current?.focus();
+    } else if (!pending && (challenge || error)) {
+      if (challenge && method === 'totp') input.current?.focus();
+      else verifyButton.current?.focus();
+    }
+  }, [passwordOperation, passwordPending, verified, challenge, method, pending, error]);
+
   async function start() {
     if (busy.current || !lifetime.current) return;
     busy.current = true;
@@ -126,7 +143,9 @@ export function StepUpDialog({
     setError('');
     setPending({ key: 'security.stepUp.preparing' });
     try {
-      const value = await client.stepUpChallenge(signal);
+      const value = await (passwordOperation
+        ? client.stepUpChallenge(signal, passwordOperation)
+        : client.stepUpChallenge(signal));
       throwIfAborted(signal);
       if (webauthnOnly && !value.methods.includes('webauthn'))
         throw new PortalError('no_stepup_factor');
@@ -176,7 +195,9 @@ export function StepUpDialog({
             }
           : { method: 'totp' as const, code: normalizedCode };
       throwIfAborted(signal);
-      grant = await client.stepUpVerify(proof, signal);
+      grant = await (passwordOperation
+        ? client.stepUpVerify(proof, signal, passwordOperation)
+        : client.stepUpVerify(proof, signal));
       authority.current = grant;
       clearCodeInput(input.current);
       setCode('');
@@ -221,6 +242,7 @@ export function StepUpDialog({
 
   const continueControl = (
     <Button
+      ref={verifyButton}
       type="button"
       className={`${controlClass} w-full`}
       disabled={Boolean(pending) || verified}
@@ -231,6 +253,7 @@ export function StepUpDialog({
   );
   const passkeyControl = (
     <Button
+      ref={verifyButton}
       type="button"
       className={`${controlClass} w-full`}
       onClick={verify}
@@ -250,7 +273,7 @@ export function StepUpDialog({
     </Button>
   );
   const cancelControl = (
-    <Button type="button" variant="ghost" className={`${controlClass} w-full`} onClick={cancel}>
+    <Button ref={cancelButton} type="button" variant="ghost" className={`${controlClass} w-full`} onClick={cancel}>
       {t('cancel')}
     </Button>
   );

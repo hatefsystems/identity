@@ -449,6 +449,27 @@ func TestT23ARepairBarrierIntegration(t *testing.T) {
 			t.Fatal("MFA downgrade", err)
 		}
 	})
+	t.Run("blocked final password removal", func(t *testing.T) {
+		a := f.signIn(t, "dual")
+		f.earn(t, &a, "password_remove")
+		g := f.grant(t, a.realLoginAccount)
+		req := a.prepare(t, f.two, f.browser, "DELETE", passwordPath, "")
+		hold, err := f.repair.Begin(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = hold.Rollback(f.ctx) }()
+		if err := f.stageRepair(f.ctx, hold, g); err != nil {
+			t.Fatal(err)
+		}
+		r := f.commitWhileWaiting(t, hold, req, "pg_advisory_xact_lock")
+		t23aDenied(t, r)
+		f.assertBarrier(t, g, true, true, "")
+		u, err := db.New(f.pool).GetUserByID(f.ctx, a.user.ID)
+		if err != nil || !u.IsMfaEnabled {
+			t.Fatal("MFA downgrade", err)
+		}
+	})
 }
 
 func TestT23AResetUnknownCommitIntegration(t *testing.T) {
@@ -675,9 +696,7 @@ func TestT23ARepairNoticeAtomicityIntegration(t *testing.T) {
 		public.record_security_notice_v1(uuid,text,text,timestamptz,uuid,integer,text,public.security_notice_channel,uuid,text,bytea,bytea,text) TO `+role); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.pool.Exec(f.ctx, `INSERT INTO public.security_notice_policies(revision,admit_new) VALUES(1,true)`); err != nil {
-		t.Fatal(err)
-	}
+
 	if _, err := f.pool.Exec(f.ctx, `INSERT INTO public.security_notice_routes(id,policy_revision,channel,locale,profile,worker_role,eai_allowed,admit_new)
 		VALUES($1,1,'email','fa-IR','fixture_mail',$2,true,true)`, uuid.New(), f.role); err != nil {
 		t.Fatal(err)

@@ -99,7 +99,16 @@ Task 7.3 implements four routes under `app/dashboard/layout.tsx`. The server ren
 - `/dashboard/security`: Current passkey list/add/name/rename/remove and untyped recovery-code status/viewer. Names are labels, not verified hardware models. Current generic step-up governs these actions; it is not the future purpose-specific code issuance authority. Credential removal follows the server's resulting-primary policy, including an admitted usable password where configured; `409 last_credential` rejects removal of the last usable primary, not necessarily the last passkey. Planned family-specific controls remain blocked on T28 and anti-chaining enforcement.
 - `/dashboard/sessions`: List current/other server-side browser sessions using public IDs and the server's `current` flag. Show bounded, escaped reported user-agent/IP metadata without asserting a physical device or location. Confirm individual remote revocation or current-session sign-out. A disappeared target prompts a list refresh, not a conclusion about another account. There is no bulk-revocation control.
 
-Avatar uploads, password/contact/TOTP-management UI, lost-factor repair, OAuth
+The disposable SQL `/dashboard/security` panel shows password actions only when
+the authenticated profile supplies `password_configured`. It requires fresh,
+action-specific native UV or enrolled TOTP, then explicit confirmation. An
+eligible password-only user can sign in normally but without either factor
+cannot change a password in this panel. The separately enabled password plus
+verified-contact **change** API is not a browser fallback or generic Step-up.
+T38C owns comprehensive management UI; T29A owns restricted password repair.
+See the [T24 verification record](t24-password-management-verification.md).
+
+Avatar uploads, comprehensive contact/TOTP management, lost-factor repair, OAuth
 consent and general exports remain separate portal work even where API primitives
 exist. Localization is implemented. Task 7.4 supplies privacy/deletion; ordinary
 dashboard bootstrap never requests admin capabilities. Existing TOTP may satisfy

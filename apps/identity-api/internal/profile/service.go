@@ -33,12 +33,13 @@ type Database interface {
 
 // Profile contains only the fields approved for first-party self-service.
 type Profile struct {
-	ID                uuid.UUID
-	Email             *string
-	EmailVerifiedAt   *time.Time
-	DisplayName       string
-	Status            string
-	LifecycleRevision string
+	ID                 uuid.UUID
+	Email              *string
+	EmailVerifiedAt    *time.Time
+	DisplayName        string
+	Status             string
+	LifecycleRevision  string
+	PasswordConfigured *bool
 }
 
 // UpdateResult identifies a committed change without exposing prior name values.

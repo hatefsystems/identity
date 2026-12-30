@@ -79,10 +79,13 @@ func (s *SQL) lockFactor(ctx context.Context, tx pgx.Tx, sess session.Session) (
 	return sqlFactor{generation: generation, encrypted: u.MfaTotpSecretEncrypted, contact: contact}, nil
 }
 
-// Challenge advertises only an enabled, current TOTP factor.
-func (s *SQL) Challenge(ctx context.Context, sess session.Session) (*ChallengeResult, error) {
+// Challenge advertises current strong factors for the selected action.
+func (s *SQL) Challenge(ctx context.Context, sess session.Session, purpose string) (*ChallengeResult, error) {
 	if !s.ready() {
 		return nil, session.ErrStoreUnavailable
+	}
+	if purpose != "" && !ValidPasswordPurpose(purpose) {
+		return nil, ErrUnsupportedMethod
 	}
 	var totpEnabled bool
 	err := s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -114,7 +117,7 @@ func (s *SQL) Challenge(ctx context.Context, sess session.Session) (*ChallengeRe
 		if err != nil {
 			return nil, session.ErrNoSession
 		}
-		options, err := s.Passkeys.BeginStepUp(ctx, userID, sess.ID)
+		options, err := s.Passkeys.BeginSQLStepUp(ctx, userID, sess.ID, purpose)
 		if err != nil && !errors.Is(err, webauthn.ErrNoCredentials) {
 			return nil, err
 		}
@@ -160,6 +163,9 @@ func (s *SQL) Verify(ctx context.Context, sess session.Session, p VerifyParams) 
 	if !s.ready() {
 		return "", time.Time{}, session.ErrStoreUnavailable
 	}
+	if p.Purpose != "" && !ValidPasswordPurpose(p.Purpose) {
+		return "", time.Time{}, ErrUnsupportedMethod
+	}
 	if p.Method != MethodTOTP && (p.Method != MethodWebAuthn || s.Passkeys == nil) || p.Method == MethodTOTP && len(p.Assertion) != 0 {
 		return "", time.Time{}, ErrUnsupportedMethod
 	}
@@ -200,7 +206,7 @@ func (s *SQL) Verify(ctx context.Context, sess session.Session, p VerifyParams) 
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	source := sqlSourceID(token, sess, sess.SQLSource(), factor.generation, factor.contact)
+	source := sqlSourceID(token, sess, sess.SQLSource(), factor.generation, factor.contact, p.Purpose)
 	err = s.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		live, err := s.lockFactor(ctx, tx, sess)
 		if err != nil {

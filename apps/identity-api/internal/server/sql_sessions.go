@@ -434,6 +434,18 @@ func (s *Server) sqlSessionUse(w http.ResponseWriter, r *http.Request) {
 			}
 		case r.Method == http.MethodGet:
 			projection = profile.Profile{ID: row.Account, Email: row.Email, DisplayName: row.DisplayName, Status: "active", LifecycleRevision: strconv.FormatInt(row.LifecycleRevision, 10)}
+			if s.deps.Passwords != nil && b.StepUp != nil && b.PrivilegedLogin == nil {
+				var configured bool
+				e := tx.QueryRow(ctx, `SELECT password_hash IS NOT NULL FROM public.users
+					WHERE id=$1 AND auth_version=$2`, row.Account, row.Version).Scan(&configured)
+				if errors.Is(e, pgx.ErrNoRows) {
+					return session.ErrNoSession
+				}
+				if e != nil {
+					return e
+				}
+				projection.PasswordConfigured = &configured
+			}
 			destination := ""
 			if row.Email != nil {
 				destination = *row.Email

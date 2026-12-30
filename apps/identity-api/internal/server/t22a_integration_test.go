@@ -30,6 +30,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa/totp"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
@@ -40,9 +41,10 @@ import (
 
 type t22aFixture struct {
 	*realLoginFixture
-	one, two *Server
-	role     string
-	ttl      time.Duration
+	one, two        *Server
+	role            string
+	ttl             time.Duration
+	passwordNotices securitynotice.Writer
 }
 
 func newT22AFixture(t *testing.T, ttl time.Duration) *t22aFixture {
@@ -60,7 +62,11 @@ func newT22AFixture(t *testing.T, ttl time.Duration) *t22aFixture {
 	if _, err := f.pool.Exec(f.ctx, strings.ReplaceAll(string(grants), `:"api_role"`, pgx.Identifier{id.Role}.Sanitize())); err != nil {
 		t.Fatal(err)
 	}
-	api := &t22aFixture{realLoginFixture: f, role: id.Role, ttl: ttl}
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO public.security_notice_policies(revision,admit_new) VALUES(1,true)"); err != nil {
+		t.Fatal(err)
+	}
+	api := &t22aFixture{realLoginFixture: f, role: id.Role, ttl: ttl,
+		passwordNotices: securitynotice.Writer{PolicyRevision: 1, ContactKey: f.cipher}}
 	open := func() *Server {
 		pool, err := session.OpenActionPrimary(f.ctx, dsn, id)
 		if err != nil {
@@ -145,6 +151,7 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 	}
 	passwords, err := passwordmanager.New(passwordmanager.Deps{
 		Primary: &primary, DB: pool, Queries: db.New(pool), Limiter: b.Login.Admission, Policy: policy, Proofs: passwordProof,
+		Notices: &f.passwordNotices,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -220,15 +227,19 @@ func (f *t22aFixture) signIn(t *testing.T, credential string) t22aActor {
 		keyPath: "/api/v1/auth/webauthn/keys/" + base64.RawURLEncoding.EncodeToString(key.id)}
 }
 
-func (f *t22aFixture) verify(t *testing.T, s *Server, a t22aActor, code string) *httptest.ResponseRecorder {
+func (f *t22aFixture) verify(t *testing.T, s *Server, a t22aActor, code string, purpose ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	body := loginHTTPBody(t, map[string]string{"method": stepup.MethodTOTP, "code": code})
+	fields := map[string]string{"method": stepup.MethodTOTP, "code": code}
+	if len(purpose) == 1 {
+		fields["purpose"] = purpose[0]
+	}
+	body := loginHTTPBody(t, fields)
 	return sqlRequest(t, s, f.browser, "POST", stepUpVerifyPath, []byte(body), a.cookie, a.sid, false)
 }
 
-func (f *t22aFixture) earn(t *testing.T, a *t22aActor) {
+func (f *t22aFixture) earn(t *testing.T, a *t22aActor, purpose ...string) {
 	t.Helper()
-	r := f.verify(t, f.one, *a, a.nextCode)
+	r := f.verify(t, f.one, *a, a.nextCode, purpose...)
 	var grant stepUpVerifyResponse
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &grant) != nil || grant.Token == "" || grant.TokenType != "StepUp" ||
 		!strings.Contains(r.Header().Get("Cache-Control"), "no-store") || r.Header().Get("Set-Cookie") != "" {
@@ -333,7 +344,7 @@ func TestT22APasswordActionsIntegration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := f.signIn(t, tc.credential)
-			f.earn(t, &a)
+			f.earn(t, &a, stepup.PasswordPurpose(tc.operation))
 			secret := uuid.NewString()
 			if tc.name == "equal" {
 				secret = a.secret
@@ -505,7 +516,11 @@ func TestT22ARevocationAfterAdmissionIntegration(t *testing.T) {
 	for _, change := range []string{"revoke session during password change", "rotate factor before rename", "remove contact evidence", "replace key registration"} {
 		t.Run(change, func(t *testing.T) {
 			a := f.signIn(t, "dual")
-			f.earn(t, &a)
+			if change == "revoke session during password change" {
+				f.earn(t, &a, "password_change")
+			} else {
+				f.earn(t, &a)
+			}
 			hold, err := f.pool.Begin(f.ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -569,6 +584,7 @@ func TestT22AExpiryDuringCredentialAndIntentWaitIntegration(t *testing.T) {
 			} else {
 				if action == "remove password" {
 					path = passwordPath
+					statement = "record_security_notice_v1"
 				}
 				// Allow the read side of catalog and authority checks. Only the
 				// mandatory outbox INSERT after the business writes must wait.
@@ -578,7 +594,11 @@ func TestT22AExpiryDuringCredentialAndIntentWaitIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			replica, barrier := f.traceStatement(t, statement)
-			f.earn(t, &a)
+			if path == passwordPath {
+				f.earn(t, &a, "password_remove")
+			} else {
+				f.earn(t, &a)
+			}
 			req := a.prepare(t, replica, f.browser, method, path, body)
 			var accepted time.Time
 			if err := f.pool.QueryRow(f.ctx, "SELECT accepted FROM session_auth.accepted_step WHERE account=$1 AND purpose='stepup'", a.user.ID).Scan(&accepted); err != nil {
@@ -655,11 +675,16 @@ func TestT22AUnknownCommitIntegration(t *testing.T) {
 	for _, action := range []string{"before commit", "after commit", "rename after commit"} {
 		committed := action != "before commit"
 		a := f.signIn(t, "dual")
-		f.earn(t, &a)
+		fault := new(t22aCommitFault)
+		if action == "rename after commit" {
+			f.earn(t, &a)
+		} else {
+			f.earn(t, &a, "password_remove")
+			fault.statement = "record_security_notice_v1"
+		}
 		// Arm only the deciding COMMIT, never a prior nonce, DPoP, or
 		// password-budget transaction. This pool serves only one request.
 		cfg := f.two.deps.SQLSessions.Login.Admission.Primary.Pool.Config()
-		fault := new(t22aCommitFault)
 		cfg.ConnConfig.Tracer = fault
 		dial := cfg.ConnConfig.DialFunc
 		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {

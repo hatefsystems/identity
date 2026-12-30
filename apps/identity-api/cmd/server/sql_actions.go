@@ -15,6 +15,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/server"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -104,7 +105,9 @@ func configureSQLActionProofs(ctx context.Context, env string, primary session.P
 	if pw != nil {
 		deps.PasswordChangeProofs, passwordProof = passwordChangeCeremony{service: pw}, pw
 	}
-	deps.Passwords, err = passwordmanager.New(passwordmanager.Deps{Primary: &primary, Queries: db.New(primary.Pool), Limiter: deps.SQLSessions.Login.Admission, Policy: policy, Proofs: passwordProof})
+	deps.Passwords, err = passwordmanager.New(passwordmanager.Deps{Primary: &primary, Queries: db.New(primary.Pool),
+		Limiter: deps.SQLSessions.Login.Admission, Policy: policy, Proofs: passwordProof,
+		Notices: &securitynotice.Writer{PolicyRevision: 1, ContactKey: deps.SQLSessions.Cipher}})
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/passwordmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
@@ -120,7 +121,8 @@ func (s *Server) handlePasswordMutation() http.HandlerFunc {
 			}
 			auth.Proof = proofs[0]
 		}
-		changed, err := s.deps.Passwords.Mutate(r.Context(), sess, operation, secret, auth, clientip.FromRequest(r))
+		changed, err := s.deps.Passwords.Mutate(r.Context(), sess, operation, secret, auth, clientip.FromRequest(r),
+			notification.RequestLocale(r.Header.Values(notification.LocaleHeader)))
 		if err != nil {
 			writePasswordError(w, err)
 			return

@@ -434,8 +434,19 @@ The committed handler marks self-invalidating success before response release; s
 - `PATCH /api/v1/users/me/private-data`: Requires the existing captured session-intent header and canonical decimal-string `expected_revision`. First save requires both names, `birthday: {calendar: "gregorian" | "jalali", date}`, explicit `gender`, and `location: {country: "IR", province_id, locality_id?}` together. Subsequent saves may omit unchanged attributes; birthday and location are replaced as whole fields. Unknown, duplicate or null fields and username/display-name/email/mobile edits are rejected. Names, both birthday representations, gender and server-resolved catalog selection are encrypted together. Stale revisions return `409 profile_conflict` before no-op decisions. A normalized no-op preserves ciphertext, timestamps, revision and outbox; a real edit atomically stores the profile, advances the revision once, and enqueues one metadata-only `private_profile` update. Public `display_name` remains independent; the full private editor UI is T38.
 - `GET /api/v1/users/me/sessions`: Array of live owned browser authority with public `id`, `current`, creation/activity times and bounded IP/user-agent metadata. A session is not a physical-device identity or standalone OAuth grant.
 - `DELETE /api/v1/users/me/sessions/{session_id}`: Owner-scoped individual revocation (`204`/`404`); deleting the current session also clears its cookie. Linked access/refresh authority fails subsequent live validation immediately. Already admitted requests may finish; remote DOM clears on detection, not instantaneously. No bulk-revocation portal action.
-- `PUT /api/v1/users/me/password`: Current strict `{operation:"add"|"change",new_password}` under normal bound-session admission. Exactly one fresh strong `X-Step-Up-Auth`, or fixed password-change `X-Action-Proof` for `change` only. `DELETE` on the same path removes with strong authority and empty body. Resulting-state primary/privileged checks and known-commit handling remain; the settings UI and planned durable repair barrier are separate. Source: `apps/identity-api/internal/server/passwords.go:20-70,84-118`. This is normal maintenance, not anonymous lost-password recovery.
+- `PUT /api/v1/users/me/password`: Current strict `{operation:"add"|"change",new_password}` under normal bound-session admission. Exactly one fresh operation-scoped `X-Step-Up-Auth`, or fixed password-change `X-Action-Proof` for `change` only. `DELETE` on the same path requires removal-specific authority and an empty body. The [T24 record](t24-password-management-verification.md) specifies SQL and browser behavior. Source: `apps/identity-api/internal/server/passwords.go:20-70,84-118`. This is normal maintenance, not anonymous lost-password recovery.
 - `POST /api/v1/users/me/export-data`: Planned, unmounted interface; no completed data-export capability is implied.
+
+The disposable ordinary SQL composition alone includes the optional boolean
+`password_configured` in the authenticated profile for the password panel.
+Normal password authentication does not earn management Step-up. The panel
+requires enrolled TOTP or native UV for the selected operation; with neither,
+the separately enabled current-password and verified-contact change proof is
+API-only. It cannot authorize add or removal. `409 last_credential` on password
+removal means another eligible primary is required. A lost response permits a
+read-only profile check, not a retry or a success claim. Session loss requires
+fresh normal authentication. T38C owns full management UI; T29A owns restricted
+repair, not this endpoint.
 
 For private-data edits, copy the exact `lifecycle_revision` string from the
 snapshot into `expected_revision`. It is the shared account revision, so a

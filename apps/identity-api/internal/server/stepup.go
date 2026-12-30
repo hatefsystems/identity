@@ -40,6 +40,7 @@ type stepUpVerifyRequest struct {
 	Method    string          `json:"method"`
 	Assertion json.RawMessage `json:"assertion"`
 	Code      string          `json:"code"`
+	Purpose   string          `json:"purpose"`
 }
 
 // stepUpVerifyResponse carries the minted grant. token_type is "StepUp" rather
@@ -96,11 +97,16 @@ func (s *Server) handleStepUpChallenge() http.HandlerFunc {
 			if !ok {
 				return
 			}
-			if _, valid := exactObject(body, nil, nil); len(body) != 0 && !valid {
-				writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
-				return
+			var purpose string
+			if len(body) != 0 {
+				fields, valid := exactObject(body, nil, []string{"purpose"})
+				raw, scoped := fields["purpose"]
+				if !valid || !uniqueJSONFields(body) || scoped && (json.Unmarshal(raw, &purpose) != nil || !stepup.ValidPasswordPurpose(purpose)) {
+					writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
+					return
+				}
 			}
-			result, err = b.StepUp.Challenge(r.Context(), current)
+			result, err = b.StepUp.Challenge(r.Context(), current, purpose)
 		} else {
 			result, err = s.deps.StepUp.Challenge(r.Context(), userID, current.ID)
 		}
@@ -140,11 +146,12 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 
 		var req stepUpVerifyRequest
 		if s.deps.SQLSessions != nil {
-			fields, valid := exactObject(body, []string{"method"}, []string{"code", "assertion"})
+			fields, valid := exactObject(body, []string{"method"}, []string{"code", "assertion", "purpose"})
 			code, hasCode := fields["code"]
 			assertion, hasAssertion := fields["assertion"]
+			purpose, hasPurpose := fields["purpose"]
 			if !valid || !uniqueJSONFields(body) || fields["method"][0] != '"' || hasCode == hasAssertion ||
-				hasCode && code[0] != '"' || hasAssertion && assertion[0] != '{' {
+				hasCode && code[0] != '"' || hasAssertion && assertion[0] != '{' || hasPurpose && purpose[0] != '"' {
 				writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
 				return
 			}
@@ -155,6 +162,10 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 				return
 			}
 		}
+		if req.Purpose != "" && (s.deps.SQLSessions == nil || !stepup.ValidPasswordPurpose(req.Purpose)) {
+			writeJSON(w, http.StatusBadRequest, stepUpErrorResponse{Error: "invalid_request"})
+			return
+		}
 
 		// The trusted-proxy middleware records a canonical bare client IP in the
 		// request context; untrusted forwarding headers never reach this limit.
@@ -162,6 +173,7 @@ func (s *Server) handleStepUpVerify() http.HandlerFunc {
 			UserID:    userID,
 			SessionID: current.ID,
 			Method:    req.Method,
+			Purpose:   req.Purpose,
 			Assertion: req.Assertion,
 			Code:      req.Code,
 			ClientIP:  clientip.FromRequest(r),

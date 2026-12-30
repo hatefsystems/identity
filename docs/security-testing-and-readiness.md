@@ -1895,3 +1895,22 @@ tested merge revision to the run.
 T22A-C01, T16A-C01, T17A-C01, T21A-C01 and T22-C01 remain open independently.
 T23A-C01, CP04 independent review, manual G02–G14, T28/T29/T38C journeys,
 T41C activation and T42 acceptance remain gated by their actual evidence.
+
+## T24 development authorization
+
+The [owner decision](pre-launch-development-authorization.md#t24-authorization)
+authorizes isolated T24 development against the verified SQL foundations while
+the independent upstream acceptance and production criteria remain open.
+The [T24 record](t24-password-management-verification.md) specifies the
+password management decisions and verification inventory.
+
+Review remediation adds SQL derivation-time authority and saved-code tests
+to the deciding-transaction race gate. The SQL browser evidence separates
+equal-password uncertainty from a committed change that invalidates the
+session, including keyboard focus, removal denial and read-only reconciliation
+in both locales. This does not qualify real devices or production delivery.
+Normal password-only sign-in is distinct from management: the disposable
+panel uses scoped native UV or enrolled TOTP, not the API-only password and
+verified-contact change path. T38C owns full management UI and T29A restricted
+repair. T24-C01, T22A-C01, T23A-C01, T41A-C01, CP04 and CP05 remain independent
+decisions. The historical local portal deadline remains unresolved.

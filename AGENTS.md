@@ -41,13 +41,18 @@ T12 (a one-time username claim for an existing account) is out of scope. Usernam
 
 # CI-driven development
 
+During pre-launch, an explicit owner instruction to implement a named task
+authorizes its documented development and verification scope, including draft
+PR creation. Apply the [standing owner decision](docs/pre-launch-development-authorization.md)
+when evaluating dependencies and older task-specific development handoffs.
+
 Authorized implementation uses a focused local pass, then GitHub Actions for every expensive gate the workflow covers with the same assertions, inventory, and failure rules. `.github/workflows/identity-api.yml` and the resolved Nx targets remain the command and toolchain authority. Load the `task-verification` skill before reporting completion or an authorized commit or push. If it is not already loaded, read `.agents/skills/task-verification/SKILL.md`. That skill is the only procedure and gate map. This section is the repository-wide default.
 
 - Before an authorized push, run the smallest formatting, compilation, type-check, focused unit, targeted security or concurrency, and lightweight static checks that exercise the changed behavior. Use the repository-pinned toolchain.
 - GitHub Actions is the default location for the full backend and frontend suites, full race detection, database and retention integration, browser and Playwright acceptance, container checks, and the full lint and build matrix. The skill names the workflow job and command that provide each gate.
 - Keep a gate on the local machine when it needs this environment, hosted coverage is missing or insufficient, or a focused diagnosis is required. Manual, hardware, deployment, and pre-launch acceptance stay separate. A green workflow does not satisfy a gate the workflow omits.
 - Run each required gate once on the final relevant source and configuration, including staged, unstaged, and untracked files. The integrating agent owns that pass. A later correction invalidates the affected evidence; rerun those gates. Skipped, cancelled, incomplete, stale, and different-source results are unverified.
-- For an authorized implementation task, commit the reviewed change and push it to the task branch. A higher-priority control, or a task instruction to stay local, review only, or plan only, overrides that standing authorization. Creating a pull request, merging, releasing, and deploying remain separate actions. Preserve existing commits and user changes.
+- For an authorized implementation task, commit the reviewed change and push it to the task branch. A higher-priority control, or a task instruction to stay local, review only, or plan only, overrides that standing authorization. Draft pull requests are covered by the pre-launch owner decision. Merging, releasing, and deploying require separate authorization. Preserve existing commits and user changes.
 - Review the full diff, including new files, before pushing. Keep credentials, private fixtures, generated clutter, and unrelated changes out of the commit. Record the pushed SHA and confirm the remote branch points at it.
 - Reuse the automatic PR workflow run for each pushed head; do not create a duplicate manual run. Distinguish the run's head SHA from its tested merge revision and verify both as defined by the task-verification skill. Only when no eligible automatic run exists or will start, dispatch the existing workflow. Wait for every applicable job on the selected run. Repair a code defect with the smallest change and verify the new SHA. Report each required gate as passed, failed, or not run. Leave assertions, expected inventories, failure thresholds, source and generated artifact identity, teardown, and release authority intact.
 
@@ -119,7 +124,7 @@ Your mission is to build secure, scalable, reliable, maintainable, production-gr
 ## 8. Git and Pull Request Discipline
 
 - Review diffs for correctness, security, regressions, and unintended changes.
-- For an authorized implementation task, the CI-driven development policy is the owner's standing authorization to commit reviewed work and push the task branch. Pull requests, merges, releases, and deployments stay separately authorized.
+- For an authorized implementation task, follow the standing pre-launch authorization for reviewed commits, task-branch pushes and draft pull requests. Merges, releases and deployments require explicit authorization.
 - Keep changes focused, reviewable, and logically organized.
 - Respect branch policies, CI/CD pipelines, and repository contribution guidelines.
 - Never merge pull requests, force-push, delete branches, or perform destructive operations without explicit authorization.

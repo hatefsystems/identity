@@ -15,4 +15,7 @@ GRANT SELECT, INSERT (digest, user_id, session_id, dpop_jkt, auth_version, actio
 GRANT SELECT, INSERT (digest, user_id, session_id, dpop_jkt, auth_version, target, authorization_method, authorization_expires_at, channel, contact_mac, original_state_digest, destination_encrypted, expires_at, sql_authority), DELETE ON public.contact_change_attempts TO :"api_role";
 GRANT INSERT (id, subject, payload, created_at, next_attempt_at, lifecycle_user_id, lifecycle_revision) ON public.event_outbox TO :"api_role";
 GRANT USAGE ON SEQUENCE public.account_auth_epoch_seq TO :"api_role";
+GRANT USAGE ON TYPE public.security_notice_channel TO :"api_role";
+GRANT EXECUTE ON FUNCTION public.security_notice_policy_v1(integer), public.security_notice_routes_v1(integer),
+    public.record_security_notice_v1(uuid,text,text,timestamptz,uuid,integer,text,public.security_notice_channel,uuid,text,bytea,bytea,text) TO :"api_role";
 COMMIT;

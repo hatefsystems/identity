@@ -16,6 +16,7 @@ export type Profile = {
   display_name: string;
   status: string;
   deletion_enabled: boolean;
+  password_configured?: boolean;
   lifecycle_revision: string;
   session: { id: string; expires_at: string };
 };
@@ -37,6 +38,9 @@ export function profileResponse(value: unknown): Profile {
     status: text(profile.status, 64),
     deletion_enabled:
       profile.deletion_enabled === undefined ? false : boolean(profile.deletion_enabled),
+    ...(profile.password_configured === undefined ? {} : {
+      password_configured: boolean(profile.password_configured),
+    }),
     lifecycle_revision: revision,
     session: { id: identifier(session.id), expires_at: timestamp(session.expires_at) },
   };

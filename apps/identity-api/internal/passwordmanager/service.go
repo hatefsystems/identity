@@ -15,6 +15,8 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -58,6 +60,7 @@ type Deps struct {
 	Limiter  ratelimit.Limiter
 	Policy   accountpolicy.Policy
 	Proofs   Proofs
+	Notices  *securitynotice.Writer
 }
 
 // Authorization has exactly one source. Only the isolated non-SQL composition
@@ -77,7 +80,8 @@ type Service struct {
 
 // New requires shared bounded infrastructure; proof issuance can remain disabled.
 func New(deps Deps) (*Service, error) {
-	if deps.Limiter == nil || deps.Queries == nil || deps.Primary == nil && (deps.DB == nil || deps.Sessions == nil) || deps.Primary != nil && deps.Primary.Pool == nil {
+	if deps.Limiter == nil || deps.Queries == nil || deps.Primary == nil && (deps.DB == nil || deps.Sessions == nil) ||
+		deps.Primary != nil && (deps.Primary.Pool == nil || deps.Notices == nil) {
 		return nil, ErrUnavailable
 	}
 	return &Service{deps: deps, hash: password.HashContext, verify: password.VerifyContext}, nil
@@ -204,7 +208,7 @@ func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session, id 
 
 // Mutate derives outside all account locks, then rechecks every earned binding.
 // A false result is an authorized no-op that preserves the verifier and session.
-func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, secret string, auth Authorization, sourceIP string) (bool, error) {
+func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, secret string, auth Authorization, sourceIP string, locales ...notification.Locale) (bool, error) {
 	if operation != "add" && operation != "change" && operation != "remove" || operation == "remove" && secret != "" {
 		return false, ErrInvalid
 	}
@@ -304,7 +308,7 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 		var grant session.ActionGrant
 		if s.deps.Primary != nil {
 			if auth.SQLToken != "" {
-				grant, err = stepup.ConsumeSQLGrantTx(ctx, tx, sess, auth.SQLToken)
+				grant, err = stepup.ConsumePasswordGrantTx(ctx, tx, sess, auth.SQLToken, operation)
 				deadline = grant.Deadline
 			} else {
 				deadline, err = s.deps.Proofs.ConsumePasswordChangeSQLTx(ctx, tx, sess, auth.Proof)
@@ -379,7 +383,19 @@ func (s *Service) Mutate(ctx context.Context, sess session.Session, operation, s
 				return ErrUnavailable
 			}
 			eventOperation := map[string]string{"add": "added", "change": "changed", "remove": "removed"}[operation]
-			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), id, id, "password", committed.AuthVersion, map[string]string{"operation": eventOperation}); err != nil {
+			metadata := map[string]string{"operation": eventOperation}
+			if s.deps.Primary != nil {
+				locale := notification.English
+				if len(locales) == 1 && locales[0].Valid() {
+					locale = locales[0]
+				}
+				writer := *s.deps.Notices
+				writer.AuditSubject = audit.SecurityIntentSubject(ctx)
+				if _, err := writer.Record(ctx, tx, securitynotice.Change{Subject: id, Actor: id, Category: "password",
+					Revision: committed.AuthVersion, Metadata: metadata, Locale: locale}); err != nil {
+					return ErrUnavailable
+				}
+			} else if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), id, id, "password", committed.AuthVersion, metadata); err != nil {
 				return ErrUnavailable
 			}
 		}
