@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { assertBrowserTheme, browserViewports, configureBrowserPreferences, localizedText, setBrowserLocale } from './browser-localization.mjs';
 import {
@@ -893,4 +894,242 @@ export async function sqlSessionActions(browser, harness, locale) {
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }
+}
+// Each case has a distinct password account. Only virtual CTAP2 is exercised.
+// Faults affect the browser boundary, never the server's deciding transaction.
+export async function firstPasskeyJourneys(browser, harness, contexts, locale) {
+  setBrowserLocale(locale);
+  const cases = ['cancel', 'unsupported', 'expiry', 'late', 'up-only', 'lost', 'success'];
+  const evidence = [];
+  for (const [index, mode] of cases.entries()) {
+    console.log(JSON.stringify({ sqlSessionStage: 'first-passkey', locale, mode }));
+    const { page, observed, account, authenticator, sessionID } = await maintenanceActor(
+      browser,
+      harness,
+      contexts,
+      'password-only'
+    );
+    assert(uuid.test(account.user_id) && /^\d+$/.test(account.auth_version));
+    const theme = ['light', 'dark', 'system'][index % 3];
+    const viewport = browserViewports[index % browserViewports.length];
+    await configureBrowserPreferences(page.context(), harness.origin, locale, theme);
+    await page.setViewportSize(viewport);
+    const inventory = operationResponse(page, '/api/v1/auth/webauthn/keys', 'GET');
+    await visit(page, harness.origin, '/dashboard/security');
+    assert.equal((await inventory).status(), 200);
+    await assertBrowserTheme(page, theme);
+    const open = button(page, 'Set up a first passkey with a password');
+    const dialog = page.getByRole('dialog', {
+      name: localizedText('Set up a first passkey with a password'),
+      exact: true,
+    });
+    const finish = '/api/v1/auth/webauthn/register/verify';
+    const requests = [];
+    page.on('request', (r) => {
+      if (new URL(r.url()).pathname === finish) requests.push(r.method());
+    });
+    const { cdp, authenticatorId } = authenticator;
+    if (mode === 'up-only')
+      await cdp.send('WebAuthn.setResponseOverrideBits', { authenticatorId, isBadUV: true });
+    if (mode === 'expiry') await page.clock.install();
+    await page.evaluate((mode) => {
+      window.__creationCount = 0;
+      const original = navigator.credentials.create.bind(navigator.credentials);
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () => false;
+      if (mode === 'unsupported') {
+        Object.defineProperty(navigator.credentials, 'create', { value: undefined });
+        return;
+      }
+      navigator.credentials.create = async (options) => {
+        window.__creationCount++;
+        if (
+          options.publicKey.authenticatorSelection.authenticatorAttachment ||
+          options.publicKey.authenticatorSelection.userVerification !== 'required'
+        )
+          throw new Error('Wrong authenticator policy');
+        if (mode === 'cancel') throw new DOMException('', 'NotAllowedError');
+        const result = await original(options);
+        if (mode === 'late')
+          await new Promise((resolve) => {
+            window.__releaseCreation = resolve;
+          });
+        return result;
+      };
+    }, mode);
+    await open.press('Enter');
+    await dialog.locator('h2:focus').waitFor();
+    await page.keyboard.press('Tab');
+    const password = label(dialog, 'Current password');
+    await focused(password);
+    const field = await password.elementHandle();
+    await password.fill(account.password);
+    const issued = operationResponse(
+      page,
+      '/api/v1/auth/action-proofs/first-passkey/challenge',
+      'POST'
+    );
+    await page.keyboard.press('Enter');
+    assert.equal((await issued).status(), 202);
+    const code = label(dialog, 'Contact verification code');
+    await focused(code);
+    assert(await field.evaluate((node) => !node.value));
+    const mail = await harness.mail.waitFor(account.email, 1, 'first-passkey');
+    const input = await code.elementHandle();
+    await code.fill(mail.code);
+    await page.keyboard.press('Enter');
+    const name = label(dialog, 'New passkey name');
+    await focused(name);
+    assert(await input.evaluate((node) => !node.value));
+    await name.fill('  Travel key  ');
+    await page.keyboard.press('Enter');
+    await focused(button(dialog, 'Create on authenticator'));
+    assert(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+    if (process.env.PORTAL_BROWSER_ARTIFACT_DIR) {
+      await dialog.screenshot({
+        caret: 'initial',
+        path: resolve(
+          process.env.PORTAL_BROWSER_ARTIFACT_DIR,
+          `t25-${locale}-${mode}-${theme}.png`
+        ),
+        animations: 'disabled',
+        mask: [dialog.locator('input, textarea, bdi, [dir="auto"], [data-username-private]')],
+      });
+    }
+    assert.equal(await page.evaluate(() => window.__creationCount), 0);
+    assert.equal(requests.length, 0);
+    const check = (saved) => {
+      const count = saved ? 1 : 0;
+      assert.equal(
+        harness.sqlControl.query(`WITH origins AS (
+        SELECT id FROM event_outbox WHERE security_change AND payload::jsonb->>'event_type'='security.change.passkey'
+        AND payload::jsonb->>'subject_id'='${account.user_id}')
+        SELECT auth_version=${account.auth_version}+${count} AND password_hash IS NOT NULL
+        AND (SELECT count(*) FROM webauthn_credentials WHERE user_id=u.id)=${count}
+        AND (SELECT count(*) FROM webauthn_credentials WHERE user_id=u.id AND name='Travel key' AND user_verified AND user_present)=${count}
+        AND (SELECT count(*) FROM origins)=${count}
+        AND (SELECT count(*) FROM security_notices WHERE account_id=u.id AND kind='passkey_added'
+          AND state='suppressed' AND reason='no_admitted_route' AND source_event_id IN (SELECT id FROM origins))=${count}
+        FROM users u WHERE id='${account.user_id}'`),
+        't'
+      );
+    };
+    check(false);
+    if (mode === 'expiry') {
+      await page.clock.fastForward(185_000);
+      await dialog
+        .getByText(localizedText('This setup expired. Start again with fresh verification.'), {
+          exact: true,
+        })
+        .waitFor();
+    } else {
+      await page.keyboard.press('Enter');
+      if (mode === 'late') {
+        await page.waitForFunction(() => Boolean(window.__releaseCreation));
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+        await page.evaluate(() => {
+          window.__releaseCreation();
+          delete window.__releaseCreation;
+        });
+      } else if (mode === 'unsupported' || mode === 'cancel') {
+        await dialog
+          .getByText(
+            localizedText(
+              mode === 'cancel'
+                ? 'The passkey request was cancelled or timed out. Start a new verification to try again.'
+                : 'Passkeys require a supported browser and a secure connection. Use a supported browser to continue.'
+            ),
+            { exact: true }
+          )
+          .waitFor();
+      } else {
+        await focused(button(dialog, 'Save passkey to account'));
+        assert.equal(requests.length, 0);
+        check(false);
+        if (mode === 'lost') {
+          const paused = Promise.withResolvers();
+          const intercept = (event) => {
+            if (event.responseStatusCode !== 401) paused.resolve(event);
+            else
+              cdp
+                .send('Fetch.continueRequest', { requestId: event.requestId })
+                .catch(paused.reject);
+          };
+          cdp.on('Fetch.requestPaused', intercept);
+          await cdp.send('Fetch.enable', {
+            patterns: [{ urlPattern: '*' + finish, requestStage: 'Response' }],
+          });
+          try {
+            await page.keyboard.press('Enter');
+            const event = await Promise.race([
+              paused.promise,
+              new Promise((_, reject) => {
+                setTimeout(
+                  () => reject(new Error('Missing committed enrollment response')),
+                  10000
+                ).unref();
+              }),
+            ]);
+            assert.equal(event.responseStatusCode, 201);
+            check(true);
+            await cdp.send('Fetch.failRequest', {
+              requestId: event.requestId,
+              errorReason: 'Failed',
+            });
+            await dialog.waitFor({ state: 'detached' });
+            assert(await open.isDisabled());
+            assert.equal(await page.getByTestId('security-outcome').count(), 0);
+            const before = requests.length;
+            const read = operationResponse(page, '/api/v1/auth/webauthn/keys', 'GET');
+            await button(page, 'Refresh passkeys').press('Enter');
+            assert.equal((await read).status(), 401);
+            assert.equal(requests.length, before);
+          } finally {
+            await cdp.send('Fetch.disable');
+            cdp.off('Fetch.requestPaused', intercept);
+          }
+        } else {
+          if (mode === 'success') {
+            await harness.restartAPIs();
+            harness.sqlControl.setCache('down');
+          }
+          const response = operationResponse(page, finish, 'POST');
+          await page.keyboard.press('Enter');
+          const result = await response;
+          if (mode === 'success') {
+            assert.equal(result.status(), 201);
+            assert.equal((await result.allHeaders())['x-identity-auth-invalidated'], 'true');
+            await page.getByTestId('security-outcome').locator('h1:focus').waitFor();
+            assert.equal(
+              await page.getByTestId('security-outcome').getAttribute('data-outcome'),
+              'passkeyAdded'
+            );
+            assert.equal((await api(page, '/api/v1/users/me', { sessionID })).status, 401);
+          } else {
+            assert.equal(result.status(), 400);
+            await dialog.getByRole('alert').waitFor();
+          }
+        }
+      }
+    }
+    if (!['success', 'lost'].includes(mode)) {
+      if (mode !== 'late') await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      await focused(open);
+      if (mode !== 'up-only') assert.equal(requests.length, 0);
+    }
+    assert.equal(
+      await page.evaluate(() => window.__creationCount),
+      ['expiry', 'unsupported'].includes(mode) ? 0 : 1
+    );
+    check(mode === 'lost' || mode === 'success');
+    await clean(page, observed);
+    await page.context().close();
+    evidence.push({ mode, theme, viewport });
+  }
+  assert.deepEqual(
+    evidence.map(({ mode }) => mode),
+    cases
+  );
+  return { firstPasskey: evidence };
 }

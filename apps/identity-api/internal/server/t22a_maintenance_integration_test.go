@@ -86,8 +86,12 @@ func (f *t22aFixture) earnUV(t *testing.T, a *t22aActor, count uint32, purpose .
 }
 
 func (f *t22aFixture) earnProof(t *testing.T, a t22aActor, path, target string) string {
+	return f.earnChannelProof(t, a, path, target, "email")
+}
+
+func (f *t22aFixture) earnChannelProof(t *testing.T, a t22aActor, path, target, channel string) string {
 	t.Helper()
-	fields := map[string]string{"password": a.secret, "channel": "email"}
+	fields := map[string]string{"password": a.secret, "channel": channel}
 	if target != "" {
 		fields["target"] = target
 	}
@@ -947,6 +951,7 @@ func TestT22AMaintenanceCompletionExpiryIntegration(t *testing.T) {
 			marker := "enqueue_security_change"
 			switch operation {
 			case "passkey":
+				marker = "record_security_notice_v1"
 				r := t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", "/api/v1/auth/webauthn/register/generate-options", `{"name":"Expired key"}`, ""))
 				var options struct {
 					protocol.CredentialCreation

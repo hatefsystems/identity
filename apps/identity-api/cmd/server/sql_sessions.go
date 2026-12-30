@@ -220,7 +220,6 @@ func runSQLSessions(cfg config.Config, wc config.WebAuthnConfig, logger *slog.Lo
 	if actionMode == "true" {
 		policy := accountpolicy.Policy{Usernames: names, PasswordLoginEnabled: passwordEnabled, ContactCipher: cipher}
 		passkeys.SetAccountPolicy(policy)
-		passkeys.SetSQLRegistrationGrants(session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx})
 		b.StepUp = &stepup.SQL{Admission: admission, Authority: auth, Keys: codeKeys, Decrypt: cipher.Decrypt, TTL: actionTTL, Passkeys: passkeys}
 		deps.MFA, err = mfa.New(mfa.Config{}, q, cipher)
 		if err != nil {

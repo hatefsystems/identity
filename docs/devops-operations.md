@@ -216,10 +216,14 @@ Enrollment spends the proof once in its caller-owned SQL start transaction befor
 publishing options. The pending ceremony retains the original deadline, not a fresh
 lifetime. Cancellation, expiry, failed verification, response loss and uncertain
 SQL/Redis outcomes never refund or restore authority and never authorize retries.
-Keep standalone Redis available with a non-evicting live account-slot policy before
-activation; this is an operational prerequisite, not a shared Redis reconfiguration.
+In SQL action mode the spend reference and pending attempt share a primary
+transaction. Redis has no registration authority. Preserve the restricted T24
+notice writer permissions, T41A route/suppression policy and compatible readers
+through drain. A mandatory writer failure aborts the credential transaction.
+Only the independent non-SQL implementation uses standalone Redis for its
+non-evicting live account slot. Never switch stores to resume an attempt.
 To disable rollout, first close proof-issuance and enrollment-options ingress while
-retaining the enabled service, purpose keys and Redis verification dependencies
+retaining the enabled service, purpose keys and applicable verification dependencies
 until original deadlines drain. Only then disable `FIRST_PASSKEY_PROOFS_ENABLED`
 or remove support; toggling the switch alone before draining is not finish-safe.
 Do not release slots,

@@ -1914,3 +1914,12 @@ panel uses scoped native UV or enrolled TOTP, not the API-only password and
 verified-contact change path. T38C owns full management UI and T29A restricted
 repair. T24-C01, T22A-C01, T23A-C01, T41A-C01, CP04 and CP05 remain independent
 decisions. The historical local portal deadline remains unresolved.
+
+## T25 first-passkey evidence
+
+The [T25 record](t25-first-passkey-enrollment-verification.md) maps the SQL
+HTTP tests, race inventory and bilingual production-binary journeys. Inspect
+`sql-action-decisions.json` and both maintenance entries in
+`sql-session-evidence.json` from the same tested revision. Require complete
+teardown and the integration and race aggregates. Automated Chromium coverage
+cannot close independent GATE03, upstream C01 or production criteria.

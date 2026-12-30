@@ -36,6 +36,7 @@ import (
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/username"
 )
@@ -117,6 +118,7 @@ type Service struct {
 	policy         accountpolicy.Policy
 	firstProofs    FirstPasskeyProofs
 	sqlGrants      session.ActionGrantAuthority
+	sqlNotices     *securitynotice.Writer
 	firstSessions  SessionReader
 	firstUsernames *username.Store
 	bindEmail      contactproof.EmailBinder

@@ -199,6 +199,15 @@ ordinary password-only account, but only preauthentication where MFA is required
 Multi-factor loss without sufficient surviving evidence is deliberate lockout,
 not permission for support to invent a fallback.
 
+## Ordinary first passkey
+
+[T25](t25-first-passkey-enrollment-verification.md) admits a live ordinary
+password account with zero stored keys through the specific fresh password
+and verified-contact proof only when independent MFA is absent. An eligible
+MFA-required account uses fresh TOTP Step-up. Both require actual UP/UV on the
+new key, a clear repair barrier and complete resulting-state checks. Neither
+path admits privileged, recovery or preauthentication authority.
+
 ## Contact Provenance and Cooldown
 
 Store contact association/verification IDs, original association and verified UTC

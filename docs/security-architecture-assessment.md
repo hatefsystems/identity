@@ -131,3 +131,11 @@ Its positive reset requires current primary SQL and full-policy authentication;
 old sources, required-MFA preauth, alternative management and category changes
 cannot clear it. Consumer grant/writer activation, external notification and
 independent security review remain future acceptance work.
+
+## T25 ordinary enrollment
+
+The [ordinary first-key decision](t25-first-passkey-enrollment-verification.md)
+uses the T22A SQL reservation, T23A barrier and T41A paired writer. A fresh
+password and verified contact cannot replace configured MFA. Credential
+inventory, transports and UV prove no hardware provenance or backup independence.
+Independent review of the combined source and CP03 controls remains separate.

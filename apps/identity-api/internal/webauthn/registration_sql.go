@@ -3,8 +3,11 @@ package webauthn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -16,7 +19,10 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/password"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -25,7 +31,8 @@ import (
 const ordinaryRegistrationFlow = "ordinary_registration"
 
 // SetSQLRegistrationGrants installs the ordinary SQL action transaction contract.
-func (s *Service) SetSQLRegistrationGrants(grants session.ActionGrantAuthority) {
+func (s *Service) SetSQLRegistrationGrants(grants session.ActionGrantAuthority, notices *securitynotice.Writer) {
+	s.sqlNotices = notices
 	s.sqlGrants = grants
 }
 
@@ -52,7 +59,7 @@ func sqlRegistrationError(err error) error {
 func (s *Service) BeginSQLRegistration(ctx context.Context, sess session.Session, name string, auth RegistrationAuthorization) (*protocol.CredentialCreation, time.Time, error) {
 	store, ok := s.challenges.(*SQLChallenges)
 	proof := dpop.ProofFromContext(ctx)
-	if !ok || store.Admission == nil || proof == nil || s.sqlGrants.Consume == nil || s.sqlGrants.Validate == nil ||
+	if !ok || store.Admission == nil || s.sqlNotices == nil || proof == nil || s.sqlGrants.Consume == nil || s.sqlGrants.Validate == nil ||
 		sess.SQLSource() == uuid.Nil || proof.JKT != sess.DPoPJKT || (auth.SQLToken == "") == (auth.Proof == "") || auth.Proof != "" && s.firstProofs == nil {
 		return nil, time.Time{}, ErrRegistrationUnauthorized
 	}
@@ -84,7 +91,13 @@ func (s *Service) BeginSQLRegistration(ctx context.Context, sess session.Session
 		if err != nil {
 			return err
 		}
-		if err := state.CheckResulting(); err != nil {
+		// Check the proposed state without treating a disabled password route
+		// as an absent verifier. Finish counts only a verified credential.
+		proposed := state
+		if state.StoredKeys == 0 {
+			proposed.Passkeys++
+		}
+		if err := proposed.CheckResulting(); err != nil {
 			return err
 		}
 		rows, err := q.ListWebauthnCredentialsByUser(ctx, account)
@@ -93,6 +106,9 @@ func (s *Service) BeginSQLRegistration(ctx context.Context, sess session.Session
 		}
 		first := len(rows) == 0
 		if first {
+			if u.PasswordHash == nil || !password.SupportedHash(*u.PasswordHash) {
+				return ErrRegistrationUnauthorized
+			}
 			// Account serialization makes this check a single live first-key slot.
 			var pending bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM session_auth.attempt WHERE account=$1 AND flow='ordinary_registration'
@@ -121,6 +137,9 @@ func (s *Service) BeginSQLRegistration(ctx context.Context, sess session.Session
 			if err != nil {
 				return err
 			}
+			if !registrationGrantAllowed(first, grant.Method, state) {
+				return ErrRegistrationUnauthorized
+			}
 			binding.Grant = &grant
 			deadline = session.ActionDeadline(sess, deadline, grant.Deadline)
 		}
@@ -148,6 +167,10 @@ func (s *Service) BeginSQLRegistration(ctx context.Context, sess session.Session
 			deadline = session.ActionDeadline(sess, deadline, provider.Expires)
 		}
 		deadline = deadline.UTC().Truncate(time.Microsecond)
+		if first {
+			// Match the browser's exclusive millisecond bound. Never round up.
+			deadline = deadline.Truncate(time.Millisecond)
+		}
 		provider.Expires = deadline
 		binding.Pending = PendingChallenge{AuthVersion: u.AuthVersion, Session: *provider, UserRef: account, SessionID: sess.ID,
 			Flow: FlowRegistration, DPoPJKT: sess.DPoPJKT, Name: name, Expires: deadline}
@@ -191,13 +214,42 @@ func (s *Service) BeginSQLRegistration(ctx context.Context, sess session.Session
 	return creation, deadline, nil
 }
 
+func registrationGrantAllowed(first bool, method string, state accountpolicy.ManagementState) bool {
+	switch method {
+	case session.ActionGrantTOTP:
+		return state.MFARequired && state.TOTP
+	case session.ActionGrantUV:
+		return !first && state.Passkeys > 0
+	default:
+		return false
+	}
+}
+
+// Pin the outer credential identity to the ID inside the attestation. The
+// library still verifies the complete ceremony against the frozen session.
+func validRegistrationResponse(parsed *protocol.ParsedCredentialCreationData, rpID string, origins []string) bool {
+	client := parsed.Response.CollectedClientData
+	data := parsed.Response.AttestationObject.AuthData
+	hash := sha256.Sum256([]byte(rpID))
+	return client.Type == protocol.CreateCeremony && !client.CrossOrigin && client.TopOrigin == "" &&
+		slices.Contains(origins, client.Origin) && bytes.Equal(data.RPIDHash, hash[:]) &&
+		data.Flags.HasUserPresent() && data.Flags.HasUserVerified() &&
+		(!data.Flags.HasBackupState() || data.Flags.HasBackupEligible()) &&
+		len(parsed.RawID) > 0 && len(parsed.RawID) <= 1024 && parsed.ID == base64.RawURLEncoding.EncodeToString(parsed.RawID) &&
+		bytes.Equal(parsed.RawID, data.AttData.CredentialID)
+}
+
 func (s *Service) registrationBinding(ctx context.Context, tx pgx.Tx, sess session.Session, src db.SessionAuthAttempt, challenge string) (sqlRegistrationBinding, error) {
 	var binding sqlRegistrationBinding
 	if src.Flow != ordinaryRegistrationFlow || json.Unmarshal(src.Binding, &binding) != nil || (binding.Grant == nil) == (binding.Proof == nil) {
 		return binding, ErrRegistrationUnauthorized
 	}
 	pc, err := readActionChallenge(src, sess, challenge, FlowRegistration, "")
-	if err != nil || pc.Session.UserVerification != protocol.VerificationRequired || !pc.Session.Expires.Equal(pc.Expires) {
+	key, keyErr := session.DecodeThumbprint(sess.DPoPJKT)
+	digest, digestErr := challengeDigest(challenge)
+	if err != nil || keyErr != nil || digestErr != nil || !bytes.Equal(src.Key, key) || !bytes.Equal(src.ChallengeHash, digest) ||
+		pc.Session.RelyingPartyID != s.wa.Config.RPID || len(pc.Session.UserID) != userHandleByteLen ||
+		pc.Session.UserVerification != protocol.VerificationRequired || !pc.Session.Expires.Equal(pc.Expires) {
 		return binding, ErrRegistrationUnauthorized
 	}
 	if binding.Grant != nil {
@@ -213,9 +265,9 @@ func (s *Service) registrationBinding(ctx context.Context, tx pgx.Tx, sess sessi
 }
 
 // FinishSQLRegistration reserves, verifies and commits the exact pending attestation.
-func (s *Service) FinishSQLRegistration(ctx context.Context, sess session.Session, body []byte) (db.WebauthnCredential, error) {
+func (s *Service) FinishSQLRegistration(ctx context.Context, sess session.Session, body []byte, locale notification.Locale) (db.WebauthnCredential, error) {
 	store, ok := s.challenges.(*SQLChallenges)
-	if !ok || store.Admission == nil || s.sqlGrants.Validate == nil || sess.SQLSource() == uuid.Nil || challengeDPoPJKT(ctx) != sess.DPoPJKT {
+	if !ok || store.Admission == nil || s.sqlNotices == nil || s.sqlGrants.Validate == nil || sess.SQLSource() == uuid.Nil || challengeDPoPJKT(ctx) != sess.DPoPJKT {
 		return db.WebauthnCredential{}, ErrRegistrationUnauthorized
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(body)
@@ -267,6 +319,9 @@ func (s *Service) FinishSQLRegistration(ctx context.Context, sess session.Sessio
 	if err != nil {
 		return db.WebauthnCredential{}, sqlRegistrationError(err)
 	}
+	if !validRegistrationResponse(parsed, s.wa.Config.RPID, s.wa.Config.RPOrigins) {
+		return db.WebauthnCredential{}, ErrVerification
+	}
 	pc := binding.Pending
 	u, err := s.users.GetUserByID(ctx, pc.UserRef)
 	if err != nil || u.AuthVersion != sess.AuthVersion {
@@ -310,11 +365,16 @@ func (s *Service) FinishSQLRegistration(ctx context.Context, sess session.Sessio
 		if err != nil {
 			return err
 		}
-		if binding.First != (state.StoredKeys == 0) {
+		if binding.First != (state.StoredKeys == 0) ||
+			binding.First && (live.PasswordHash == nil || !password.SupportedHash(*live.PasswordHash)) ||
+			binding.Grant != nil && !registrationGrantAllowed(binding.First, binding.Grant.Method, state) {
 			return ErrRegistrationUnauthorized
 		}
 		state.Passkeys++
 		if err := state.CheckResulting(); err != nil {
+			return err
+		}
+		if err := session.RecheckActionTx(ctx, tx, sess); err != nil {
 			return err
 		}
 		if len(live.WebauthnUserHandle) == 0 && binding.First {
@@ -340,7 +400,12 @@ func (s *Service) FinishSQLRegistration(ctx context.Context, sess session.Sessio
 		if updated.AuthVersion != live.AuthVersion+1 || updated.LifecycleRevision != live.LifecycleRevision {
 			return audit.ErrSecurityIntent
 		}
-		if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), live.ID, live.ID, "passkey", updated.AuthVersion, map[string]string{"operation": "added"}); err != nil {
+		writer := *s.sqlNotices
+		writer.AuditSubject = audit.SecurityIntentSubject(ctx)
+		if _, err := writer.Record(ctx, tx, securitynotice.Change{
+			Subject: live.ID, Actor: live.ID, Category: "passkey", Revision: updated.AuthVersion,
+			Metadata: map[string]string{"operation": "added"}, Locale: locale,
+		}); err != nil {
 			return err
 		}
 		return session.CheckDecisionDeadlineTx(ctx, tx, session.ActionDeadline(sess, locked.Deadline.Time))

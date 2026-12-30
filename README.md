@@ -97,6 +97,7 @@ scope; no documented prerequisite is completed merely because its design exists.
 | [T23 Resulting-State Security](docs/t23-resulting-state-verification.md)          | Transactional factor and verified-contact protection, writer coverage and acceptance evidence. |
 | [T23A Repair Barrier Verification](docs/t23a-repair-barrier-verification.md) | Durable one-repair barrier, fresh full-policy login and CP04 evidence. |
 | [T24 Password Management Verification](docs/t24-password-management-verification.md) | Scoped password changes, transactional notices and reconciliation. |
+| [T25 First-Passkey Enrollment Verification](docs/t25-first-passkey-enrollment-verification.md) | Ordinary enrollment, verified UV, paired notices and browser evidence. |
 | [Pre-launch Development Authorization](docs/pre-launch-development-authorization.md) | Standing development scope and the T24 owner decision. |
 | [T41A Verified-Destination Notifications](docs/t41a-notification-foundation.md)   | Architecture assessment, required owner decisions and verification plan; runtime implementation blocked. |
 | [T41B Audit Attribution](docs/t41b-audit-attribution.md) | T41B-C01 complete: nullable attribution, transactional writer coverage and final source-bound verification; production activation gates remain. |

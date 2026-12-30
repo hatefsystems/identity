@@ -66,7 +66,11 @@ beforeEach(() => {
 });
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
 
-async function fixture(tail: () => Promise<Response> = async () => json(credential, 201), lifetime = 120000) {
+async function fixture(
+  tail: () => Promise<Response> = async () =>
+    json(credential, 201, { 'X-Identity-Auth-Invalidated': 'true' }),
+  lifetime = 120000
+) {
   const expires_at = new Date(Date.now() + lifetime).toISOString();
   const challenge = { challenge: 'fixture-challenge', expires_at };
   const proof = { action_proof: 'fixture-proof', expires_at };
@@ -244,10 +248,16 @@ it.each(['start', 'finish'] as const)('allows exactly one strictly identified pr
     await earn(api);
     if (phase === 'start') fetcher.mockReset().mockResolvedValueOnce(nonce())
       .mockResolvedValueOnce(json(options(new Date(Date.now() + 60000).toISOString())))
-      .mockImplementation(async () => json(credential, 201));
+      .mockImplementation(async () =>
+        json(credential, 201, { 'X-Identity-Auth-Invalidated': 'true' })
+      );
     await api.startFirstPasskey('Device', signal());
     await api.createFirstPasskey(signal());
-    if (phase === 'finish') fetcher.mockReset().mockResolvedValueOnce(nonce()).mockResolvedValueOnce(json(credential, 201));
+    if (phase === 'finish')
+      fetcher
+        .mockReset()
+        .mockResolvedValueOnce(nonce())
+        .mockResolvedValueOnce(json(credential, 201, { 'X-Identity-Auth-Invalidated': 'true' }));
     await api.finishFirstPasskey(signal());
     const [first, second] = fetcher.mock.calls;
     expect(first[1].body).toBe(second[1].body);
@@ -282,24 +292,46 @@ it.each([
 });
 
 it.each([
+  ['missing invalidation', credential, 201],
+  ['extra field', { ...credential, private: 'unexpected' }, 201],
+  ['inconsistent backup flags', { ...credential, backup_state: true }, 201],
   ['missing UV', { ...credential, user_verified: undefined }, 201],
   ['false UV', { ...credential, user_verified: false }, 201],
   ['untruthful UV', { ...credential, user_verified: 'true' }, 201],
   ['wrong status', credential, 200],
   ['missing credential', {}, 201],
-] as const)('treats %s first finish success as uncertain, never native/attestation retry permission', async (_case, body, status) => {
-  const { api, fetcher } = await fixture(async () => json(body, status));
-  try {
-    await ready(api);
-    await api.createFirstPasskey(signal());
-    api.onSecurityChange = jest.fn();
-    await expect(api.finishFirstPasskey(signal())).rejects.toMatchObject({ phase: 'finish', code: 'invalid_response', uncertain: true, credentialMayHaveBeenSaved: true });
-    expect(api.onSecurityChange).not.toHaveBeenCalled();
-    await expect(api.finishFirstPasskey(signal())).rejects.toMatchObject({ code: 'proof_required', uncertain: false });
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(fetcher).toHaveBeenCalledTimes(5);
-  } finally { api.dispose(); }
-});
+] as const)(
+  'treats %s first finish success as uncertain, never native/attestation retry permission',
+  async (_case, body, status) => {
+    const { api, fetcher } = await fixture(async () =>
+      json(
+        body,
+        status,
+        _case === 'missing invalidation' ? {} : { 'X-Identity-Auth-Invalidated': 'true' }
+      )
+    );
+    try {
+      await ready(api);
+      await api.createFirstPasskey(signal());
+      api.onSecurityChange = jest.fn();
+      await expect(api.finishFirstPasskey(signal())).rejects.toMatchObject({
+        phase: 'finish',
+        code: 'invalid_response',
+        uncertain: true,
+        credentialMayHaveBeenSaved: true,
+      });
+      expect(api.onSecurityChange).not.toHaveBeenCalled();
+      await expect(api.finishFirstPasskey(signal())).rejects.toMatchObject({
+        code: 'proof_required',
+        uncertain: false,
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledTimes(5);
+    } finally {
+      api.dispose();
+    }
+  }
+);
 
 it.each(['start', 'finish'] as const)('does not replay %s network uncertainty', async (phase) => {
   const { api, fetcher } = await fixture();
@@ -693,7 +725,7 @@ it('lets a strictly decoded first finish win concurrent session loss without reb
     await sent;
     await expect(api.keys(signal())).rejects.toMatchObject({ code: 'session_required' });
     getKey.mockRejectedValue(new PortalError('key_unavailable'));
-    finish(json(credential, 201));
+    finish(json(credential, 201, { 'X-Identity-Auth-Invalidated': 'true' }));
     expect(await pending).toEqual(credential);
     expect(api.onSecurityChange).toHaveBeenCalledWith('passkeyAdded');
     expect(api.profile).toBeUndefined();

@@ -1490,6 +1490,8 @@ async function passkeyManagement(browser, harness, evidence, contexts) {
   const created = operationResponse(page, '/api/v1/auth/webauthn/register/verify', 'POST');
   const createdBody = harness.captureJSON('/api/v1/auth/webauthn/register/verify', 'POST', 201);
   await stepUp(page, () => add.click());
+  await dialog.getByRole('button', { name: localizedText('Create on authenticator'), exact: true }).click();
+  await dialog.getByRole('button', { name: localizedText('Save passkey to account'), exact: true }).click();
   const createResponse = await created;
   assert.equal(createResponse.status(), 201);
   assert.equal((await createResponse.allHeaders())['x-identity-auth-invalidated'], 'true');

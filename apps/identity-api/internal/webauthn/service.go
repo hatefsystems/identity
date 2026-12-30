@@ -1025,6 +1025,9 @@ type CredentialPolicy struct {
 // ListCredentialsWithPolicy projects the same resulting-state check as deletion.
 // A later delete must recheck policy under its own locks and captured authority.
 func (s *Service) ListCredentialsWithPolicy(ctx context.Context, userID uuid.UUID) ([]CredentialPolicy, error) {
+	if store, ok := s.challenges.(*SQLChallenges); ok {
+		return s.listSQLCredentials(ctx, store, userID)
+	}
 	out := make([]CredentialPolicy, 0)
 	err := s.runAccountPolicyTx(ctx, userID, false, func(_ UserStore, creds CredentialStore, tx pgx.Tx, _ db.User, state accountpolicy.ManagementState) error {
 		rows, err := creds.ListWebauthnCredentialsByUser(ctx, userID)

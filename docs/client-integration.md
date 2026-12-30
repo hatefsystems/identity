@@ -255,8 +255,17 @@ fresh-proof/JTI retry of the same logical request; native work is never repeated
 `409 enrollment_in_progress` and `Retry-After` are feedback, not retry scheduling.
 The server spends a proof once before publishing options and retains account-wide
 exclusion until the original deadline. Cancellation, refusal, response loss or
-uncertainty do not refund it or release the slot early. No new portal UI, password/
-OTP dialog, provider, preference, dashboard or login journey is implemented here.
+uncertainty do not refund it or release the slot early.
+
+On the security page a configured password exposes the dedicated dialog without
+claiming eligibility. The server chooses the verified destination. Accounts with
+required TOTP use the stronger Add passkey path. Both paths require separate
+native and save actions. A false platform probe leaves USB and hybrid available.
+Only finish may send the notification locale hint for this ceremony. Require
+`X-Identity-Auth-Invalidated: true` alongside the strict credential response.
+After an uncertain finish, use Refresh passkeys (GET only) or sign in again
+and inspect current inventory. A list cannot prove which request saved a key.
+See [T25](t25-first-passkey-enrollment-verification.md).
 
 ### Contact Ownership Is Not Sign-In
 

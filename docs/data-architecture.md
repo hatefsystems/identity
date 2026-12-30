@@ -759,6 +759,15 @@ fence session, preauthentication and user-token authority. The operator, exact
 membership change, scoped context, and audit and notification intents share one
 transaction. See the [role transaction and lock order](security-testing-and-readiness.md#t17-operator-attribution-and-role-fence).
 
+### Ordinary SQL registration
+
+[T25](t25-first-passkey-enrollment-verification.md) uses the existing
+`session_auth.attempt` row for the first slot, spent-source reference,
+candidate handle, label and single reservation. A committed reservation is
+non-reusable even if verification fails. Existing retention bounds apply.
+Only successful finalization writes an account handle, credential, version
+cutoff, event origin and linked notice. No new schema or role grants apply.
+
 ## 3. Redis Session & OTP Storage Layout
 
 The following inventory is **current authority-bearing Redis**, not the planned
