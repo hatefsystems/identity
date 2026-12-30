@@ -288,7 +288,15 @@ retrieval endpoint. The sole pre-handler DPoP nonce retry above remains distinct
 
 T27 manages primary email and phone through the normal authenticated cookie,
 exact Origin, DPoP/JKT and session-intent boundary. It does not change registration,
-backup contacts, login/recovery, notifications or the T38 management UI.
+backup contacts, login/recovery, provider activation or the T38 management UI.
+
+[T27](t27-contact-management-verification.md) pairs each committed association
+change or first independent verification with one mandatory security notice
+outcome. The companion verification on add or replace is audit-only. A notice
+can target only the unchanged, independently evidenced opposite channel.
+`X-Hatef-Notification-Locale` on verify or DELETE selects presentation only.
+The SQL decision, not delivery, determines success. A failed required notice
+write rolls back the decision; a suppressed notice is a persisted outcome.
 
 | Operation                                                     | Exact request / authority                                                                                      | Successful response                                                                                             |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -321,7 +329,7 @@ contacts and separately verified new destinations cannot authorize modification.
 
 The contact manager owns the deciding READ COMMITTED transaction under the current
 username guard, account mutex and user-row lock. Start spends the matching SQL
-proof once or freezes the already-spent strong grant; it changes no contact,
+proof or strong grant once and freezes the decision; it changes no contact,
 auth version or lifecycle revision. Pending state encrypts the exact destination
 with account/attempt/target/authorization binding and stores only digest handles.
 Post-commit sending reserves shared quotas, then immediately rechecks the exact
@@ -354,8 +362,8 @@ cannot supply registration origin. See [current contact evidence](data-architect
 
 **Temporary email-removal gate:** removing a present primary email returns
 `409 {error:"email_removal_unavailable"}`, including when verified phone, username
-or a backup address exists. T28 alternative recovery identification and T41
-email-absent notification/deletion/reclaim compatibility are not implemented by
+or a backup address exists. Only T41C can retire the gate. Alternative recovery
+identification and email-absent notification/deletion/reclaim readiness are not established by
 T27. This is an operation refusal, not a mandatory-email schema/shared invariant
 or bypass switch: existing email-absent accounts and authorized absent-email
 removal remain supported.
@@ -363,8 +371,9 @@ removal remain supported.
 Known start/no-op commits use `session.OutcomeCommitted`; security changes use
 `session.SecurityChangeCommitted`. Unknown dispatch/activation/commit returns
 bounded `503 {error:"outcome_unknown"}` without tentative handle, evidence,
-success audit or replacement session. SQL rollback restores SQL changes, not
-spent Redis authority. No automatic retry, refund, resume receipt or reconciliation
+success signal or replacement session. SQL rollback restores transactional
+changes, not independently durable ownership claims or charges. No automatic
+retry, refund, resume receipt or reconciliation
 endpoint exists; recovery is explicit fresh login/current-state inspection or a
 freshly authorized new start. A definitive relay or gateway rejection is
 `503 {error:"send_failed"}` and does not return a handle. Successful submission

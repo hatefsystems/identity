@@ -756,7 +756,18 @@ func TestT22AMaintenanceUnknownCommitIntegration(t *testing.T) {
 				if json.Unmarshal(r.Body.Bytes(), &envelope) != nil || len(envelope) != 1 || envelope["error"] != "outcome_unknown" {
 					t.Fatal("unknown commit disclosed tentative state")
 				}
-				f.stateVersion(t, a, mutation && committed)
+				u := f.stateVersion(t, a, mutation && committed)
+				if strings.HasPrefix(operation, "contact ") {
+					channel, change := "email", ""
+					if mutation && committed {
+						change = "replaced"
+						if operation == "contact remove" {
+							channel, change = "mobile", "removed"
+						}
+					}
+					f.checkT27Intents(t, u, channel, change, "no_admitted_route")
+					requireLoginNoCookie(t, r)
+				}
 				if !mutation {
 					var count int
 					var query string

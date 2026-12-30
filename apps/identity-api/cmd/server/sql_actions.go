@@ -137,7 +137,7 @@ func configureSQLActionProofs(ctx context.Context, env string, primary session.P
 		deps.AccountDeletionProofs = dp
 	}
 	manager, cp, err := buildContactMaintenanceForPrimary(env, primary.Pool, admission, nil, &primary, deps.SQLSessions.Login.Authority,
-		session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}, sms, policy)
+		session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}, sms, policy, notices)
 	if err != nil {
 		return err
 	}

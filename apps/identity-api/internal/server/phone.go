@@ -17,6 +17,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactmanager"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
 )
@@ -31,8 +32,8 @@ const contactRemovalAction = "contact_remove"
 type ContactManager interface {
 	Preflight(target, value, sourceIP string) (string, error)
 	Start(context.Context, session.Session, string, string, contactmanager.Authorization, string) (contactmanager.StartResult, error)
-	Finish(context.Context, session.Session, string, string, string) (bool, error)
-	Remove(context.Context, session.Session, string, contactmanager.Authorization) (bool, error)
+	Finish(context.Context, session.Session, string, string, string, ...notification.Locale) (bool, error)
+	Remove(context.Context, session.Session, string, contactmanager.Authorization, ...notification.Locale) (bool, error)
 	Read(context.Context, session.Session) (contactmanager.Contacts, error)
 }
 
@@ -229,7 +230,8 @@ func (s *Server) handleContactFinish(target string) http.HandlerFunc {
 			writeContactError(w, contactmanager.ErrInvalid)
 			return
 		}
-		changed, err := s.deps.Contacts.Finish(r.Context(), sess, target, values["verification_id"], values["code"])
+		changed, err := s.deps.Contacts.Finish(r.Context(), sess, target, values["verification_id"], values["code"],
+			notification.RequestLocale(r.Header.Values(notification.LocaleHeader)))
 		if err != nil {
 			writeContactError(w, err)
 			return
@@ -265,7 +267,8 @@ func (s *Server) handleContactRemove(target string) http.HandlerFunc {
 			writeContactError(w, err)
 			return
 		}
-		changed, err := s.deps.Contacts.Remove(r.Context(), sess, target, auth)
+		changed, err := s.deps.Contacts.Remove(r.Context(), sess, target, auth,
+			notification.RequestLocale(r.Header.Values(notification.LocaleHeader)))
 		if err != nil {
 			writeContactError(w, err)
 			return

@@ -278,6 +278,22 @@ contact maintenance responses remain purpose-bound; they never update login stat
 start private bootstrap, or enter the portal. A retired pending handle or cookie
 requires a new explicit sign-in; there is no compatibility exchange.
 
+### Primary Contact Maintenance (T27)
+
+Use the [contact API](api-design.md#primary-contact-maintenance-t27) in an
+ordinary authenticated session. Treat a JSON `null` as absent, not unverified.
+Send exactly one Step-up or scoped action proof at start or removal. Never
+send either at ownership completion. Keep the handle, six digits and original
+deadline transient; never submit a destination at completion. Discard the
+old handle after a replacement start. Do not fall back to another mechanism.
+
+After committed invalidation, sign in afresh. An authorized absent removal
+does not invalidate the session. Present email removal returns 409
+`email_removal_unavailable`, not a prompt to try another factor. On a lost
+response or 503 `outcome_unknown`, discard tentative state, do not replay,
+and inspect `GET /api/v1/users/me/contacts` with fresh authority. A delivered
+code is not evidence of a committed change. T38C owns the UI and accessibility.
+
 ### Finish Sign-In With the Enrolled Authenticator
 
 The sign-in response `mfa_required` carries a private handle and its original

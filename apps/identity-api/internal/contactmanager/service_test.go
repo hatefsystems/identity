@@ -19,6 +19,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
@@ -246,7 +247,53 @@ func TestErrorCategoriesAndDisabledReadDependencies(t *testing.T) {
 			t.Fatal("private diagnostics exposed")
 		}
 	}
-	if _, err := New(Deps{DB: &unavailableDB{}, Queries: db.New(nil), Sessions: &testSessions{}, Cipher: testCipher(t)}); err != nil {
+	deps := Deps{DB: &unavailableDB{}, Queries: db.New(nil), Sessions: &testSessions{}, Cipher: testCipher(t)}
+	for _, writer := range []*securitynotice.Writer{nil, {ContactKey: deps.Cipher}, {PolicyRevision: 1}} {
+		deps.Notices = writer
+		if _, err := New(deps); !errors.Is(err, ErrUnavailable) {
+			t.Fatal("incomplete mandatory notice writer admitted")
+		}
+	}
+	deps.Notices = &securitynotice.Writer{PolicyRevision: 1, ContactKey: deps.Cipher}
+	if _, err := New(deps); err != nil {
 		t.Fatal("provider-free read/remove requires an index key")
+	}
+}
+
+func TestT27OwnershipOperation(t *testing.T) {
+	s := Service{deps: Deps{Cipher: testCipher(t)}}
+	for _, target := range []string{contactproof.Email, contactproof.Phone} {
+		t.Run(target, func(t *testing.T) {
+			current, next := "existing@example.invalid", "next@example.invalid"
+			var u db.User
+			if target == contactproof.Email {
+				u.Email = &current
+			} else {
+				current, next = "+989120000001", "+989120000002"
+				var err error
+				u.PhoneEncrypted, err = s.deps.Cipher.Encrypt(t.Context(), []byte(current))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The index alone proves neither equality nor a change of value.
+				u.PhoneBlindIndex = new("different-index-version")
+			}
+			evidence := &contactproof.Evidence{Channel: target, Destination: current}
+			for _, tc := range []struct {
+				user              db.User
+				prior             *contactproof.Evidence
+				destination, want string
+			}{
+				{db.User{}, nil, next, "added"}, {u, nil, next, "replaced"}, {u, evidence, next, "replaced"},
+				{u, nil, current, "verified"}, {u, evidence, current, ""},
+			} {
+				if op, err := s.ownershipOperation(t.Context(), tc.user, target, tc.destination, tc.prior); err != nil || op != tc.want {
+					t.Fatalf("operation = %q, want %q: %v", op, tc.want, err)
+				}
+			}
+		})
+	}
+	if _, err := s.ownershipOperation(t.Context(), db.User{PhoneEncrypted: []byte("invalid")}, contactproof.Phone, "+989120000003", nil); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("unknown association treated as absent or replaced")
 	}
 }

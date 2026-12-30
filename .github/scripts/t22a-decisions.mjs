@@ -29,12 +29,21 @@ const expected = [
   'TestT22AUVPasswordActionsIntegration',
   'TestT24SQLHashTimeAuthorityIntegration', 'TestT24PasswordSavedCodeLifecycleIntegration',
   'TestT25FirstEnrollmentIntegration', 'TestT25FirstDecisionIntegration', 'TestT25FirstSlotIntegration',
+  'TestT27ContactTransitionsIntegration',
+  'TestT27ContentionWritersIntegration',
+  'TestT27ContentionDependenciesIntegration',
+  'TestT27OwnershipDecisionRollbackIntegration',
+  'TestT27RemovalNoticeRollbackIntegration',
+  'TestT27ScopedAuthorityAndAmbiguousSubmissionIntegration',
+  'TestT27SupersessionIntegration',
 ];
-let cleanup;
-try {
+async function runDecisions(selector) {
   const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));
   const args = ['-C', backend, 'test', '-json', '-race', '-tags=integration', '-count=1', '-timeout=6m',
-    '-run', '^Test(T22A|T25|T24SQLHashTimeAuthorityIntegration$|T24PasswordSavedCodeLifecycleIntegration$)', './internal/server'];
+    '-run',
+    selector,
+    './internal/server',
+  ];
   const child = spawn('go', args, {
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, GOTOOLCHAIN: 'local', CGO_ENABLED: '1',
@@ -52,6 +61,16 @@ try {
     if (event.Output) process.stdout.write(event.Output);
   }
   assert.equal((await finished)[0], 0);
+}
+
+let cleanup;
+try {
+  // The combined race suite exceeded six minutes locally. Keep the original
+  // group and its deadline intact, and serialize the contact group on the same services.
+  await runDecisions(
+    '^Test(T22A|T25|T24SQLHashTimeAuthorityIntegration$|T24PasswordSavedCodeLifecycleIntegration$)'
+  );
+  await runDecisions('^TestT27');
   assert.equal(outcomes.skip, 0);
   assert.equal(outcomes.fail, 0);
   assert.deepEqual([...tests].sort(), [...expected].sort(), 'Incomplete T22A race inventory');
