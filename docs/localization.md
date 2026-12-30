@@ -207,6 +207,14 @@ values, normalized request tuples and OAuth `error_description` are preserved
 unchanged; no external translation service is involved. A localized explanatory
 wrapper does not claim an unknown backend statement was verified or translated.
 
+## First-passkey enrollment
+
+Both locales use whole security messages for separate contact, options, native
+and save actions. The contact code stays LTR with exact ASCII digits and the
+label uses automatic direction. Locale changes grant no authority. Only the
+registration finish sends the notification locale hint in this flow. Mask
+private fields in browser evidence. Qualified Persian review remains open.
+
 ## Notification language and compatibility
 
 Only existing notification-producing operations accept the presentation header:

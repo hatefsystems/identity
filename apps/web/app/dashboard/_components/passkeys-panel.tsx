@@ -1,6 +1,8 @@
 'use client';
 
 import type { Message } from '../../../i18n/messages';
+import { FirstPasskeyDialog } from './first-passkey-dialog';
+import { useDisplayPreferences } from '../../../i18n/provider';
 import { useMessage } from '../../../i18n/use-message';
 
 import { useTranslations } from 'next-intl';
@@ -20,7 +22,11 @@ import { StepUpDialog } from './step-up-dialog';
 export function PasskeysPanel() {
   const t = useTranslations();
   const message = useMessage();
-  const { client, resumedAction } = usePortal();
+  const { client, resumedAction, profile } = usePortal();
+  const { locale } = useDisplayPreferences();
+  const [first, setFirst] = useState(false);
+  const [confirmation, setConfirmation] = useState<'native' | 'finish' | null>(null);
+  const proceed = useRef<(() => void) | null>(null);
   const [keys, setKeys] = useState<Passkey[] | null>(null);
   const [name, setName] = useState('');
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
@@ -155,6 +161,27 @@ export function PasskeysPanel() {
     }
   }
 
+  function confirmRegistration(stage: 'native' | 'finish', signal: AbortSignal) {
+    throwIfAborted(signal);
+    return new Promise<void>((resolve, reject) => {
+      function done() {
+        signal.removeEventListener('abort', abort);
+        proceed.current = null;
+        setConfirmation(null);
+      }
+      function abort() {
+        done();
+        reject(new PortalError('grant_expired'));
+      }
+      proceed.current = () => {
+        done();
+        resolve();
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      setConfirmation(stage);
+    });
+  }
+
   async function perform(grant: StepUpGrant, signal: AbortSignal) {
     const target = pinned.current;
     if (!target) return;
@@ -168,10 +195,32 @@ export function PasskeysPanel() {
       if (target.kind === 'add') {
         const options = await client.registerOptions(target.name, grant, signal);
         throwIfAborted(signal);
-        const attestation = await usePasskey(options, signal, true);
-        throwIfAborted(signal);
-        // Starting registration spends the grant, but only verify can add a key.
-        await client.registerVerify(attestation, signal, onSend);
+        const deadline = Math.min(
+          grant.deadline,
+          options.expires_at === undefined ? grant.deadline : Date.parse(String(options.expires_at))
+        );
+        if (!Number.isFinite(deadline) || deadline <= Date.now())
+          throw new PortalError('grant_expired');
+        const native = new AbortController();
+        const stop = () => native.abort();
+        signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(stop, deadline - Date.now());
+        try {
+          await confirmRegistration('native', native.signal);
+          if (Date.now() >= deadline) throw new PortalError('grant_expired');
+          const attestation = await usePasskey(options, native.signal, true);
+          await confirmRegistration('finish', native.signal);
+          if (Date.now() >= deadline) throw new PortalError('grant_expired');
+          throwIfAborted(native.signal);
+          await client.registerVerify(attestation, signal, onSend, locale);
+        } catch (failure) {
+          if (native.signal.aborted && !signal.aborted && !operation.sent)
+            throw new PortalError('grant_expired');
+          throw failure;
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        }
         throwIfAborted(signal);
         invalidateRead();
         setName('');
@@ -394,6 +443,30 @@ export function PasskeysPanel() {
           {t('security.passkeys.add')}
         </Button>
       </form>
+      {profile.password_configured && (
+        <Button
+          type="button"
+          className={controlClass}
+          variant="outline"
+          disabled={needsRefresh}
+          onClick={() => setFirst(true)}
+        >
+          {t('security.first.open')}
+        </Button>
+      )}
+      {first && (
+        <FirstPasskeyDialog
+          onClose={(uncertain) => {
+            setFirst(false);
+            if (uncertain) {
+              invalidateRead();
+              blocked.current = true;
+              setNeedsRefresh(true);
+              setStatus('');
+            }
+          }}
+        />
+      )}
       {action && (
         <StepUpDialog
           title={
@@ -420,10 +493,35 @@ export function PasskeysPanel() {
           )}
           onCancel={close}
           onAuthorized={perform}
+          verifiedStatus={
+            confirmation
+              ? {
+                  key:
+                    confirmation === 'native' ? 'security.first.devices' : 'security.first.review',
+                }
+              : undefined
+          }
+          verifiedContent={
+            confirmation && (
+              <Button
+                type="button"
+                key={confirmation}
+                ref={focusConfirmation}
+                className={controlClass}
+                onClick={() => proceed.current?.()}
+              >
+                {t(`security.first.${confirmation}`)}
+              </Button>
+            )
+          }
           intent={{ kind: 'passkey', action }}
           resumeMethod={resumeTotp ? 'totp' : undefined}
         />
       )}
     </Panel>
   );
+}
+
+function focusConfirmation(button: HTMLButtonElement | null) {
+  button?.focus();
 }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -26,12 +28,13 @@ const expected = [
   'TestT22ATOTPEarningLockIntegration',
   'TestT22AUVPasswordActionsIntegration',
   'TestT24SQLHashTimeAuthorityIntegration', 'TestT24PasswordSavedCodeLifecycleIntegration',
+  'TestT25FirstEnrollmentIntegration', 'TestT25FirstDecisionIntegration', 'TestT25FirstSlotIntegration',
 ];
 let cleanup;
 try {
   const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));
   const args = ['-C', backend, 'test', '-json', '-race', '-tags=integration', '-count=1', '-timeout=6m',
-    '-run', '^Test(T22A|T24SQLHashTimeAuthorityIntegration$|T24PasswordSavedCodeLifecycleIntegration$)', './internal/server'];
+    '-run', '^Test(T22A|T25|T24SQLHashTimeAuthorityIntegration$|T24PasswordSavedCodeLifecycleIntegration$)', './internal/server'];
   const child = spawn('go', args, {
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, GOTOOLCHAIN: 'local', CGO_ENABLED: '1',
@@ -64,3 +67,12 @@ try {
 }
 assertIdentity(await acceptanceIdentity(), before);
 console.log(JSON.stringify({ identity: before, toolchain, outcomes, tests: [...tests], cleanup }));
+// The preceding SQL browser step creates this directory for the existing upload.
+const evidenceDir = process.env.PORTAL_BROWSER_ARTIFACT_DIR ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_TEMP
+    ? resolve(process.env.RUNNER_TEMP, 'portal-browser-evidence')
+    : undefined);
+if (evidenceDir) {
+  await writeFile(resolve(evidenceDir, 'sql-action-decisions.json'),
+    JSON.stringify({ identity: before, outcomes, tests: [...tests], teardown: cleanup.completed }));
+}

@@ -138,8 +138,7 @@ this contract does not activate production SQL session authority.
 
 #### First Passkey On A Password Account (T25)
 
-This backend and typed-client contract adds no password/OTP dialog, dashboard
-wiring or bootstrap capability hint. Normal live session, exact Origin,
+The security page uses this contract without a bootstrap eligibility hint. Normal live session, exact Origin,
 DPoP/JKT, `X-Portal-Session`, strict bounded UTF-8 JSON and no-store protections
 remain required. Recovery-enrollment sessions cannot use it.
 
@@ -158,40 +157,31 @@ excludes fallback even when administrative HTTP is disabled. Contact-only login
 is insufficient, but the earning session need not have used password as its
 primary method. This ceremony does not depend on `LOGIN_ENABLED`.
 
-MFA-enabled or privileged accounts retain the stronger existing TOTP/UV Step-up
-path. Every zero-key ordinary start, including TOTP-authorized starts, requires
-actual verified user presence and user verification. Password/contact control
-never replaces independent MFA. Deletion/password-change/login proofs cannot
-authorize enrollment, and the first proof cannot add a second key.
+An ordinary password account with required independent MFA and no keys needs
+fresh eligible TOTP Step-up. UV Step-up requires a pre-existing eligible key.
+Privileged accounts stay under CP03. A new key never proves a previous factor.
+Neither start accepts mixed, duplicate, empty or inappropriate headers. Finish
+accepts neither start header. Request bodies are validated before consumption.
 
-Malformed bodies and mixed, duplicate or empty-present start headers are refused
-before consumption, with no fallback from one failed mechanism to another.
-One short locked SQL transaction spends the proof once. A known successful
-commit is required before publishing pending authority in Redis. No handle,
-credential or account-version write occurs at options. Native identity uses
-protected immutable username display for both names when present, independently
-of email and the cosmetic credential label. Genuinely all-null username storage
-may retain the opaque-handle label; unreadable/partial identity fails closed.
+In SQL action mode the primary transaction checks account, barrier, session,
+contact and factor policy, locks the first slot and atomically spends the exact
+authority with the pending attempt. Only confirmed commitment returns options.
+A competing live first slot yields `409 enrollment_in_progress`. The original
+exclusive deadline is bounded by session, authority and ceremony limits and
+rounded down to milliseconds for a first key. Both native names use the immutable
+username. Options freeze the normalized label and existing or candidate
+eight-byte handle without changing the account.
 
-First ceremonies retain the original proof or consumed-grant deadline, capped by
-session limits and the ceremony ceiling and rounded down to milliseconds.
-Redis atomically reserves an account-wide expiring exclusion slot and pending
-challenge. Competing starts return `409 enrollment_in_progress`. The slot is
-never replaced, released or refreshed, including after Take, cancellation,
-verification failure or success; it expires naturally at the original deadline.
-Different proofs can both be spent in a race but only one can issue options.
-There is no refund, claim/resume receipt or automatic retry after SQL/Redis
-uncertainty or response loss. Start uncertainty cannot mean a credential was
-saved; finish uncertainty can. Retry timing is feedback, not replay authority.
-
-Finish verifies the frozen exact ceremony and actual UP/UV, then rechecks live
-session/version, zero keys, contact/policy where applicable, current deadline
-after lock waiting and read-only live slot ownership. Handle assignment,
-globally unique credential insertion and one auth-version cutoff commit
-atomically. Lifecycle revision, username, password, MFA, roles and contacts are
-unchanged. Enrollment does not restamp the old session's authentication evidence.
-Confirmed success is decoded before private authority is discarded; malformed
-or non-UV success remains uncertain and never authorizes a retry.
+Finish reserves once before verifying the exact RP, origin, challenge, credential
+and actual UP/UV. The final transaction checks the reservation, source, current
+eligibility, resulting state and time after waits. It stores the handle if needed,
+one unique credential, one auth-version cutoff and a paired audit and notice
+outcome. `X-Hatef-Notification-Locale` is a presentation hint. Success requires
+`X-Identity-Auth-Invalidated: true` and issues no replacement session.
+Cancellation and ambiguous responses never refund a spend. An uncertain finish
+may have committed. Read current inventory via authorized `GET /api/v1/auth/webauthn/keys`,
+signing in again if necessary. See [T25 verification](t25-first-passkey-enrollment-verification.md)
+for the separate non-SQL slot behavior.
 
 #### Multi-Factor Authentication (TOTP) & SMS OTP
 

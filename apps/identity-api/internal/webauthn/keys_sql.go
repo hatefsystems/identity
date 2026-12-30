@@ -190,3 +190,41 @@ func removeSQLKeyTx(ctx context.Context, tx pgx.Tx, user db.User, id []byte) err
 	return audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), user.ID, user.ID,
 		"passkey", updated.AuthVersion, map[string]string{"operation": "removed"})
 }
+
+// Reconciliation reads current inventory only. It neither touches the session
+// nor reconstructs authority or proves which request created a credential.
+func (s *Service) listSQLCredentials(ctx context.Context, store *SQLChallenges, owner uuid.UUID) ([]CredentialPolicy, error) {
+	sess, ok := session.FromContext(ctx)
+	if !ok || store.Admission == nil || sess.SQLSource() == uuid.Nil || sess.UserID != owner.String() ||
+		sess.DPoPJKT == "" || challengeDPoPJKT(ctx) != sess.DPoPJKT {
+		return nil, session.ErrNoSession
+	}
+	var out []CredentialPolicy
+	err := store.Admission.Primary.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		guard, err := s.policy.ManagementGuard(ctx, tx)
+		if err != nil {
+			return err
+		}
+		user, err := store.lockAction(ctx, tx, sess)
+		if err != nil {
+			return err
+		}
+		state, err := s.policy.ReadManagement(ctx, tx, user, guard)
+		if err != nil {
+			return err
+		}
+		rows, err := db.New(tx).ListWebauthnCredentialsByUser(ctx, owner)
+		if err != nil {
+			return err
+		}
+		out = make([]CredentialPolicy, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, CredentialPolicy{WebauthnCredential: row, CanRemove: state.WithoutPasskey(row.ID).CheckResulting() == nil})
+		}
+		return session.RecheckActionTx(ctx, tx, sess)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

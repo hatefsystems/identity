@@ -105,9 +105,11 @@ func configureSQLActionProofs(ctx context.Context, env string, primary session.P
 	if pw != nil {
 		deps.PasswordChangeProofs, passwordProof = passwordChangeCeremony{service: pw}, pw
 	}
+	notices := &securitynotice.Writer{PolicyRevision: 1, ContactKey: deps.SQLSessions.Cipher}
+	deps.WebAuthn.SetSQLRegistrationGrants(session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}, notices)
 	deps.Passwords, err = passwordmanager.New(passwordmanager.Deps{Primary: &primary, Queries: db.New(primary.Pool),
 		Limiter: deps.SQLSessions.Login.Admission, Policy: policy, Proofs: passwordProof,
-		Notices: &securitynotice.Writer{PolicyRevision: 1, ContactKey: deps.SQLSessions.Cipher}})
+		Notices: notices})
 	if err != nil {
 		return err
 	}

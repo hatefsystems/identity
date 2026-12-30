@@ -221,7 +221,14 @@ export class PortalClient {
     // Only the notification-producing operations accept the presentation hint.
     if (
       notificationLocale !== undefined &&
-      (!((path === '/api/v1/users/me' && method === 'DELETE') || passwordMutation) || !isLocale(notificationLocale))
+      (!(
+        (path === '/api/v1/users/me' && method === 'DELETE') ||
+        passwordMutation ||
+        (path === '/api/v1/auth/webauthn/register/verify' &&
+          method === 'POST' &&
+          !options.anonymous)
+      ) ||
+        !isLocale(notificationLocale))
     )
       throw new PortalError('invalid_request');
     let idempotencyKey: string | undefined;
@@ -447,6 +454,11 @@ export class PortalClient {
             if (method === 'HEAD' && (this.#binding?.pin || this.#binding?.requireLogin))
               throw new PortalError('invalid_response');
           }
+          if (
+            securityTarget === 'passkeyAdded' &&
+            response.headers.get('X-Identity-Auth-Invalidated') !== 'true'
+          )
+            throw new PortalError('invalid_response');
           const result = decode(value, response.status);
           if (receivesPin) this.#capturePin(response, key);
           if (receivesPreauth) this.#preauthKeyID = keyID;
@@ -708,15 +720,20 @@ export class PortalClient {
     });
   }
 
-  finishFirstPasskey(signal: AbortSignal, onSend?: () => void) {
+  finishFirstPasskey(signal: AbortSignal, onSend?: () => void, notificationLocale?: Locale) {
     return this.firstPasskeyOperation('finish', signal, async (signal) => {
       const ceremony = this.#firstPasskey;
       this.#firstPasskey = undefined;
       if (!ceremony || ceremony.stage !== 'finish') throw new PortalError('proof_required');
       this.assertFirstPasskeyBinding(ceremony.binding);
-      return this.#sendRequest('/api/v1/auth/webauthn/register/verify', firstPasskeyResponse,
-        { method: 'POST', body: ceremony.attestation, signal, onSend,
-          firstPasskey: { binding: ceremony.binding } });
+      return this.#sendRequest('/api/v1/auth/webauthn/register/verify', firstPasskeyResponse, {
+        method: 'POST',
+        body: ceremony.attestation,
+        signal,
+        onSend,
+        notificationLocale,
+        firstPasskey: { binding: ceremony.binding },
+      });
     });
   }
 
@@ -834,8 +851,14 @@ export class PortalClient {
       signal,
     });
   }
-  registerVerify(attestation: unknown, signal: AbortSignal, onSend?: () => void) {
-    return this.request('/api/v1/auth/webauthn/register/verify', passkeyResponse, {
+  registerVerify(
+    attestation: unknown,
+    signal: AbortSignal,
+    onSend?: () => void,
+    notificationLocale?: Locale
+  ) {
+    return this.request('/api/v1/auth/webauthn/register/verify', firstPasskeyResponse, {
+      notificationLocale,
       method: 'POST',
       body: attestation,
       signal,

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
-import { maintenanceJourneys, passwordJourneys, sqlSessionActions } from './sql-session-actions.mjs';
+import { firstPasskeyJourneys, maintenanceJourneys, passwordJourneys, sqlSessionActions } from './sql-session-actions.mjs';
 import {
   browserFailure,
   guardBrowserFailures,
@@ -1027,7 +1027,8 @@ try {
   for (const locale of browserLocales) {
     const actions = await runMaintenance(locale, maintenanceJourneys, 1);
     const passwords = await runMaintenance(locale, passwordJourneys, 0);
-    maintenance.push({ ...actions, ...passwords, teardown: 'completed' });
+    const passkeys = await runMaintenance(locale, firstPasskeyJourneys, 0);
+    maintenance.push({ ...actions, ...passwords, ...passkeys, teardown: 'completed' });
   }
   assertIdentity(await acceptanceIdentity(), identity);
   const evidence = {

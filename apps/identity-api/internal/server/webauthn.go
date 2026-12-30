@@ -22,6 +22,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/clientip"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/identification"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/profile"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -273,7 +274,7 @@ func (s *Server) handleWebAuthnRegisterVerify() http.HandlerFunc {
 		var row db.WebauthnCredential
 		var err error
 		if current.SQLSource() != uuid.Nil {
-			row, err = s.deps.WebAuthn.FinishSQLRegistration(r.Context(), current, body)
+			row, err = s.deps.WebAuthn.FinishSQLRegistration(r.Context(), current, body, notification.RequestLocale(r.Header.Values(notification.LocaleHeader)))
 		} else {
 			row, err = s.deps.WebAuthn.FinishRegistration(r.Context(), userID, current.ID, body)
 		}

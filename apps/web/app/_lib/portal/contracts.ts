@@ -93,7 +93,29 @@ export function firstPasskeyAuthorityResponse(value: unknown, field: 'challenge'
 
 export function firstPasskeyResponse(value: unknown, status: number): PasskeyCredential {
   const result = passkeyResponse(value);
-  if (status !== 201 || result.user_verified !== true) throw new PortalError('invalid_response');
+  const item = record(value);
+  const allowed = [
+    'id',
+    'name',
+    'created_at',
+    'last_used_at',
+    'user_verified',
+    'backup_eligible',
+    'backup_state',
+    'aaguid',
+    'attestation_type',
+    'sign_count',
+  ];
+  if (
+    status !== 201 ||
+    !result.user_verified ||
+    (result.backup_state && !result.backup_eligible) ||
+    Object.keys(item).some((key) => !allowed.includes(key))
+  )
+    throw new PortalError('invalid_response');
+  if (item.sign_count !== undefined) integer(item.sign_count, 0xffffffff);
+  if (item.aaguid !== undefined) text(item.aaguid, 64);
+  if (item.attestation_type !== undefined) text(item.attestation_type, 128);
   return result;
 }
 

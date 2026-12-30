@@ -147,6 +147,7 @@ func (s *Server) registerSQLSessionRoutes() {
 		if s.deps.WebAuthn != nil {
 			actions.With(chargeChallenge).Post("/api/v1/auth/webauthn/register/generate-options", s.handleWebAuthnRegisterOptions())
 			actions.Post("/api/v1/auth/webauthn/register/verify", s.handleWebAuthnRegisterVerify())
+			actions.Get("/api/v1/auth/webauthn/keys", s.handleWebAuthnListKeys())
 			actions.Patch("/api/v1/auth/webauthn/keys/{id}", s.handleWebAuthnRenameKey())
 			actions.Delete("/api/v1/auth/webauthn/keys/{id}", s.handleWebAuthnDeleteKey())
 		}

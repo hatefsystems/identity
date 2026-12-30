@@ -827,6 +827,16 @@ describe('passkey and session management', () => {
       fireEvent.submit(screen.getByRole('form', { name: 'Rename passkey' }));
     } else fireEvent.click(screen.getByRole('button', { name: 'Remove My key' }));
     await verifyPasskey();
+    if (kind === 'add') await confirmCreation();
+  }
+
+  async function confirmCreation() {
+    const create = await screen.findByRole('button', { name: 'Create on authenticator' });
+    expect(api.registerVerify).not.toHaveBeenCalled();
+    fireEvent.click(create);
+    const save = await screen.findByRole('button', { name: 'Save passkey to account' });
+    expect(api.registerVerify).not.toHaveBeenCalled();
+    fireEvent.click(save);
   }
 
   it('validates names before verification and grants registration start only, not completion', async () => {
@@ -840,6 +850,7 @@ describe('passkey and session management', () => {
     fireEvent.change(input, { target: { value: ' New key ' } });
     fireEvent.submit(screen.getByRole('form', { name: 'Add passkey' }));
     await verifyPasskey();
+    await confirmCreation();
     await screen.findByText('Passkey added.');
     expect(api.registerOptions).toHaveBeenCalledWith(
       'New key',
@@ -849,7 +860,8 @@ describe('passkey and session management', () => {
     expect(api.registerVerify).toHaveBeenCalledWith(
       { response: 'adapted-credential' },
       expect.any(AbortSignal),
-      expect.any(Function)
+      expect.any(Function),
+      'en'
     );
     expect(api.stepUpVerify).toHaveBeenCalledTimes(1);
     expect(usePasskey).toHaveBeenLastCalledWith(
@@ -1058,7 +1070,7 @@ describe('passkey and session management', () => {
       const mutate =
         kind === 'add' ? api.registerVerify : kind === 'rename' ? api.renameKey : api.removeKey;
       mutate.mockImplementation((...args: unknown[]) => {
-        (args[args.length - 1] as () => void)();
+        (args[kind === 'add' ? 2 : args.length - 1] as () => void)();
         return pending.promise;
       });
       const initial = [firstKey, secondKey];

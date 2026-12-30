@@ -87,7 +87,7 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 	b.StepUp = &stepup.SQL{Admission: b.Login.Admission, Authority: b.Login.Authority, Keys: b.Login.MFA.Keys, Decrypt: b.Login.MFA.Decrypt, TTL: f.ttl, Passkeys: s.deps.WebAuthn}
 	policy := accountpolicy.Policy{PasswordLoginEnabled: true, Usernames: b.Login.Usernames, ContactCipher: f.cipher}
 	s.deps.WebAuthn.SetAccountPolicy(policy)
-	s.deps.WebAuthn.SetSQLRegistrationGrants(session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx})
+	s.deps.WebAuthn.SetSQLRegistrationGrants(session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}, &f.passwordNotices)
 	primary := b.Login.Admission.Primary
 	admission, err := contactadmission.New(primary, bytes.Repeat([]byte{0x46}, 32))
 	if err != nil {
@@ -101,7 +101,7 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sms, err := smsotp.NewContactDelivery(smsotp.Config{HashPepper: bytes.Repeat([]byte{9}, 32), GlobalPerDay: 10000}, users, f.cipher, phoneFakeIndexer{}, loginSMSCapture{f.delivery})
+	sms, err := smsotp.NewContactDelivery(smsotp.Config{FirstPasskeySender: loginSMSCapture{f.delivery}, HashPepper: bytes.Repeat([]byte{9}, 32), GlobalPerDay: 10000}, users, f.cipher, phoneFakeIndexer{}, loginSMSCapture{f.delivery})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,10 @@ func (f *t22aFixture) signIn(t *testing.T, credential string) t22aActor {
 		t.Fatal(err)
 	}
 	keys := &realPasswordFixture{realLoginFixture: f.realLoginFixture}
-	key := keys.authenticator(t, a)
+	var key *signupAuthenticator
+	if credential != "password_only" {
+		key = keys.authenticator(t, a)
+	}
 	var r *httptest.ResponseRecorder
 	if a.user.PasswordHash == nil {
 		r = sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/webauthn/login/generate-options", []byte("{}"), nil, "", false)
@@ -223,8 +226,12 @@ func (f *t22aFixture) signIn(t *testing.T, credential string) t22aActor {
 	if r.Code != 204 || len(r.Result().Cookies()) != 1 || sid == "" || r.Header().Get("X-Portal-Subject") != a.user.ID.String() {
 		t.Fatal("MFA completion", r.Code)
 	}
+	var keyPath string
+	if key != nil {
+		keyPath = "/api/v1/auth/webauthn/keys/" + base64.RawURLEncoding.EncodeToString(key.id)
+	}
 	return t22aActor{realLoginAccount: a, cookie: r.Result().Cookies()[0], sid: sid, loginCode: code, nextCode: next, key: key,
-		keyPath: "/api/v1/auth/webauthn/keys/" + base64.RawURLEncoding.EncodeToString(key.id)}
+		keyPath: keyPath}
 }
 
 func (f *t22aFixture) verify(t *testing.T, s *Server, a t22aActor, code string, purpose ...string) *httptest.ResponseRecorder {
