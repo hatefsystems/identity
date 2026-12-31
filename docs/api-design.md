@@ -300,7 +300,7 @@ write rolls back the decision; a suppressed notice is a persisted outcome.
 
 | Operation                                                     | Exact request / authority                                                                                      | Successful response                                                                                             |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/users/me/contacts`                               | Empty body/query; neither authority header                                                                     | `{email,phone}`; each is `null` or `{value,verified,verified_at}` from one snapshot                             |
+| `GET /api/v1/users/me/contacts`                               | Empty body/query; neither authority header                                                                     | `{email,phone}`; each is `null` or `{value,verified,verified_at,recovery_status,recovery_eligible_at}` from one locked decision                             |
 | `POST /api/v1/auth/action-proofs/contact-change/challenge`    | `{password,channel,target}`; `channel` is `email`/`sms`, `target` is `email`/`phone`; neither authority header | `202 {challenge,expires_at}` after one old-contact delivery attempt                                             |
 | `POST /api/v1/auth/action-proofs/contact-removal/challenge`   | Same fields, removal-only purpose; neither authority header                                                    | Same `202` shape; present-email removal is refused before avoidable password work/delivery                      |
 | Corresponding action-proof `/verify` routes                   | `{challenge,code}`; neither authority header                                                                   | `200 {action_proof,expires_at}` with the original deadline and frozen action/target                             |
@@ -356,9 +356,18 @@ stored destination, or advancing lifecycle revision. The same code cannot do eit
 again. A real primary-email value change advances lifecycle revision once and
 enqueues one metadata-only `email` update. Existing credentials, immutable identity,
 last evidenced primary contact and privileged/MFA protection remain preserved.
-Backup fields and timestamps alone are not survivors. Independent strong authority
-plus fresh exact ownership can repair missing or unreadable target evidence, but
-cannot supply registration origin. See [current contact evidence](data-architecture.md#current-contact-evidence-t14).
+Backup fields and timestamps alone are not survivors. Fresh ownership can repair a missing
+proof. Unreadable or substituted target evidence fails closed. Neither can
+supply registration origin.
+
+[T27A](t27a-contact-recovery-cooldown-verification.md) adds authenticated
+`recovery_status` values `unknown`, `cooling` and `eligible`. The UTC RFC3339
+`recovery_eligible_at` preserves up to six fractional digits and is null for
+unknown history. A verified contact can still be unknown. The projection
+is informational and carries no pending authority. A missing verified survivor
+returns 409 `last_verified_contact`. An ineligible survivor blocking removal
+or loss of the last eligible association returns 409 `last_recovery_contact`.
+Anonymous recovery keeps its indistinguishable start and invalid-code shapes. See [current contact evidence](data-architecture.md#current-contact-evidence-t14).
 
 **Temporary email-removal gate:** removing a present primary email returns
 `409 {error:"email_removal_unavailable"}`, including when verified phone, username

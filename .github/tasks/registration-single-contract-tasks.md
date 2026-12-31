@@ -1531,7 +1531,7 @@ separates the current decision, historical evidence, technical review and activa
 
 | Section                         | Requirement                                                                                                                                                                            |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T27A - Enforce Contact Recovery Provenance and Cooldown. Status: Planned.                                                                                                              |
+| ID/title                        | T27A - Enforce Contact Recovery Provenance and Cooldown. [Development implementation and CP04 review](../../docs/t27a-contact-recovery-cooldown-verification.md). Independent acceptance pending.                                                                                                              |
 | Objective                       | Prevent rapid attacker-added contact recovery and preserve the last recovery-eligible destination.                                                                                     |
 | Scope                           | Durable association/history/verification UTC, initial-registration exemption, absolute recovery_eligible_at, 24-hour cooldown and pending-authority fences.                            |
 | Explicit out of scope           | Unknown-as-eligible backfill, client/preference time, shortening existing deadline/budgets, mobile identifier or retiring T27's broader gate.                                          |

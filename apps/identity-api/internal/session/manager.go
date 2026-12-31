@@ -49,9 +49,12 @@ type ManagerConfig struct {
 // into a new session. UserID is required; the rest are best-effort audit
 // context sourced from the request.
 type IssueParams struct {
-	AuthVersion    int64
-	AuthVersionSet bool
-	Evidence       Evidence
+	// RecoverySessionID is the public SID allocated with the saved-code
+	// decision. It is never the browser cookie or a normal session ID.
+	RecoverySessionID uuid.UUID
+	AuthVersion       int64
+	AuthVersionSet    bool
+	Evidence          Evidence
 	// PreauthDeadline bounds MFA issuance by the original preauth and TOTP windows.
 	PreauthDeadline time.Time
 	// UserID is the authenticated subject the session belongs to (required).
@@ -178,6 +181,12 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 		LastSeenAt:     now,
 		AbsoluteExpiry: absoluteExpiry,
 		IdleExpiry:     idleExpiry,
+	}
+	if p.RecoverySessionID != uuid.Nil {
+		if kind != KindRecoveryEnrollment || p.Evidence.Earned.Profile != ProfileRepair {
+			return Session{}, ErrAccountIneligible
+		}
+		s.ID = p.RecoverySessionID.String()
 	}
 	if !validSession(s) {
 		return Session{}, ErrAccountIneligible

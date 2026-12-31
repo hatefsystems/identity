@@ -5,6 +5,7 @@ import {
   passkeyResponse,
   passkeyListEntryResponse,
   profileResponse,
+  recoveryContactsResponse,
   recoveryBatchResponse,
   recoveryStatusResponse,
   sessionsResponse,
@@ -913,6 +914,9 @@ export class PortalClient {
       signal,
       onSend,
     });
+  }
+  recoveryContacts(signal: AbortSignal) {
+    return this.request('/api/v1/users/me/contacts', recoveryContactsResponse, { signal });
   }
   recoveryStatus(signal: AbortSignal) {
     return this.request('/api/v1/auth/recovery-codes/status', recoveryStatusResponse, { signal });

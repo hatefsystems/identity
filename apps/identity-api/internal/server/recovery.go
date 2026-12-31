@@ -220,7 +220,7 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 			}
 		}
 
-		userID, authVersion, err := s.deps.RecoveryFlow.VerifyWithVersion(r.Context(), req.TransactionID, req.Code, clientip.FromRequest(r))
+		userID, authVersion, sid, err := s.deps.RecoveryFlow.VerifyEnrollment(r.Context(), req.TransactionID, req.Code, clientip.FromRequest(r))
 		if err != nil {
 			// auth.recovery_code.verify_failed is deliberately not recorded here.
 			// FlowService.Verify returns uuid.Nil for every failure, and Start binds
@@ -249,12 +249,13 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 		})
 
 		if _, err := s.deps.SessionManager.IssueContext(r.Context(), w, session.IssueParams{
-			UserID:         userID.String(),
-			AuthVersion:    authVersion,
-			AuthVersionSet: true,
-			IP:             clientip.FromRequest(r),
-			UserAgent:      r.UserAgent(),
-			Kind:           session.KindRecoveryEnrollment,
+			UserID:            userID.String(),
+			AuthVersion:       authVersion,
+			AuthVersionSet:    true,
+			IP:                clientip.FromRequest(r),
+			UserAgent:         r.UserAgent(),
+			Kind:              session.KindRecoveryEnrollment,
+			RecoverySessionID: sid,
 			Evidence: session.Evidence{Earned: session.Earned{
 				Profile: session.ProfileRepair, PolicyVersion: session.EvidencePolicyVersion,
 			}},

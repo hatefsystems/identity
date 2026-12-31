@@ -116,3 +116,37 @@ func CreatePasskey(ctx context.Context, t *testing.T, q *db.Queries, id uuid.UUI
 	}
 	return keyID
 }
+
+// SeedAssociation installs matching synthetic history in the disposable owner
+// fixture. Runtime logins have no direct history write privileges.
+func SeedAssociation(ctx context.Context, t *testing.T, pool *pgxpool.Pool, cipher contactproof.Cipher, id uuid.UUID, channel string) {
+	t.Helper()
+	proof, err := contactproof.Read(ctx, db.New(pool), cipher, id, channel)
+	if err != nil || proof == nil {
+		t.Fatal("missing fixture evidence", err)
+	}
+	birth := proof.Origin == contactproof.OriginRegistration
+	eligible := proof.VerifiedAt
+	if !birth {
+		eligible = eligible.Add(24 * time.Hour)
+	}
+	res, err := pool.Exec(ctx, `INSERT INTO contact_associations(user_id,channel,verification_sha256,verified_at,method,initial_registration,recovery_eligible_at,auth_version)
+    SELECT user_id,channel,sha256(evidence_encrypted),$3,$4,$5,$6,auth_version FROM contact_verification_evidence JOIN users ON id=user_id WHERE user_id=$1 AND channel=$2`, id, channel, proof.VerifiedAt, proof.Method, birth, eligible)
+	if err != nil || res.RowsAffected() != 1 {
+		t.Fatal("seed association", err)
+	}
+}
+
+// MatureEmail supplies a verified survivor for lifecycle tests without a
+// clock override or editing a committed cooldown.
+func MatureEmail(ctx context.Context, t *testing.T, pool *pgxpool.Pool, cipher contactproof.Cipher, user db.User) {
+	t.Helper()
+	blob, err := contactproof.Seal(ctx, cipher, user.ID, contactproof.Email, *user.Email, contactproof.EmailOTP, time.Now().Add(-25*time.Hour), contactproof.OriginMaintenance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.New(pool).PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: user.ID, Channel: contactproof.Email, EvidenceEncrypted: blob}); err != nil {
+		t.Fatal(err)
+	}
+	SeedAssociation(ctx, t, pool, cipher, user.ID, contactproof.Email)
+}

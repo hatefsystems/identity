@@ -114,9 +114,11 @@ type StartResult struct {
 
 // Contact reports current canonical value and only authenticated verification evidence.
 type Contact struct {
-	Value      string     `json:"value"`
-	Verified   bool       `json:"verified"`
-	VerifiedAt *time.Time `json:"verified_at"`
+	Value              string     `json:"value"`
+	Verified           bool       `json:"verified"`
+	VerifiedAt         *time.Time `json:"verified_at"`
+	RecoveryStatus     string     `json:"recovery_status"`
+	RecoveryEligibleAt *time.Time `json:"recovery_eligible_at"`
 }
 
 // Contacts excludes backup data, pending handles and authentication evidence.
@@ -325,6 +327,12 @@ func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session) (*d
 	if err != nil {
 		return nil, db.User{}, authority, session.Session{}, ErrUnavailable
 	}
+	if err := session.RequireRepairBarrierClearTx(ctx, tx, u.ID); err != nil {
+		return nil, db.User{}, authority, session.Session{}, err
+	}
+	if err := session.LockActionContactEvidenceTx(ctx, tx, u.ID); err != nil {
+		return nil, db.User{}, authority, session.Session{}, err
+	}
 	live, err := s.live(ctx, sess, u)
 	return q, u, authority, live, err
 }
@@ -409,50 +417,58 @@ func (s *Service) Read(ctx context.Context, sess session.Session) (Contacts, err
 	if err != nil || id == uuid.Nil {
 		return Contacts{}, ErrUnauthorized
 	}
-	var row db.GetCurrentPrimaryContactsRow
-	if s.deps.Primary != nil {
-		err = s.transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q, _, _, _, err := s.lock(ctx, tx, sess)
-			if err != nil {
-				return err
-			}
-			row, err = q.GetCurrentPrimaryContacts(ctx, id)
-			if err != nil {
-				return err
-			}
-			return s.deadline(ctx, tx, sess, session.ActionDeadline(sess))
-		})
-	} else {
-		row, err = s.deps.Queries.GetCurrentPrimaryContacts(ctx, id)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Contacts{}, ErrUnauthorized
-	}
-	if err != nil {
-		return Contacts{}, ErrUnavailable
-	}
-	if s.deps.Primary == nil {
-		if _, err := s.live(ctx, sess, db.User{ID: row.ID, Status: row.Status, DeletedAt: row.DeletedAt, AuthVersion: row.AuthVersion}); err != nil {
-			return Contacts{}, err
-		}
-	}
 	var out Contacts
-	if row.Email != nil {
-		out.Email = s.contact(ctx, id, contactproof.Email, *row.Email, row.EmailEvidence)
-	}
-	if len(row.PhoneEncrypted) != 0 {
-		plain, err := s.deps.Cipher.Decrypt(ctx, row.PhoneEncrypted)
+	err = s.transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q, user, _, _, err := s.lock(ctx, tx, sess)
 		if err != nil {
-			clear(plain)
-			return Contacts{}, ErrUnavailable
+			return err
 		}
-		out.Phone = s.contact(ctx, id, contactproof.Phone, string(plain), row.PhoneEvidence)
-		clear(plain)
+		row, err := q.GetCurrentPrimaryContacts(ctx, id)
+		if err != nil {
+			return err
+		}
+		if row.Email != nil {
+			out.Email = s.contact(ctx, id, contactproof.Email, *row.Email, row.EmailEvidence)
+		}
+		if len(row.PhoneEncrypted) != 0 {
+			plain, err := s.deps.Cipher.Decrypt(ctx, row.PhoneEncrypted)
+			defer clear(plain)
+			if err != nil {
+				return ErrUnavailable
+			}
+			out.Phone = s.contact(ctx, id, contactproof.Phone, string(plain), row.PhoneEvidence)
+		}
+		for _, item := range []struct {
+			channel string
+			view    *Contact
+		}{{contactproof.Email, out.Email}, {contactproof.Phone, out.Phone}} {
+			if item.view == nil || !item.view.Verified {
+				continue
+			}
+			decision, err := contactproof.RecoveryTx(ctx, tx, s.deps.Cipher, user, item.channel)
+			if errors.Is(err, contactproof.ErrInvalid) {
+				continue
+			}
+			if err != nil {
+				return ErrUnavailable
+			}
+			item.view.RecoveryStatus = decision.State()
+			if !decision.EligibleAt.IsZero() {
+				item.view.RecoveryEligibleAt = &decision.EligibleAt
+			}
+		}
+		if _, err := s.held(ctx, tx, sess, user); err != nil {
+			return err
+		}
+		return s.deadline(ctx, tx, sess, session.ActionDeadline(sess))
+	})
+	if err != nil {
+		return Contacts{}, safeError(err)
 	}
 	return out, nil
 }
 func (s *Service) contact(ctx context.Context, id uuid.UUID, channel, value string, evidence []byte) *Contact {
-	contact := &Contact{Value: value}
+	contact := &Contact{Value: value, RecoveryStatus: "unknown"}
 	proof, err := contactproof.Open(ctx, s.deps.Cipher, evidence, id, channel, value)
 	if err == nil && proof != nil {
 		contact.Verified = true
@@ -536,14 +552,21 @@ func (s *Service) originalState(ctx context.Context, q *db.Queries, u db.User, t
 	if err != nil || row.ID != u.ID {
 		return nil, ErrUnavailable
 	}
+	association, err := q.CurrentRecoveryContact(ctx, db.CurrentRecoveryContactParams{UserID: u.ID, Channel: target})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUnavailable
+	}
 	state := struct {
-		UserID   uuid.UUID
-		Target   string
-		Email    *string
-		Phone    []byte
-		Index    *string
-		Evidence []byte
-	}{UserID: u.ID, Target: target, Evidence: row.EvidenceEncrypted}
+		Association uuid.UUID
+		Generation  []byte
+		Policy      int64
+		UserID      uuid.UUID
+		Target      string
+		Email       *string
+		Phone       []byte
+		Index       *string
+		Evidence    []byte
+	}{Association: association.AssociationID, Generation: association.VerificationSha256, Policy: association.PolicyRevision, UserID: u.ID, Target: target, Evidence: row.EvidenceEncrypted}
 	if target == contactproof.Email {
 		state.Email = u.Email
 	} else {
@@ -804,6 +827,12 @@ func (s *Service) recordChange(ctx context.Context, tx pgx.Tx, u db.User, target
 			return ErrUnavailable
 		}
 	}
+	if operation != "removed" {
+		if err := audit.EnqueueSecurityChangeTx(ctx, tx, writer.AuditSubject, u.ID, u.ID, "contact", committed.AuthVersion,
+			map[string]string{"channel": channel, "operation": "cooldown_started"}); err != nil {
+			return ErrUnavailable
+		}
+	}
 	return nil
 }
 
@@ -915,6 +944,10 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err != nil {
 			return err
 		}
+		beforeEligibility, err := accountpolicy.CheckContactTransitionTx(ctx, tx, s.deps.Cipher, u, target, operation)
+		if err != nil {
+			return err
+		}
 		var before *securitynotice.BeforeContactChange
 		if operation != "" {
 			before, err = s.deps.Notices.CaptureContactChange(ctx, tx, u.ID, securitynotice.Channel(channelFor(target)))
@@ -941,6 +974,11 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
 			return ErrUnavailable
 		}
+		if operation != "" {
+			if err := q.RecordMaintenanceContact(ctx, db.RecordMaintenanceContactParams{UserID: u.ID, Channel: target, VerifiedAt: stamp(verified.VerifiedAt)}); err != nil {
+				return ErrUnavailable
+			}
+		}
 		if target == contactproof.Email && (operation == "added" || operation == "replaced") {
 			if _, err := lifecycle.EnqueueEmailChange(ctx, q, u.ID, u.Status); err != nil {
 				return ErrUnavailable
@@ -960,6 +998,9 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		}
 		if err := s.recordChange(ctx, tx, u, target, operation, before, locales); err != nil {
 			return err
+		}
+		if !beforeEligibility.IsZero() && beforeEligibility.Before(current.ExpiresAt.Time) {
+			return session.CheckDecisionDeadlineTx(ctx, tx, session.ActionDeadline(sess, beforeEligibility))
 		}
 		return s.deadline(ctx, tx, sess, current.ExpiresAt.Time)
 	})
@@ -1016,6 +1057,9 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 		}
 		if !present {
 			return s.deadline(ctx, tx, sess, expires)
+		}
+		if _, err := accountpolicy.CheckContactTransitionTx(ctx, tx, s.deps.Cipher, u, target, "removed"); err != nil {
+			return err
 		}
 		before, err := s.deps.Notices.CaptureContactChange(ctx, tx, u.ID, securitynotice.SMS)
 		if err != nil {
@@ -1077,7 +1121,7 @@ func safeError(err error) error {
 	if err == nil {
 		return nil
 	}
-	for _, known := range []error{ErrInvalid, ErrUnauthorized, ErrConflict, ErrUnavailable, ErrOutcomeUnknown, ErrEmailRemovalUnavailable, ErrExpired, accountpolicy.ErrLastCredential, accountpolicy.ErrLastFactor, accountpolicy.ErrLastVerifiedContact} {
+	for _, known := range []error{ErrInvalid, ErrUnauthorized, ErrConflict, ErrUnavailable, ErrOutcomeUnknown, ErrEmailRemovalUnavailable, ErrExpired, accountpolicy.ErrLastCredential, accountpolicy.ErrLastFactor, accountpolicy.ErrLastVerifiedContact, accountpolicy.ErrLastRecoveryContact} {
 		if errors.Is(err, known) {
 			return known
 		}

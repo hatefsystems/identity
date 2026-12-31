@@ -151,6 +151,9 @@ func OpenActionPrimary(ctx context.Context, dsn string, id PrimaryIdentity) (*pg
 			t.UpdateColumns = strings.Fields("generation enabled")
 		}
 	}
+	contract.Tables = append(contract.Tables, dbprivilege.Table{Name: "public.contact_associations", Select: true})
+	contract.Guards = append(contract.Guards, dbprivilege.Guard{Table: "public.contact_verification_evidence", Name: "contact_association_retirement", Function: "public.retire_contact_association()", Type: 25})
+	contract.Functions = append(contract.Functions, "public.record_maintenance_contact_v1(uuid,text,timestamptz)")
 	contract.Tables = append(contract.Tables, dbprivilege.Table{Name: "public.mfa_totp_enrollments", Select: true, Delete: true,
 		InsertColumns: strings.Fields("user_id session_id purpose secret_encrypted expires_at auth_version jkt authorization_method channel contact_binding sql_authority"),
 		UpdateColumns: []string{"failed_attempts"}})

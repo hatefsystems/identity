@@ -35,7 +35,8 @@ func TestT27ContactTransitionsIntegration(t *testing.T) {
 	for _, tc := range []struct{ target, operation, destination, suppression string }{
 		{"email", "added", "added@fixture.invalid", ""},
 		{"phone", "added", "+989129990001", ""},
-		{"email", "replaced", "replaced@fixture.invalid", "no_unchanged_contact"},
+		{"email", "replaced", "replaced@fixture.invalid", ""},
+		{"email", "replaced", "noalternate@fixture.invalid", "no_unchanged_contact"},
 		{"phone", "replaced", "+989129990002", ""},
 		{"email", "verified", "", ""},
 		{"phone", "verified", "", "no_admitted_route"},
@@ -61,7 +62,10 @@ func TestT27ContactTransitionsIntegration(t *testing.T) {
 				_, err = f.pool.Exec(f.ctx, "UPDATE users SET phone_blind_index='fixture_old_index' WHERE id=$1", a.user.ID)
 			case tc.operation == "verified":
 				_, err = f.pool.Exec(f.ctx, "DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel='email'", a.user.ID)
-			case tc.suppression == "no_unchanged_contact":
+			}
+			if err == nil && tc.suppression == "no_unchanged_contact" {
+				// A pre-history account has no eligible destination to lose.
+				f.contact(t, a.user.ID, contactproof.Email, *a.user.Email)
 				// A populated but unverified alternate must not receive the notice.
 				_, err = f.pool.Exec(f.ctx, "DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel='phone'", a.user.ID)
 			}
@@ -181,7 +185,9 @@ func TestT27ContactTransitionsIntegration(t *testing.T) {
 				t.Fatal("fresh login", r.Code)
 			}
 			a.cookie, a.sid = r.Result().Cookies()[0], r.Header().Get(portalSessionHeader)
-			if got := f.t27Contact(t, a, tc.target); got == nil || !got.Verified || got.Value != destination || got.VerifiedAt == nil || !got.VerifiedAt.Equal(evidence.VerifiedAt) {
+			if got := f.t27Contact(t, a, tc.target); got == nil || !got.Verified || got.Value != destination || got.VerifiedAt == nil || !got.VerifiedAt.Equal(evidence.VerifiedAt) || got.RecoveryEligibleAt == nil ||
+				(tc.operation == "reverified" && (got.RecoveryStatus != "eligible" || !got.RecoveryEligibleAt.Equal(evidence.VerifiedAt))) ||
+				(tc.operation != "reverified" && (got.RecoveryStatus != "cooling" || !got.RecoveryEligibleAt.Equal(evidence.VerifiedAt.Add(24*time.Hour)))) {
 				t.Fatal("contact read lost committed evidence")
 			}
 		})
@@ -211,6 +217,14 @@ func (f *t22aFixture) checkT27Decision(t *testing.T, a t22aActor, before db.GetC
 	}
 	if operation == "" && !reflect.DeepEqual(a.user, u) {
 		t.Fatal("non-mutating decision changed user metadata")
+	}
+	if operation == "removed" || operation == "replaced" || operation == "added" || operation == "verified" {
+		var current, retired int
+		err := f.pool.QueryRow(f.ctx, `SELECT count(*) FILTER(WHERE ended_at IS NULL AND NOT initial_registration AND auth_version=$3 AND recovery_eligible_at=verified_at+interval '24 hours'),
+        count(*) FILTER(WHERE ended_at IS NOT NULL AND end_reason=$4) FROM contact_associations WHERE user_id=$1 AND channel=$2`, u.ID, target, u.AuthVersion, operation).Scan(&current, &retired)
+		if err != nil || current != boolCount(operation != "removed") || (operation == "removed" && retired != 1) {
+			t.Fatal("wrong persisted recovery transition", err)
+		}
 	}
 	if operation != "" && u.AuthEpoch <= a.user.AuthEpoch {
 		t.Fatal("contact change did not advance the authentication epoch")
@@ -270,7 +284,7 @@ func (f *t22aFixture) checkT27Decision(t *testing.T, a t22aActor, before db.GetC
 // Association changes own the sole notice. Their companion verification is audit-only.
 func (f *t22aFixture) checkT27Intents(t *testing.T, u db.User, channel, operation, suppression string) {
 	t.Helper()
-	var events, paired, companions, notices, updates int
+	var events, paired, companions, cooldowns, notices, updates int
 	err := f.pool.QueryRow(f.ctx, `WITH changes AS (
 		SELECT id, payload::jsonb->>'actor_id' AS actor, (payload::jsonb->>'payload')::jsonb AS fact
 		FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1::uuid::text
@@ -279,15 +293,17 @@ func (f *t22aFixture) checkT27Intents(t *testing.T, u db.User, channel, operatio
 		 AND fact=jsonb_build_object('channel',$2::text,'operation',$3::text,'revision',$4::bigint::text)
 		 AND (($5::text='' AND n.state='queued') OR (n.state='suppressed' AND n.reason=$5 AND n.channel IS NULL AND n.payload_encrypted IS NULL))),
 		 count(*) FILTER (WHERE actor=$1::uuid::text AND n.id IS NULL AND fact=jsonb_build_object('channel',$2::text,'operation','verified','revision',$4::bigint::text)),
-		 (SELECT count(*) FROM security_notices WHERE account_id=$1),
+		 count(*) FILTER (WHERE actor=$1::uuid::text AND n.id IS NULL AND fact=jsonb_build_object('channel',$2::text,'operation','cooldown_started','revision',$4::bigint::text)),
+         (SELECT count(*) FROM security_notices WHERE account_id=$1),
 		 (SELECT count(*) FROM event_outbox WHERE lifecycle_user_id=$1)
 		FROM changes c LEFT JOIN security_notices n ON n.source_event_id=c.id`, u.ID, channel, operation, u.AuthVersion, suppression).
-		Scan(&events, &paired, &companions, &notices, &updates)
+		Scan(&events, &paired, &companions, &cooldowns, &notices, &updates)
 	want := boolCount(operation != "")
 	companion := boolCount(operation == "added" || operation == "replaced")
 	update := boolCount(channel == "email" && companion == 1)
-	if err != nil || events != want+companion || paired != want || companions != companion || notices != want || updates != update {
-		t.Fatal("contact events, paired, companions, notices, lifecycle", events, paired, companions, notices, updates, err)
+	cooldown := boolCount(operation != "" && operation != "removed")
+	if err != nil || cooldowns != cooldown || events != want+companion+cooldown || paired != want || companions != companion || notices != want || updates != update {
+		t.Fatal("contact events, paired, companions, notices, lifecycle", events, paired, companions, cooldowns, notices, updates, err)
 	}
 	if update != 0 {
 		var payload string

@@ -36,6 +36,10 @@ const expected = [
   'TestT27RemovalNoticeRollbackIntegration',
   'TestT27ScopedAuthorityAndAmbiguousSubmissionIntegration',
   'TestT27SupersessionIntegration',
+  'TestT27ALastContactIntegration',
+  'TestT27AWaitAndReAddIntegration',
+  'TestT27AReverificationIntegration',
+  'TestT27ASavedCodeFencesIntegration',
 ];
 async function runDecisions(selector) {
   const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));

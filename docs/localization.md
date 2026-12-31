@@ -360,3 +360,12 @@ its counts from the declared inventory, use a distinct run-owned destination and
 pass its sanitizer/offline/manifest checks after formal browser acceptance.
 Synthetic post-sanitization presentation clones are illustration only; they cannot
 stand in for live cancellation, authorization, focus, delivery or mutation evidence.
+
+## Recovery eligibility on dashboard security
+
+Keep the [T27A](t27a-contact-recovery-cooldown-verification.md) snapshot in
+memory only. Render the complete English or Persian status with a rich time
+slot. The machine-readable UTC instant retains microseconds while the
+calendar and zone affect display. No countdown or automatic refresh.
+Mask the entire private status region. Verify both directions and keyboard
+focus, then independently review Persian terminology and screen-reader output.

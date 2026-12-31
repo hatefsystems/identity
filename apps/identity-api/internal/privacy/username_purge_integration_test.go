@@ -421,6 +421,20 @@ func TestUsernamePurgeAdapterHoldAndReclaimIntegration(t *testing.T) {
 	}
 	f.reserved(t, "\u0633", reclaimed.ID)
 	held := f.user(t, "\u0635")
+	// Synthetic non-authorizing history and a short-lived dependent fence.
+	association := uuid.New()
+	f.exec(t, `INSERT INTO contact_associations(association_id,user_id,channel,verification_sha256,verified_at,method,recovery_eligible_at,auth_version)
+        VALUES($1,$2,'email',sha256(uuid_send($1)),now(),'email_otp',now()+interval '24 hours',1)`, association, held.ID)
+	f.exec(t, `INSERT INTO contact_recovery_fences(digest,association_id,purpose,binding,deadline)
+        VALUES(sha256(uuid_send($1)),$1,'saved_code',sha256(uuid_send($1)),now()+interval '1 minute')`, association)
+	assertHistory := func(want int) {
+		t.Helper()
+		var count int
+		if err := f.owner.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM contact_associations WHERE association_id=$1)+
+            (SELECT count(*) FROM contact_recovery_fences WHERE association_id=$1)`, association).Scan(&count); err != nil || count != want {
+			t.Fatal("held contact history or erase cascade", err)
+		}
+	}
 	f.exec(t, `UPDATE users SET status='pending_deletion',deleted_at=$2 WHERE id=$1`, held.ID, f.now.Add(-2*testGracePeriod))
 	hold, err := db.New(f.owner).CreateEncryptedLegalHold(f.ctx, db.CreateEncryptedLegalHoldParams{ID: uuid.New(), RequestKind: "legal_hold", DetailsEncrypted: []byte("fixture ciphertext"), AccountRef: held.ID, AppliedBy: uuid.New()})
 	if err != nil {
@@ -431,6 +445,7 @@ func TestUsernamePurgeAdapterHoldAndReclaimIntegration(t *testing.T) {
 		t.Fatal("restricted purger did not retain a held account", stats, err)
 	}
 	f.reserved(t, "\u0635", held.ID)
+	assertHistory(2)
 	f.reserved(t, "\u0633", reclaimed.ID)
 	if _, err := db.New(f.owner).ReleaseLegalHold(f.ctx, db.ReleaseLegalHoldParams{ID: hold.ID, ReleasedBy: uuid.NullUUID{UUID: uuid.New(), Valid: true}}); err != nil {
 		t.Fatal(err)
@@ -439,6 +454,7 @@ func TestUsernamePurgeAdapterHoldAndReclaimIntegration(t *testing.T) {
 	if err != nil || stats != (PurgeStats{Considered: 1, Purged: 1}) {
 		t.Fatal("released hold did not permit actual purge", stats, err)
 	}
+	assertHistory(0)
 	if _, err := f.namespace.Lookup(f.ctx, "\u0635"); !errors.Is(err, username.ErrNotFound) {
 		t.Fatal("released held account retained its reservation", err)
 	}

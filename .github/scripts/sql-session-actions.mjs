@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { assertBrowserTheme, browserViewports, configureBrowserPreferences, localizedText, setBrowserLocale } from './browser-localization.mjs';
+import { assertBrowserTheme, browserViewports, configureBrowserPreferences, exercisePreferenceSwitch, setBrowserTheme, localizedText, setBrowserLocale } from './browser-localization.mjs';
 import {
   addAuthenticator,
   api,
@@ -184,7 +184,7 @@ async function maintenanceActor(browser, harness, contexts, scenario) {
   const page = await context.newPage();
   const authenticator = await addAuthenticator(page, account.credentials[0]);
   let sessionID;
-  if (scenario === 'password-only') {
+  if (scenario === 'password-only' || scenario === 'contact-cooldown') {
     const profile = await firstPasskeyPasswordSession(page, harness, account);
     sessionID = profile.session.id;
   } else {
@@ -586,6 +586,76 @@ function enrollmentTOTP(secret) {
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
 }
 
+// This read-only check uses a real restricted session and the displayed
+// instant is compared with the exact PostgreSQL value on every render.
+async function contactCooldown(harness, actor, locale) {
+  const { page, account } = actor;
+  assert(uuid.test(account.user_id));
+  const inventory = operationResponse(page, '/api/v1/auth/webauthn/keys', 'GET');
+  await visit(page, harness.origin, '/dashboard/security');
+  assert.equal((await inventory).status(), 200);
+  const check = page.getByRole('button', {
+    name: locale === 'en' ? 'Check recovery eligibility' : 'بررسی شرایط بازیابی',
+    exact: true,
+  });
+  const panel = page.locator('section[aria-labelledby="recovery-contacts"]');
+  const feedback = panel.getByRole('status');
+  await check.waitFor();
+  const requests = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith('/api/') && (request.method() !== 'GET' || path.endsWith('/contacts')))
+      requests.push(request.method() === 'GET' && path === '/api/v1/users/me/contacts');
+  });
+  await check.focus();
+  await page.keyboard.press('Enter');
+  const time = feedback.locator('time');
+  await time.waitFor();
+  await focused(check);
+  const instant = await time.getAttribute('datetime');
+  assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(instant));
+  const verify = async () => {
+    const lang = await page.locator('html').getAttribute('lang');
+    assert.equal(await page.locator('html').getAttribute('dir'), lang === 'en' ? 'ltr' : 'rtl');
+    const unknown = lang === 'en' ? 'Recovery unavailable. Verification history could not be confirmed.'
+      : 'بازیابی در دسترس نیست. سابقهٔ تأیید احراز نشد.';
+    await feedback.getByText(unknown, { exact: true }).waitFor();
+    assert.equal(await feedback.getAttribute('aria-atomic'), 'true');
+    assert((await time.getAttribute('datetime')) === instant && (await time.innerText()).length > 0);
+    assert(!(await feedback.innerText()).includes(account.email));
+    assert.equal(harness.sqlControl.query(
+      `SELECT recovery_eligible_at='${instant}'::timestamptz AND recovery_eligible_at=verified_at+interval '24 hours'
+       AND recovery_eligible_at>clock_timestamp() FROM contact_associations
+       WHERE user_id='${account.user_id}' AND channel='email' AND ended_at IS NULL`
+    ), 't');
+  };
+  await verify();
+  await exercisePreferenceSwitch(page, { settings: true, onOtherLocale: verify });
+  for (const theme of ['light', 'dark']) {
+    await setBrowserTheme(page, theme);
+    for (const viewport of browserViewports) {
+      await page.setViewportSize(viewport);
+      await verify();
+      assert(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+      if (process.env.PORTAL_BROWSER_ARTIFACT_DIR) {
+        await panel.screenshot({
+          path: resolve(process.env.PORTAL_BROWSER_ARTIFACT_DIR,
+            `contact-cooldown-${locale}-${theme}-${viewport.width}x${viewport.height}.png`),
+          animations: 'disabled',
+          mask: [panel.locator('[data-recovery-private]')],
+        });
+      }
+    }
+  }
+  await page.evaluate(() => {
+    history.pushState(null, '', '#recovery-contacts');
+    history.back();
+  });
+  await time.waitFor({ state: 'detached' });
+  assert.deepEqual(requests, [true], 'Expected one contact read and no security writes');
+  return { reads: 1, mutations: 0, viewports: browserViewports.length, themes: 2, historyCleared: true };
+}
+
 export async function maintenanceJourneys(browser, harness, contexts, locale) {
   setBrowserLocale(locale);
   console.log(JSON.stringify({ sqlSessionStage: 'sql-maintenance', locale }));
@@ -800,9 +870,13 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
   assert.equal((await api(uvPassword.page, '/api/v1/auth/login', {
     method: 'POST', body: { identifier_type: 'username', identifier: uvPassword.account.username, password: addedPassword },
   })).status, 204, 'Password added with UV supports ordinary password login');
+  const cooldown = await login('contact-cooldown');
+  actors.push(cooldown);
+  const recoveryContacts = await contactCooldown(harness, cooldown, locale);
   for (const { page, observed } of actors) await clean(page, observed);
   return {
     locale,
+    recoveryContacts,
     firstPasskeyProof: true,
     additionalPasskeyUV: true,
     mfaProofAndUV: true,

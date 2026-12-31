@@ -1,6 +1,8 @@
 -- T22A disposable ordinary action login only, after session.sql. Do not
 -- apply to the login-only, cleanup, privileged or administrative logins.
 BEGIN;
+GRANT SELECT ON public.contact_associations TO :"api_role";
+GRANT EXECUTE ON FUNCTION public.record_maintenance_contact_v1(uuid,text,timestamptz) TO :"api_role";
 GRANT UPDATE (password_hash, auth_version, updated_at, is_mfa_enabled, mfa_totp_secret_encrypted, webauthn_user_handle, email, phone_encrypted, phone_blind_index, lifecycle_revision) ON public.users TO :"api_role";
 GRANT INSERT (id, user_id, public_key, attestation_type, sign_count, user_present, user_verified, backup_eligible, backup_state, aaguid, name),
     UPDATE (name), DELETE ON public.webauthn_credentials TO :"api_role";

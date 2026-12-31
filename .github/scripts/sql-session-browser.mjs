@@ -87,6 +87,21 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
   setBrowserLocale(locale);
   const { context, observed } = await newContext(browser, harness);
   let redisDown = false;
+  const cooling = loseRedis
+    ? harness.fixture('login-seed', { scenario: 'contact-cooldown', totp: false, role: 'ordinary' })
+    : null;
+  const history = () => {
+    if (!cooling) return null;
+    assert.match(cooling.user_id, /^[0-9a-f-]{36}$/);
+    const snapshot = harness.sqlControl.query(`SELECT md5(a::text) FROM public.contact_associations a
+      JOIN public.contact_verification_evidence e USING(user_id,channel)
+      WHERE a.user_id='${cooling.user_id}' AND a.channel='email' AND a.ended_at IS NULL
+      AND a.verification_sha256=sha256(e.evidence_encrypted) AND a.recovery_eligible_at>clock_timestamp()
+      AND a.recovery_eligible_at=a.verified_at+interval '24 hours'`);
+    assert(/^[a-f0-9]{32}$/.test(snapshot));
+    return snapshot;
+  };
+  const original = history();
   try {
     const page = await context.newPage();
     let privateReads = 0;
@@ -112,7 +127,9 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
     assertRepairState(harness, account, true);
     const code = await freshTOTP(harness, account);
     if (loseRedis) {
+      assert(history() === original);
       harness.sqlControl.setCache('flush');
+      assert(history() === original);
       assertRepairState(harness, account, true);
       harness.sqlControl.setCache('down');
       redisDown = true;
@@ -221,6 +238,7 @@ async function mfaCompletion(browser, harness, locale, account, uncertain, loseR
     await cdp.send('Fetch.disable');
     assert.equal(calls, 1, 'MFA was retransmitted');
     assertRepairState(harness, account, false);
+    if (loseRedis) assert(history() === original);
     assert.equal(
       harness.sqlControl.query(`SELECT count(*) FROM session_auth.repair_barrier b
       JOIN session_auth.completion c ON c.attempt_id=b.reset_attempt AND c.account=b.account
@@ -1045,6 +1063,7 @@ try {
       restartWhileActive: true,
       uncertainResponseNoReplay: true,
       redisFlushAndLoss: locale === 'fa-IR',
+      cooldownUnchangedAcrossCacheLoss: locale === 'fa-IR',
     })),
     profileRequestsByReplica: requests,
     status: 'passed',

@@ -15,6 +15,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
 const recoveryTransactionBytes = 32
@@ -47,6 +48,7 @@ type TransactionStore interface {
 // delegating recovery-code destruction to Service's ACID transaction.
 type FlowService struct {
 	codes        *Service
+	primary      *db.Queries
 	users        UserLookup
 	bindEmail    contactproof.EmailBinder
 	transactions TransactionStore
@@ -76,7 +78,11 @@ func NewFlowService(codes *Service, users UserLookup, transactions TransactionSt
 	if floor < 0 {
 		return nil, errors.New("recovery: timing floor cannot be negative")
 	}
-	return &FlowService{
+	primary, sql := users.(*db.Queries)
+	if sql != (codes.tx != nil) {
+		return nil, errors.New("recovery: primary transaction required")
+	}
+	return &FlowService{primary: primary,
 		codes:        codes,
 		users:        users,
 		bindEmail:    bindEmail,
@@ -138,6 +144,17 @@ func (s *FlowService) Start(ctx context.Context, email string) (*StartResult, er
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	expiresAt := s.now().Add(RecoveryTransactionTTL)
+	if s.primary != nil && subject.EmailBinding != "" {
+		handle := sha256.Sum256([]byte(token))
+		basis := sha256.Sum256([]byte(subject.EmailBinding))
+		deadline, err := s.primary.ReserveRecoveryFence(ctx, db.ReserveRecoveryFenceParams{UserID: subject.UserID, Handle: handle[:], Basis: basis[:]})
+		if err != nil {
+			return nil, errors.New("recovery: transaction reservation unavailable")
+		}
+		if !deadline.Valid {
+			subject = TransactionSubject{UserID: decoyRecoverySubject(normalized)}
+		}
+	}
 	if err := s.transactions.Save(ctx, hashTransactionToken(token), subject, RecoveryTransactionTTL); err != nil {
 		return nil, fmt.Errorf("recovery: save transaction: %w", err)
 	}
@@ -154,18 +171,40 @@ func (s *FlowService) Verify(ctx context.Context, transactionID, code, clientIP 
 
 // VerifyWithVersion binds the restricted session to the consumed proof's state.
 func (s *FlowService) VerifyWithVersion(ctx context.Context, transactionID, code, clientIP string) (uuid.UUID, int64, error) {
+	id, version, _, err := s.VerifyEnrollment(ctx, transactionID, code, clientIP)
+	return id, version, err
+}
+
+// VerifyEnrollment allocates the restricted SID inside the code decision.
+// The cookie secret is independently generated only after known commit.
+func (s *FlowService) VerifyEnrollment(ctx context.Context, transactionID, code, clientIP string) (uuid.UUID, int64, uuid.UUID, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(transactionID)
 	if err != nil || len(raw) != recoveryTransactionBytes {
-		return uuid.Nil, 0, ErrInvalidCode
+		return uuid.Nil, 0, uuid.Nil, ErrInvalidCode
 	}
 	subject, err := s.transactions.Take(ctx, hashTransactionToken(transactionID))
 	if err != nil {
 		if errors.Is(err, errTransactionNotFound) {
-			return uuid.Nil, 0, ErrInvalidCode
+			return uuid.Nil, 0, uuid.Nil, ErrInvalidCode
 		}
-		return uuid.Nil, 0, fmt.Errorf("recovery: consume transaction: %w", err)
+		return uuid.Nil, 0, uuid.Nil, fmt.Errorf("recovery: consume transaction: %w", err)
 	}
-	version, err := s.codes.verifyWithVersion(ctx, subject.UserID, code, clientIP, func(store Store, user db.User) error {
+	var expires time.Time
+	basis := sha256.Sum256([]byte(subject.EmailBinding))
+	if s.primary != nil && subject.EmailBinding != "" {
+		// GETDEL alone cannot fence restored, modified or extended Redis data.
+		handle := sha256.Sum256([]byte(transactionID))
+		deadline, err := s.primary.TakeRecoveryFence(ctx, db.TakeRecoveryFenceParams{UserID: subject.UserID, Handle: handle[:], Basis: basis[:], Consume: true})
+		if err != nil {
+			return uuid.Nil, 0, uuid.Nil, errors.New("recovery: transaction claim unavailable")
+		}
+		if !deadline.Valid {
+			return uuid.Nil, 0, uuid.Nil, ErrInvalidCode
+		}
+		expires = deadline.Time
+	}
+	sid := uuid.New()
+	version, err := s.codes.verifyWithVersion(ctx, subject.UserID, code, clientIP, func(store Store, user db.User, tx pgx.Tx) error {
 		binding, err := s.bindEmail(ctx, store, user)
 		if err != nil {
 			return fmt.Errorf("recovery: read primary email evidence: %w", err)
@@ -173,17 +212,27 @@ func (s *FlowService) VerifyWithVersion(ctx context.Context, transactionID, code
 		if binding == "" || binding != subject.EmailBinding {
 			return ErrInvalidCode
 		}
+		if tx != nil {
+			handle := sha256.Sum256([]byte(sid.String()))
+			deadline, err := db.New(tx).ReserveRecoveryFence(ctx, db.ReserveRecoveryFenceParams{UserID: user.ID, Handle: handle[:], Basis: basis[:], Enrollment: true})
+			if err != nil {
+				return errors.New("recovery: enrollment reservation unavailable")
+			}
+			if !deadline.Valid || session.CheckDecisionDeadlineTx(ctx, tx, expires) != nil {
+				return ErrInvalidCode
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidCode), errors.Is(err, ErrUserNotFound), errors.Is(err, ErrAccountNotActive):
-			return uuid.Nil, 0, ErrInvalidCode
+			return uuid.Nil, 0, uuid.Nil, ErrInvalidCode
 		default:
-			return uuid.Nil, 0, err
+			return uuid.Nil, 0, uuid.Nil, err
 		}
 	}
-	return subject.UserID, version, nil
+	return subject.UserID, version, sid, nil
 }
 
 func hashTransactionToken(token string) string {

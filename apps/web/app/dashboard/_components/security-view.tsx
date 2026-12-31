@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { PageHeading } from './controls';
 import { PasskeysPanel } from './passkeys-panel';
 import { PasswordPanel } from './password-panel';
+import { RecoveryContactsPanel } from './recovery-contacts-panel';
 import { RecoveryPanel } from './recovery-panel';
 
 export function SecurityView() {
@@ -15,6 +16,7 @@ export function SecurityView() {
       <PasswordPanel />
       <RecoveryPanel />
       <PasskeysPanel />
+      <RecoveryContactsPanel />
     </>
   );
 }

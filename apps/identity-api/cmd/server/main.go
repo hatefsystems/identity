@@ -1219,7 +1219,7 @@ func buildRecoveryService(environment string, pool *pgxpool.Pool, redisClient *r
 	if err != nil {
 		return nil, nil, err
 	}
-	flow, err := recovery.NewFlowService(svc, db.New(pool), transactionStore, webAuthnCfg.NamedLoginFloor, contactproof.BindPrimaryEmail(cipher))
+	flow, err := recovery.NewFlowService(svc, db.New(pool), transactionStore, webAuthnCfg.NamedLoginFloor, contactproof.BindRecoveryEmail(cipher))
 	if err != nil {
 		return nil, nil, fmt.Errorf("main: build recovery flow: %w", err)
 	}

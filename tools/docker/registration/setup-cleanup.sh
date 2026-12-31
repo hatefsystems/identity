@@ -41,6 +41,7 @@ GRANT SELECT ON public.roles,public.permissions,public.role_permissions,public.u
   public.geography_catalogs,public.geography_catalog_state,public.geography_places,
   public.geography_place_versions,public.geography_types,public.legal_holds TO identity_registration_api;
 GRANT UPDATE(guard) ON public.username_active_policy TO identity_registration_api;
+GRANT EXECUTE ON FUNCTION public.record_registration_contacts_v1(uuid) TO identity_registration_api;
 GRANT SELECT,INSERT,UPDATE ON public.users TO identity_registration_api;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.webauthn_credentials,public.recovery_codes,public.mfa_totp_enrollments,
   public.private_profile,public.contact_verification_evidence,public.deletion_requests,
@@ -64,7 +65,7 @@ if [ "$exists" != t ]; then
   contact_created=true
 fi
 if [ "$api_created" = true ] || [ "$contact_created" = true ]; then
-  psql -X -v ON_ERROR_STOP=1 -v api_role=identity_registration_api -v cleanup_role=identity_contact_admission_cleanup -f /opt/registration/contact_admission.sql >/dev/null 2>&1 || fail
+  psql -X -v ON_ERROR_STOP=1 -v api_role=identity_registration_api -v cleanup_role=identity_contact_admission_cleanup -f /opt/registration/contact_admission.sql -f /opt/registration/contact_recovery.sql >/dev/null 2>&1 || fail
 fi
 if [ "$api_created" = true ]; then
   psql -X -v ON_ERROR_STOP=1 -c 'ALTER ROLE identity_registration_api LOGIN' >/dev/null 2>&1 || fail

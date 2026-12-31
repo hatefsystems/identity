@@ -43,11 +43,19 @@ func TestRegistrationCreationProofAtomicAndReplayTimeIntegration(t *testing.T) {
 		if err != nil || bytes.Contains(row.EvidenceEncrypted, []byte(destination)) {
 			t.Fatal("proof unprotected", err)
 		}
+		birth, err := q.CurrentRecoveryContact(ctx, db.CurrentRecoveryContactParams{UserID: id, Channel: channel})
+		if err != nil || !birth.InitialRegistration || !birth.VerifiedAt.Time.Equal(at) || !birth.RecoveryEligibleAt.Time.Equal(at) || birth.AuthVersion != 0 {
+			t.Fatal("missing birth exemption", err)
+		}
 		rows[channel] = bytes.Clone(row.EvidenceEncrypted)
 	}
 	s.now = func() time.Time { return time.Now().Add(time.Minute) }
 	if result, err := s.Complete(ctx, authority, body); err != nil || result.State != "completed" {
 		t.Fatal("receipt replay failed", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM contact_associations WHERE user_id=$1", id).Scan(&count); err != nil || count != 2 {
+		t.Fatal("receipt replay changed history", err)
 	}
 	for channel, original := range rows {
 		row, err := q.GetCurrentContactEvidence(ctx, db.GetCurrentContactEvidenceParams{UserID: id, Channel: channel})
@@ -58,7 +66,7 @@ func TestRegistrationCreationProofAtomicAndReplayTimeIntegration(t *testing.T) {
 }
 
 func TestRegistrationCreationFailureRollsBackEvidenceIntegration(t *testing.T) {
-	for _, failure := range []string{"evidence", "receipt"} {
+	for _, failure := range []string{"evidence", "receipt", "association"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, pool := registrationDatabase(t)
 			namespace := registrationUsernameNamespace(ctx, t, pool)
@@ -67,6 +75,8 @@ func TestRegistrationCreationFailureRollsBackEvidenceIntegration(t *testing.T) {
 			registrationExec(ctx, t, pool, `CREATE FUNCTION reject_birth_evidence() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'birth fixture failure'; END $$`)
 			if failure == "evidence" {
 				registrationExec(ctx, t, pool, `CREATE TRIGGER reject_birth BEFORE INSERT ON contact_verification_evidence FOR EACH ROW EXECUTE FUNCTION reject_birth_evidence()`)
+			} else if failure == "association" {
+				registrationExec(ctx, t, pool, `CREATE TRIGGER reject_birth BEFORE INSERT ON contact_associations FOR EACH ROW EXECUTE FUNCTION reject_birth_evidence()`)
 			} else {
 				registrationExec(ctx, t, pool, `CREATE TRIGGER reject_birth BEFORE UPDATE ON registration_attempts FOR EACH ROW WHEN (NEW.state='completed') EXECUTE FUNCTION reject_birth_evidence()`)
 			}
@@ -74,7 +84,7 @@ func TestRegistrationCreationFailureRollsBackEvidenceIntegration(t *testing.T) {
 				t.Fatal("failure committed account")
 			}
 			var users, proofs, outbox, credentials int
-			if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM contact_verification_evidence),(SELECT count(*) FROM event_outbox),(SELECT count(*) FROM webauthn_credentials)`).Scan(&users, &proofs, &outbox, &credentials); err != nil || users != 0 || proofs != 0 || outbox != 0 || credentials != 0 {
+			if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM users)+(SELECT count(*) FROM contact_associations),(SELECT count(*) FROM contact_verification_evidence),(SELECT count(*) FROM event_outbox),(SELECT count(*) FROM webauthn_credentials)`).Scan(&users, &proofs, &outbox, &credentials); err != nil || users != 0 || proofs != 0 || outbox != 0 || credentials != 0 {
 				t.Fatal("failed birth left partial account/evidence", err)
 			}
 		})

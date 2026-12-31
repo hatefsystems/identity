@@ -337,6 +337,14 @@ code regeneration and a repaired primary alone under an MFA policy cannot clear
 it. Changed contacts have a mandatory 24-hour provenance-based cooldown, with
 registration exemption and unknown provenance denied (SEC07-SEC08).
 
+The [T27A projection](t27a-contact-recovery-cooldown-verification.md) is
+available on explicit authenticated request from dashboard security.
+Discard destinations, display the server status and localize the original
+UTC instant. Recheck explicitly after maturity. Clear on session loss,
+navigation and history restoration. A 409 `last_recovery_contact` requires an
+eligible alternative. The stricter `email_removal_unavailable` always applies
+to a present email. Never retransmit a mutation after an uncertain outcome.
+
 The restricted repair capabilities above remain target requirements. Preserve exact
 original deadlines/subject/JKT/purpose/version/contact bindings and explicit
 native/send/verify actions; preference changes never replay work. Unknown results

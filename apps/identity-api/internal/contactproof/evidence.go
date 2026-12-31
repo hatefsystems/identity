@@ -106,6 +106,10 @@ func Seal(ctx context.Context, cipher Encryptor, id uuid.UUID, channel, destinat
 // Open distinguishes absence from unreadable or substituted evidence. A valid
 // envelope for another account, purpose, channel or destination never verifies.
 func Open(ctx context.Context, cipher Cipher, blob []byte, id uuid.UUID, channel, destination string) (*Evidence, error) {
+	return openAt(ctx, cipher, blob, id, channel, destination, time.Now())
+}
+
+func openAt(ctx context.Context, cipher Cipher, blob []byte, id uuid.UUID, channel, destination string, now time.Time) (*Evidence, error) {
 	if len(blob) == 0 {
 		return nil, nil
 	}
@@ -120,7 +124,7 @@ func Open(ctx context.Context, cipher Cipher, blob []byte, id uuid.UUID, channel
 	var e Evidence
 	decoder := json.NewDecoder(bytes.NewReader(plain))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&e) != nil || decoder.Decode(new(any)) != io.EOF || !valid(e) || e.AccountID != id || e.Channel != channel || e.Destination != destination || e.VerifiedAt.After(time.Now()) {
+	if decoder.Decode(&e) != nil || decoder.Decode(new(any)) != io.EOF || !valid(e) || e.AccountID != id || e.Channel != channel || e.Destination != destination || e.VerifiedAt.After(now) {
 		return nil, ErrInvalid
 	}
 	canonical, err := json.Marshal(e)

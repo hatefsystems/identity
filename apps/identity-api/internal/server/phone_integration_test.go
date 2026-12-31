@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
@@ -368,7 +370,7 @@ func TestPhoneHTTPDisabledLastVerifiedContactRequiresCurrentEmailEvidenceIntegra
 		t.Fatal("populated unevidenced email authorized last-contact removal")
 	}
 	contactIntegrationBound(t, f, current, cookies, http.MethodDelete, "/api/v1/users/me/phone", "", http.Header{stepup.HeaderStepUpAuth: {grant}}, 403)
-	f.contact(t, a.user.ID, contactproof.Email, *a.user.Email)
+	testaccount.MatureEmail(f.ctx, t, f.pool, f.cipher, a.user)
 	grant = f.stepup(t, current, cookies, authenticator, a)
 	contactIntegrationBound(t, f, current, cookies, http.MethodDelete, "/api/v1/users/me/phone", "", http.Header{stepup.HeaderStepUpAuth: {grant}}, 204)
 	u, err := db.New(f.pool).GetUserByID(f.ctx, a.user.ID)

@@ -36,7 +36,7 @@ type loginAccount struct {
 
 func loginCredentialCount(scenario string) (int, bool, error) {
 	switch scenario {
-	case "password-only":
+	case "password-only", "contact-cooldown":
 		return 0, true, nil
 	case "passkey-only":
 		return 1, false, nil
@@ -144,11 +144,27 @@ func loginFixture(ctx context.Context, pool *pgxpool.Pool, runID, action string,
 		return nil, errors.New("cannot set owned credential configuration")
 	}
 	for _, proof := range []struct{ channel, destination, method string }{{contactproof.Email, account.Email, contactproof.EmailLink}, {contactproof.Phone, phone, contactproof.SMSOTP}} {
-		blob, err := contactproof.Seal(ctx, cipher, id, proof.channel, proof.destination, proof.method, time.Now(), contactproof.OriginRegistration)
+		birth := input.Scenario != "contact-cooldown"
+		origin := contactproof.OriginRegistration
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		eligible := at
+		if !birth {
+			origin = contactproof.OriginMaintenance
+			if proof.channel == contactproof.Email {
+				proof.method = contactproof.EmailOTP
+			}
+			eligible = at.Add(24 * time.Hour)
+		}
+		blob, err := contactproof.Seal(ctx, cipher, id, proof.channel, proof.destination, proof.method, at, origin)
 		if err != nil {
 			return nil, errors.New("cannot seal owned contact evidence")
 		}
 		err = db.New(tx).PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{UserID: id, Channel: proof.channel, EvidenceEncrypted: blob})
+		// The dedicated cooling scenario deliberately leaves phone history unknown.
+		if err == nil && (birth || proof.channel == contactproof.Email) {
+			_, err = tx.Exec(ctx, `INSERT INTO contact_associations(user_id,channel,verification_sha256,verified_at,method,initial_registration,recovery_eligible_at,auth_version)
+                VALUES($1,$2,sha256($3::bytea),$4,$5,$6,$7,0)`, id, proof.channel, blob, at, proof.method, birth, eligible)
+		}
 		clear(blob)
 		if err != nil {
 			return nil, errors.New("cannot persist owned contact evidence")

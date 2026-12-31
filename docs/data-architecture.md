@@ -655,16 +655,20 @@ Existing v1 ciphertext for `email_link`, `email_otp` and `sms_otp` remains reada
 as exact verified evidence where it still matches, without inferring origin or
 rewriting its bytes. Use v1/v2-capable readers on all replicas before allowing v2
 writes, and retain them for rollback while any v2 evidence exists. There is no
-provenance backfill. T14 does not compute recovery eligibility or grant a cooldown
-exemption; successor association history, cooldown and last-eligible protection
-remain [T27A](../.github/tasks/registration-single-contract-tasks.md#t27a).
+provenance backfill. [T27A](t27a-contact-recovery-cooldown-verification.md)
+adds `contact_associations` in migration 30. One current UUID per account
+and channel binds the protected generation, original proof and association
+times, method, explicit birth exemption, absolute deadline, security version
+and terminal reason. Changing T14 evidence retires history. Only account
+purge cascades deletion to history and its purpose-bound, expiring
+`contact_recovery_fences`. Existing accounts receive no inferred exemption.
 
 The [T27 deciding transaction](t27-contact-management-verification.md) uses
 the existing T14, T19A, T22A, T40B and T41A schema and privileges. Capture
 the before-image on that transaction before updating the association. Join
 each notice by its originating audit ID, not merely by version: an addition
 or replacement and its verification have distinct IDs but the same new
-version. An independent first verification has only one ID. An unchanged
+version. An independent first verification owns one notice. Each fresh maintenance association also records a distinct, non-notifying cooldown fact. An unchanged
 evidenced value retains its original ciphertext and verification time.
 
 ### Earned Facts and Constraints

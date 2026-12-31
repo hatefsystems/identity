@@ -1537,7 +1537,9 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     if (contactAdmission) {
       const password = randomBytes(32).toString('hex');
-      const grants = await readFile(resolve(backend, 'db/roles/contact_admission.sql'), 'utf8');
+      const grants = (await Promise.all(['contact_admission', 'contact_recovery'].map(
+        (name) => readFile(resolve(backend, 'db/roles/' + name + '.sql'), 'utf8')
+      ))).join('\n');
       services.contactAdmissionSQL(`CREATE ROLE portal_contact_fixture_api LOGIN NOINHERIT PASSWORD '${password}';
         CREATE ROLE portal_contact_fixture_cleanup NOLOGIN NOINHERIT;
         GRANT USAGE ON SCHEMA public TO portal_contact_fixture_api;

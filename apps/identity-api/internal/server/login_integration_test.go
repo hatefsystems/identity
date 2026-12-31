@@ -360,6 +360,9 @@ func (f *realLoginFixture) account(t *testing.T, credential string, mfaEnabled b
 	phone := fmt.Sprintf("+98912000%04d", f.index)
 	f.contact(t, user.ID, contactproof.Email, email)
 	f.contact(t, user.ID, contactproof.Phone, phone)
+	for _, channel := range []string{contactproof.Email, contactproof.Phone} {
+		testaccount.SeedAssociation(f.ctx, t, f.pool, f.cipher, user.ID, channel)
+	}
 	totpSecret, err := totp.GenerateSecret()
 	if err != nil {
 		t.Fatal(err)

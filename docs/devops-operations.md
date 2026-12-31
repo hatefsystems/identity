@@ -345,6 +345,17 @@ cutover. Let prior UUID-only recovery transactions expire and have callers start
 a fresh ceremony after an application change. Pending named passkey ceremonies
 without an email association binding also require a fresh start.
 
+## Contact recovery history (T27A)
+
+Follow the [migration 30 cutover order](t27a-contact-recovery-cooldown-verification.md#authoritative-data-and-release-order).
+Drain incompatible writers. Provision registration-only
+`record_registration_contacts_v1(uuid)` execution, refresh `session_actions.sql`
+and apply `contact_recovery.sql` alongside `contact_admission.sql` for the combined
+portal only. Retain the protected T14 readers and history on rollback. Stop
+affected paths and repair forward. Monitor primary clock discipline and bounded
+fence cleanup using aggregate counts only. No scheduled activation, legacy
+backfill, external route provisioning or production change is authorized here.
+
 ## Primary Contact Maintenance (T27)
 
 This is an existing-account API extension only. Backup contacts, registration,

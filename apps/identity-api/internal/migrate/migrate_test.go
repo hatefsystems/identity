@@ -127,7 +127,7 @@ func TestSessionAuthorityUpgradeAsRestrictedMigrator(t *testing.T) {
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal("restricted v14 upgrade after bootstrap", err)
 	}
-	if v, err := p.GetDBVersion(ctx); err != nil || v != 29 {
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 30 {
 		t.Fatal("unexpected lineage after upgrade", v, err)
 	}
 }
@@ -159,7 +159,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 			"security_notice_policies", "security_notice_routes", "security_notices", "security_notice_charges", "operator_role_notice_binding",
 			"username_policy_artifacts", "username_lookup_keys", "username_active_policy",
 			"geography_catalogs", "geography_types", "geography_places", "geography_place_versions", "geography_catalog_state",
-			"private_profile", "contact_verification_evidence", "account_deletion_action_proofs", "password_change_action_proofs", "first_passkey_enrollment_action_proofs", "mfa_enrollment_action_proofs", "contact_management_action_proofs", "contact_change_attempts",
+			"private_profile", "contact_verification_evidence", "contact_associations", "contact_recovery_fences", "account_deletion_action_proofs", "password_change_action_proofs", "first_passkey_enrollment_action_proofs", "mfa_enrollment_action_proofs", "contact_management_action_proofs", "contact_change_attempts",
 		}
 		for _, table := range tables {
 			var exists bool
@@ -177,14 +177,14 @@ func TestInitialSchemaMigration(t *testing.T) {
 		}
 		var count int
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-			WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'identity_schema_version'`).Scan(&count); err != nil || count != 57 {
+			WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'identity_schema_version'`).Scan(&count); err != nil || count != 59 {
 			t.Fatalf("final application table count: %d, %v", count, err)
 		}
 	})
 
 	t.Run("RequiredIndexesCreated", func(t *testing.T) {
 		indexes := []string{
-			"idx_users_email", "idx_users_status",
+			"contact_recovery_subject", "contact_recovery_expiry", "contact_associations_current", "contact_associations_birth", "contact_associations_history", "idx_users_email", "idx_users_status",
 			"idx_users_phone_blind", "idx_users_backup_email_blind",
 			"idx_webauthn_user_id",
 			"idx_recovery_codes_hash", "idx_recovery_codes_user_id",
@@ -225,7 +225,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 			"security_notice_policies": 0, "security_notice_routes": 0, "security_notices": 0, "security_notice_charges": 0, "operator_role_notice_binding": 0,
 			"username_policy_artifacts": 0, "username_lookup_keys": 0, "username_active_policy": 1,
 			"geography_catalogs": 0, "geography_types": 0, "geography_places": 0, "geography_place_versions": 0, "geography_catalog_state": 1,
-			"private_profile": 0, "contact_verification_evidence": 0, "account_deletion_action_proofs": 0, "password_change_action_proofs": 0, "first_passkey_enrollment_action_proofs": 0, "mfa_enrollment_action_proofs": 0, "contact_management_action_proofs": 0, "contact_change_attempts": 0} {
+			"private_profile": 0, "contact_verification_evidence": 0, "contact_associations": 0, "contact_recovery_fences": 0, "account_deletion_action_proofs": 0, "password_change_action_proofs": 0, "first_passkey_enrollment_action_proofs": 0, "mfa_enrollment_action_proofs": 0, "contact_management_action_proofs": 0, "contact_change_attempts": 0} {
 			var count int
 			if err := sqldb.QueryRowContext(ctx, "SELECT count(*) FROM public."+table).Scan(&count); err != nil || count != want {
 				t.Fatalf("%s reference seed boundary: %d, want %d, %v", table, count, want, err)
@@ -233,7 +233,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 		}
 		var functions, sequences int
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-			WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`).Scan(&functions); err != nil || functions != 56 {
+			WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`).Scan(&functions); err != nil || functions != 61 {
 			t.Fatalf("final function inventory: %d, %v", functions, err)
 		}
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace

@@ -214,3 +214,26 @@ export class StepUpGrant {
     this.#token = undefined;
   }
 }
+
+// Discard destinations immediately. The server alone decides eligibility.
+function recoveryContact(value: unknown) {
+  if (value === null) return { state: 'absent' } as const;
+  const item = record(value);
+  const state = item.recovery_status;
+  if (state === 'unknown' && item.recovery_eligible_at === null)
+    return { state: 'unknown' } as const;
+  if ((state !== 'cooling' && state !== 'eligible') || item.verified !== true)
+    throw new PortalError('invalid_response');
+  const at = timestamp(item.recovery_eligible_at);
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(at) ||
+      new Date(at).toISOString().slice(0,19)!==at.slice(0,19))
+    throw new PortalError('invalid_response');
+  return { state, at } as const;
+}
+
+export function recoveryContactsResponse(value: unknown) {
+  const pair = record(value);
+  return { email: recoveryContact(pair.email), phone: recoveryContact(pair.phone) };
+}
+
+export type RecoveryContacts = ReturnType<typeof recoveryContactsResponse>;

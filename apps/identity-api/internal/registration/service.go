@@ -767,6 +767,9 @@ func (s *Service) Complete(ctx context.Context, a Authority, body []byte) (Outco
 	if err != nil {
 		return Outcome{}, err
 	}
+	if err := q.RecordRegistrationContacts(ctx, user.ID); err != nil {
+		return Outcome{}, ErrUnavailable
+	}
 	if tx.Commit(ctx) != nil {
 		return Outcome{}, ErrOutcomeUnknown
 	}
