@@ -433,6 +433,12 @@ func (s *Service) runDecision(ctx context.Context, userID uuid.UUID, recovery bo
 	}
 
 	if err := tx.Commit(ctx); err != nil {
+		if recovery && !errors.Is(err, pgx.ErrTxCommitRollback) {
+			var rejected *pgconn.PgError
+			if !errors.As(err, &rejected) || rejected.Severity != "ERROR" || rejected.Code == "40003" {
+				return ErrOutcomeUnknown
+			}
+		}
 		return fmt.Errorf("recovery: commit transaction: %w", err)
 	}
 	committed = true

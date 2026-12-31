@@ -196,7 +196,7 @@ func (s *FlowService) VerifyEnrollment(ctx context.Context, transactionID, code,
 		handle := sha256.Sum256([]byte(transactionID))
 		deadline, err := s.primary.TakeRecoveryFence(ctx, db.TakeRecoveryFenceParams{UserID: subject.UserID, Handle: handle[:], Basis: basis[:], Consume: true})
 		if err != nil {
-			return uuid.Nil, 0, uuid.Nil, errors.New("recovery: transaction claim unavailable")
+			return uuid.Nil, 0, uuid.Nil, ErrOutcomeUnknown
 		}
 		if !deadline.Valid {
 			return uuid.Nil, 0, uuid.Nil, ErrInvalidCode

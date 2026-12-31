@@ -316,6 +316,9 @@ func (s *Service) lock(ctx context.Context, tx pgx.Tx, sess session.Session) (*d
 	if sess.SQLSource() != uuid.Nil {
 		return nil, db.User{}, authority, session.Session{}, ErrUnauthorized
 	}
+	if err := pglock.LockSessionPolicy(ctx, tx); err != nil {
+		return nil, db.User{}, authority, session.Session{}, ErrUnavailable
+	}
 	if err := pglock.LockAccount(ctx, tx, id); err != nil {
 		return nil, db.User{}, authority, session.Session{}, ErrUnavailable
 	}
@@ -553,7 +556,15 @@ func (s *Service) originalState(ctx context.Context, q *db.Queries, u db.User, t
 		return nil, ErrUnavailable
 	}
 	association, err := q.CurrentRecoveryContact(ctx, db.CurrentRecoveryContactParams{UserID: u.ID, Channel: target})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	revision := association.PolicyRevision
+	if errors.Is(err, pgx.ErrNoRows) {
+		// An empty or unproven slot still freezes the current policy.
+		policy, err := q.SessionAuthorityPolicy(ctx)
+		if err != nil || policy.Revision <= 0 {
+			return nil, ErrUnavailable
+		}
+		revision = policy.Revision
+	} else if err != nil {
 		return nil, ErrUnavailable
 	}
 	state := struct {
@@ -566,7 +577,7 @@ func (s *Service) originalState(ctx context.Context, q *db.Queries, u db.User, t
 		Phone       []byte
 		Index       *string
 		Evidence    []byte
-	}{Association: association.AssociationID, Generation: association.VerificationSha256, Policy: association.PolicyRevision, UserID: u.ID, Target: target, Evidence: row.EvidenceEncrypted}
+	}{Association: association.AssociationID, Generation: association.VerificationSha256, Policy: revision, UserID: u.ID, Target: target, Evidence: row.EvidenceEncrypted}
 	if target == contactproof.Email {
 		state.Email = u.Email
 	} else {

@@ -73,11 +73,12 @@ func TestRegistrationCreationFailureRollsBackEvidenceIntegration(t *testing.T) {
 			s, authority, _ := registrationReadyBirth(ctx, t, pool, namespace, fixtureUsername, "+989123456789")
 			// Fixed fixture trigger name in this newly owned disposable database.
 			registrationExec(ctx, t, pool, `CREATE FUNCTION reject_birth_evidence() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'birth fixture failure'; END $$`)
-			if failure == "evidence" {
+			switch failure {
+			case "evidence":
 				registrationExec(ctx, t, pool, `CREATE TRIGGER reject_birth BEFORE INSERT ON contact_verification_evidence FOR EACH ROW EXECUTE FUNCTION reject_birth_evidence()`)
-			} else if failure == "association" {
+			case "association":
 				registrationExec(ctx, t, pool, `CREATE TRIGGER reject_birth BEFORE INSERT ON contact_associations FOR EACH ROW EXECUTE FUNCTION reject_birth_evidence()`)
-			} else {
+			case "receipt":
 				registrationExec(ctx, t, pool, `CREATE TRIGGER reject_birth BEFORE UPDATE ON registration_attempts FOR EACH ROW WHEN (NEW.state='completed') EXECUTE FUNCTION reject_birth_evidence()`)
 			}
 			if _, err := s.Complete(ctx, authority, []byte(`{"id":"fixture-credential"}`)); err == nil {

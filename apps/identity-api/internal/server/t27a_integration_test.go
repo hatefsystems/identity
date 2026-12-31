@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -239,6 +241,25 @@ func TestT27AReverificationIntegration(t *testing.T) {
 	}
 }
 
+type recoveryCommitWithoutAck struct{ recovery.Transacter }
+
+func (c recoveryCommitWithoutAck) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := c.Transacter.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return recoveryTxWithoutAck{tx}, nil
+}
+
+type recoveryTxWithoutAck struct{ pgx.Tx }
+
+func (tx recoveryTxWithoutAck) Commit(ctx context.Context) error {
+	if err := tx.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	return io.ErrUnexpectedEOF
+}
+
 func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	f := newT23AFixture(t)
 	a := f.withoutMFA(t, "dual")
@@ -332,6 +353,35 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	if err != nil || status.Remaining != batch.Count-1 {
 		t.Fatal("rejected enrollment consumed a saved code", err)
 	}
+	ambiguous, key := start()
+	saved, err = f.sessionClient.Get(f.ctx, key).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncertainCodes, err := recovery.New(recovery.Config{}, q, recovery.WithTransacter(recoveryCommitWithoutAck{f.pool}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	redisStore, err := recovery.NewRedisTransactionStore(f.sessionClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncertain, err := recovery.NewFlowService(uncertainCodes, q, redisStore, 0, contactproof.BindRecoveryEmail(f.cipher))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, version, sid, err = uncertain.VerifyEnrollment(f.ctx, ambiguous, batch.Codes[1], "127.0.0.1")
+	if !errors.Is(err, recovery.ErrOutcomeUnknown) || id != uuid.Nil || version != 0 || sid != uuid.Nil {
+		t.Fatal("lost acknowledgement exposed authority", err)
+	}
+	status, err = codes.Status(f.ctx, a.user.ID)
+	if err != nil || status.Remaining != batch.Count-2 {
+		t.Fatal("lost acknowledgement refunded a code", err)
+	}
+	if err := f.sessionClient.Set(f.ctx, key, saved, time.Hour).Err(); err != nil {
+		t.Fatal(err)
+	}
+	reject(ambiguous)
 	blocked, _ := start()
 	grant := f.grant(t, a.realLoginAccount)
 	tx, err := f.repair.Begin(f.ctx)
@@ -345,5 +395,8 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	if err := tx.Commit(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	reject(blocked)
+	id, _, sid, err = flow.VerifyEnrollment(f.ctx, blocked, batch.Codes[2], "127.0.0.1")
+	if !errors.Is(err, recovery.ErrInvalidCode) || id != uuid.Nil || sid != uuid.Nil {
+		t.Fatal("repair barrier retained authority", err)
+	}
 }

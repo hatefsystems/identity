@@ -25,6 +25,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/recovery"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 )
 
 func openRecoveryHandlerIntegrationPool(ctx context.Context, t *testing.T) *pgxpool.Pool {
@@ -126,20 +127,8 @@ func TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeProof := func(destination string) {
-		t.Helper()
-		blob, err := contactproof.Seal(ctx, cipher, user.ID, contactproof.Email, destination, contactproof.EmailLink, time.Now(), contactproof.OriginRegistration)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := q.PutContactVerificationEvidence(ctx, db.PutContactVerificationEvidenceParams{
-			UserID: user.ID, Channel: contactproof.Email, EvidenceEncrypted: blob,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	transactions := recovery.NewMemoryTransactionStore()
-	flow, err := recovery.NewFlowService(codes, q, transactions, 0, contactproof.BindPrimaryEmail(cipher))
+	flow, err := recovery.NewFlowService(codes, q, transactions, 0, contactproof.BindRecoveryEmail(cipher))
 	if err != nil {
 		t.Fatalf("NewFlowService: %v", err)
 	}
@@ -151,7 +140,7 @@ func TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeProof(*user.Email)
+	testaccount.MatureEmail(ctx, t, pool, cipher, user)
 	if _, err := flow.Verify(ctx, unverified.TransactionID, batch.Codes[0], "203.0.113.8"); !errors.Is(err, recovery.ErrInvalidCode) {
 		t.Fatal("unverified email selected the account", err)
 	}
@@ -161,7 +150,7 @@ func TestIntegrationRecoveryDoubleSubmissionIssuesOneRestrictedSession(t *testin
 	}
 	// Replace the protected evidence at the same address without changing the
 	// account version. A ceremony must bind the original association.
-	storeProof(*user.Email)
+	testaccount.MatureEmail(ctx, t, pool, cipher, user)
 	if _, err := flow.Verify(ctx, stale.TransactionID, batch.Codes[0], "203.0.113.8"); !errors.Is(err, recovery.ErrInvalidCode) {
 		t.Fatal("replaced evidence retained recovery authority", err)
 	}

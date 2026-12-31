@@ -605,7 +605,12 @@ async function contactCooldown(harness, actor, locale) {
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/') && (request.method() !== 'GET' || path.endsWith('/contacts')))
-      requests.push(request.method() === 'GET' && path === '/api/v1/users/me/contacts');
+      requests.push(request);
+  });
+  const contactResponses = [];
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname === '/api/v1/users/me/contacts')
+      contactResponses.push(response);
   });
   await check.focus();
   await page.keyboard.press('Enter');
@@ -641,6 +646,7 @@ async function contactCooldown(harness, actor, locale) {
         await panel.screenshot({
           path: resolve(process.env.PORTAL_BROWSER_ARTIFACT_DIR,
             `contact-cooldown-${locale}-${theme}-${viewport.width}x${viewport.height}.png`),
+          caret: 'initial',
           animations: 'disabled',
           mask: [panel.locator('[data-recovery-private]')],
         });
@@ -652,8 +658,16 @@ async function contactCooldown(harness, actor, locale) {
     history.back();
   });
   await time.waitFor({ state: 'detached' });
-  assert.deepEqual(requests, [true], 'Expected one contact read and no security writes');
-  return { reads: 1, mutations: 0, viewports: browserViewports.length, themes: 2, historyCleared: true };
+  const nonceChallenges = contactResponses.filter((response) =>
+    response.status() === 401 && Boolean(response.headers()['dpop-nonce']) &&
+    response.headers()['www-authenticate'] === 'DPoP error="use_dpop_nonce"');
+  assert(nonceChallenges.length <= 1);
+  assert.equal(contactResponses.filter((response) => response.status() === 200).length, 1);
+  assert.equal(contactResponses.length, 1 + nonceChallenges.length);
+  assert.equal(requests.length, contactResponses.length, 'Unexpected replay or API write');
+  assert(requests.every((req, index) => req === contactResponses[index].request() &&
+    req.method() === 'GET'), 'Expected only authenticated contact reads');
+  return { reads: 1, nonceChallenges: nonceChallenges.length, mutations: 0, viewports: browserViewports.length, themes: 2, historyCleared: true };
 }
 
 export async function maintenanceJourneys(browser, harness, contexts, locale) {

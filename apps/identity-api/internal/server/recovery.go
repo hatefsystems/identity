@@ -263,7 +263,7 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 			// The code has already been physically deleted. Fail closed rather
 			// than attempting to resurrect a credential after session failure.
 			s.logger.Error("recovery: issue restricted session after consumed code failed", "error", err.Error())
-			writeJSON(w, http.StatusInternalServerError, recoveryErrorResponse{Error: "server_error"})
+			s.writeRecoveryFlowError(w, recovery.ErrOutcomeUnknown)
 			return
 		}
 
@@ -276,6 +276,11 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 }
 
 func (s *Server) writeRecoveryFlowError(w http.ResponseWriter, err error) {
+	if errors.Is(err, recovery.ErrOutcomeUnknown) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusServiceUnavailable, recoveryErrorResponse{Error: "outcome_unknown"})
+		return
+	}
 	if errors.Is(err, recovery.ErrRateLimited) {
 		writeJSON(w, http.StatusTooManyRequests, recoveryErrorResponse{Error: "rate_limited"})
 		return

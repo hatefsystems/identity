@@ -5,6 +5,7 @@ package webauthn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
@@ -316,10 +318,24 @@ func TestIntegrationPasskeyEnrollmentRevokesOnceAndCosmeticsDoNot(t *testing.T) 
 			if recovery {
 				current, _ := session.FromContext(ctx)
 				current.Kind = session.KindRecoveryEnrollment
+				current.AbsoluteExpiry = time.Now().Add(10 * time.Minute)
+				current.IdleExpiry = current.AbsoluteExpiry
 				ctx = session.WithSession(ctx, current)
 			}
 			policy := factorAccountPolicy(ctx, t, pool)
 			seedFactorProtection(ctx, t, pool, policy, user)
+			if recovery {
+				testaccount.SeedAssociation(ctx, t, pool, policy.ContactCipher, id, contactproof.Email)
+				binding, err := contactproof.BindRecoveryEmail(policy.ContactCipher)(ctx, q, user)
+				if err != nil || binding == "" {
+					t.Fatal("missing eligible recovery fixture", err)
+				}
+				handle, basis := sha256.Sum256([]byte("factor-session")), sha256.Sum256([]byte(binding))
+				expires, err := q.ReserveRecoveryFence(ctx, db.ReserveRecoveryFenceParams{UserID: id, Handle: handle[:], Basis: basis[:], Enrollment: true})
+				if err != nil || !expires.Valid {
+					t.Fatal("missing restricted grant fixture", err)
+				}
+			}
 			svc := newFactorIntegrationWebAuthn(t, q, pool)
 			svc.SetAccountPolicy(policy)
 			auth := newSoftAuthenticator(t)
