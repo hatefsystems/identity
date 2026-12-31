@@ -844,6 +844,7 @@ async function journey(browser, harness, locale, { first, second }) {
     assert.equal(promoted, first.user_id, 'Role fence fixture did not commit for the first account');
     for (const state of ['forged', 'flush', 'down', 'up']) {
       harness.sqlControl.setCache(state, cookieB.value, first.user_id, sid);
+      if (state === 'up') await harness.sqlControl.waitForBrowserNetwork();
       await page.reload();
       await ready(page);
       assert.equal(activity(sidB), 't', 'Cache state affected SQL activity');

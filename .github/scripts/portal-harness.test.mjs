@@ -4,6 +4,7 @@ import childProcess, { spawnSync } from 'node:child_process';
 import { webcrypto } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -1007,6 +1008,59 @@ test('owned services wait for delayed Docker bindings without recreating resourc
   } finally { await services.close(); }
   assert.deepEqual(state.removed, ['nats', 'redis', 'postgres', 'network']);
   assert.equal(state.ownershipViolation, false);
+});
+
+test('browser readiness waits only for tentative addresses on the current owned bridge and ports', async (t) => {
+  const state = mockPortalDocker(t);
+  const services = await startPortalServices({ sqlSessions: true });
+  const bridge = 'br-ffffffffffff';
+  let port = 'veth1';
+  let reads = 0;
+  const address = (name, flags) => `fe800000000000000000000000000001 02 40 20 ${flags} ${name}\n`;
+  t.mock.method(fs, 'readdir', async (path) => {
+    assert.equal(path, `/sys/class/net/${bridge}/brif`);
+    return [port];
+  });
+  t.mock.method(fs, 'readFile', async (path) => {
+    assert.equal(path, '/proc/net/if_inet6');
+    reads++;
+    return (
+      address('foreign', 'c0') +
+      address(bridge, reads === 1 ? 'c0' : '80') +
+      address('veth1', reads === 2 ? '40' : '80') +
+      address('veth2', reads === 4 ? 'c0' : '80')
+    );
+  });
+  syncBuiltinESMExports();
+  try {
+    await services.sqlControl.waitForBrowserNetwork();
+    assert.equal(reads, process.platform === 'linux' ? 3 : 0);
+    port = 'veth2'; // A restarted container has a new host interface.
+    await services.sqlControl.waitForBrowserNetwork();
+    assert.equal(reads, process.platform === 'linux' ? 5 : 0);
+    assert.equal(state.started.length, 3);
+  } finally {
+    await services.close();
+  }
+  assert.deepEqual(state.removed, ['nats', 'redis', 'postgres', 'network']);
+});
+
+test('browser network readiness tolerates absent Linux interfaces but propagates inspection failures', async (t) => {
+  mockPortalDocker(t);
+  const services = await startPortalServices({ sqlSessions: true });
+  let code = 'ENOENT';
+  t.mock.method(fs, 'readdir', async () => {
+    throw Object.assign(new Error(), { code });
+  });
+  syncBuiltinESMExports();
+  try {
+    await services.sqlControl.waitForBrowserNetwork();
+    code = 'EACCES';
+    if (process.platform === 'linux')
+      await assert.rejects(services.sqlControl.waitForBrowserNetwork(), { code });
+  } finally {
+    await services.close();
+  }
 });
 
 test('stopped Docker service fails startup and retires only owned resources', async (t) => {
