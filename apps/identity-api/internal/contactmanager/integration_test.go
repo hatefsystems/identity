@@ -34,6 +34,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/lifecycle"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -281,7 +282,11 @@ func realManager(t *testing.T, emailPresent bool) managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(Deps{DB: pool, Queries: q, Sessions: sessions, Cipher: cipher, Indexer: indexer, Codes: codes, Policy: policy})
+	if _, err := pool.Exec(ctx, "INSERT INTO public.security_notice_policies(revision,admit_new) VALUES(1,true)"); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(Deps{DB: pool, Queries: q, Sessions: sessions, Cipher: cipher, Indexer: indexer, Codes: codes, Policy: policy,
+		Notices: &securitynotice.Writer{PolicyRevision: 1, ContactKey: cipher}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +469,7 @@ func (d faultDB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error
 	if err != nil {
 		return nil, err
 	}
-	return faultTx{Tx: tx, statement: d.statement, commitLost: d.commitLost, beforeCommit: d.beforeCommit}, nil
+	return &faultTx{Tx: tx, statement: d.statement, commitLost: d.commitLost, beforeCommit: d.beforeCommit}, nil
 }
 
 type faultTx struct {
@@ -517,6 +522,9 @@ func TestContactManagerRealRollbackAfterEveryWriteAndSpentOwnershipIntegration(t
 			var intents int
 			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM event_outbox WHERE security_change AND payload::jsonb->>'subject_id'=$1", f.user.ID.String()).Scan(&intents); err != nil || intents != 0 {
 				t.Fatal("failed mutation retained audit intent", err)
+			}
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM security_notices WHERE account_id=$1", f.user.ID).Scan(&intents); err != nil || intents != 0 {
+				t.Fatal("failed mutation retained contact notice", err)
 			}
 			proofAfter, err := contactproof.Read(f.ctx, db.New(f.pool), f.service.deps.Cipher, f.user.ID, "email")
 			if err != nil || !reflect.DeepEqual(proofBefore, proofAfter) {

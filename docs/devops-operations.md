@@ -348,11 +348,21 @@ without an email association binding also require a fresh start.
 ## Primary Contact Maintenance (T27)
 
 This is an existing-account API extension only. Backup contacts, registration,
-login/recovery redesign, notifications and the T38 UI remain separate. Present
-primary-email removal is refused with `email_removal_unavailable` until actual
-T28 alternative recovery identification and T41 email-absent notification/deletion/
-reclaim capabilities are independently implemented and verified. There is no
+login/recovery redesign, external delivery and the T38 UI remain separate. Present
+primary-email removal is refused with `email_removal_unavailable` until T41C
+independently verifies alternative recovery identification and email-absent
+notification/deletion/reclaim capabilities and retires the gate. There is no
 mandatory-email schema invariant, operator bypass or T27 dependency activation.
+
+For the [current T27 SQL decision](t27-contact-management-verification.md),
+verify the existing T41A policy revision, contact key, admitted route keys,
+sender profiles, locale readers and restricted notice function grants before
+enabling writes. Missing mandatory configuration is not a suppression. A
+known absence of a route or unchanged verified alternate is a terminal
+suppression, not a reason to change channels. Keep external workers inactive
+for verification. Rollback must preserve the atomic audit/notice contract,
+SQL claim ledger and original deadlines; stop writes rather than revert to
+an audit-only writer. No migration or new activation switch is required.
 
 Password-contact issuance defaults off through `CONTACT_MANAGEMENT_PROOFS_ENABLED`
 and independently selected `CONTACT_MANAGEMENT_PROOFS_EMAIL_ENABLED` /

@@ -1508,7 +1508,7 @@ separates automated evidence, independent review and activation.
 
 | Section                         | Requirement                                                                                                                                                               |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T27 - Change or Remove Contacts Safely. Status: Planned; existing email-removal gate retained.                                                                            |
+| ID/title                        | T27 - Change or Remove Contacts Safely. Status: Implemented on task branch, C01 open; existing email-removal gate retained.                                               |
 | Objective                       | Keep old authorization distinct from exact new ownership and prevent unsafe lifecycle activation.                                                                         |
 | Scope                           | Existing normal-session unified contact manager, action/target proof, current-contact reads, new provenance and stale-authority invalidation.                             |
 | Explicit out of scope           | T12, signup authority reuse, backup-contact product expansion, new-contact login/repair authority or present-email gate retirement.                                       |
@@ -1523,6 +1523,9 @@ separates automated evidence, independent review and activation.
 | Browser/accessibility tests     | T27-B01: N/A for contact API; T38C renders truthful current/absent/gated states under GATE03.                                                                             |
 | Documentation updates           | T27-D01: preserve historical verification-in-progress record and explicit T41C dependency; link T27A cooldown/last-eligible guard.                                        |
 | Completion criteria             | T27-C01: GATE01/GATE02 with gate-present and exact provenance evidence; this record does not activate mobile-only production.                                             |
+
+[T27 implementation and verification](../../docs/t27-contact-management-verification.md)
+separates the current decision, historical evidence, technical review and activation.
 
 ### T27A
 

@@ -42,6 +42,7 @@ import (
 type t22aFixture struct {
 	*realLoginFixture
 	one, two        *Server
+	openReplica     func() *Server
 	role            string
 	ttl             time.Duration
 	passwordNotices securitynotice.Writer
@@ -67,7 +68,7 @@ func newT22AFixture(t *testing.T, ttl time.Duration) *t22aFixture {
 	}
 	api := &t22aFixture{realLoginFixture: f, role: id.Role, ttl: ttl,
 		passwordNotices: securitynotice.Writer{PolicyRevision: 1, ContactKey: f.cipher}}
-	open := func() *Server {
+	api.openReplica = func() *Server {
 		pool, err := session.OpenActionPrimary(f.ctx, dsn, id)
 		if err != nil {
 			t.Fatal("restricted action role", err)
@@ -75,7 +76,7 @@ func newT22AFixture(t *testing.T, ttl time.Duration) *t22aFixture {
 		t.Cleanup(pool.Close)
 		return api.replica(t, pool)
 	}
-	api.one, api.two = open(), open()
+	api.one, api.two = api.openReplica(), api.openReplica()
 	return api
 }
 
@@ -101,7 +102,9 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sms, err := smsotp.NewContactDelivery(smsotp.Config{FirstPasskeySender: loginSMSCapture{f.delivery}, HashPepper: bytes.Repeat([]byte{9}, 32), GlobalPerDay: 10000}, users, f.cipher, phoneFakeIndexer{}, loginSMSCapture{f.delivery})
+	sink := loginSMSCapture{f.delivery}
+	sms, err := smsotp.NewContactDelivery(smsotp.Config{FirstPasskeySender: sink, ContactChangeSender: sink, ContactRemovalSender: sink,
+		HashPepper: bytes.Repeat([]byte{9}, 32), GlobalPerDay: 10000}, users, f.cipher, phoneFakeIndexer{}, sink)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +148,8 @@ func (f *t22aFixture) replica(t *testing.T, pool *pgxpool.Pool) *Server {
 	contactProof.SetAccountPolicy(policy)
 	s.deps.ContactManagementProofs = contactProof
 	s.deps.Contacts, err = contactmanager.New(contactmanager.Deps{Primary: &primary, Authority: b.Login.Authority, Queries: db.New(pool), Cipher: f.cipher, Codes: codes,
-		Indexer: phoneFakeIndexer{}, Proofs: contactProof, Policy: policy, Grants: session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}})
+		Indexer: phoneFakeIndexer{}, Proofs: contactProof, Policy: policy, Notices: &f.passwordNotices,
+		Grants: session.ActionGrantAuthority{Consume: stepup.ConsumeSQLGrantTx, Validate: stepup.ValidateSQLGrantTx}})
 	if err != nil {
 		t.Fatal(err)
 	}

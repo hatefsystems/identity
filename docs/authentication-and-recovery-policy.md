@@ -210,6 +210,12 @@ path admits privileged, recovery or preauthentication authority.
 
 ## Contact Provenance and Cooldown
 
+[T27](t27-contact-management-verification.md) separates fresh management
+authority from ownership and retains exact current evidence. It neither
+creates recovery authority nor implements the following **T27A** history,
+24-hour cooldown and last recovery-eligible destination requirements. A
+verified contact is not proof that those requirements have been met.
+
 Store contact association/verification IDs, original association and verified UTC
 times, replacement/removal history, initial-registration exemption, security
 version and computed absolute `recovery_eligible_at`. Added/replaced contacts

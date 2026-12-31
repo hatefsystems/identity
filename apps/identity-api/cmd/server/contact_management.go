@@ -18,6 +18,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/envelope"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
@@ -45,10 +46,10 @@ func buildContactSMSSenders(environment string) (smsotp.Sender, smsotp.Sender, e
 // The unified writer is available for read/removal even without code providers.
 // Configured finite code/proof readers remain installed when issuance is off.
 func buildContactMaintenance(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, sms *smsotp.Service, policy accountpolicy.Policy) (*contactmanager.Service, *actionproof.Service, error) {
-	return buildContactMaintenanceForPrimary(environment, pool, admission, sessions, nil, nil, session.ActionGrantAuthority{}, sms, policy)
+	return buildContactMaintenanceForPrimary(environment, pool, admission, sessions, nil, nil, session.ActionGrantAuthority{}, sms, policy, nil)
 }
 
-func buildContactMaintenanceForPrimary(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, primary *session.PrimaryDB, authority *session.SQLAuthority, grants session.ActionGrantAuthority, sms *smsotp.Service, policy accountpolicy.Policy) (*contactmanager.Service, *actionproof.Service, error) {
+func buildContactMaintenanceForPrimary(environment string, pool *pgxpool.Pool, admission *contactadmission.Store, sessions *session.Manager, primary *session.PrimaryDB, authority *session.SQLAuthority, grants session.ActionGrantAuthority, sms *smsotp.Service, policy accountpolicy.Policy, notices *securitynotice.Writer) (*contactmanager.Service, *actionproof.Service, error) {
 	cfg, err := config.LoadContactManagement(environment)
 	if err != nil {
 		return nil, nil, err
@@ -71,7 +72,10 @@ func buildContactMaintenanceForPrimary(environment string, pool *pgxpool.Pool, a
 	if err != nil {
 		return nil, nil, err
 	}
-	deps := contactmanager.Deps{DB: pool, Primary: primary, Authority: authority, Grants: grants, Queries: db.New(pool), Sessions: sessions, Cipher: cipher, Policy: policy}
+	if primary == nil {
+		notices = &securitynotice.Writer{PolicyRevision: 1, ContactKey: cipher}
+	}
+	deps := contactmanager.Deps{DB: pool, Primary: primary, Authority: authority, Grants: grants, Queries: db.New(pool), Sessions: sessions, Cipher: cipher, Policy: policy, Notices: notices}
 	// Reads and provider-free removals do not need the phone blind-index key.
 	if os.Getenv(config.EnvBlindIndexPepper) != "" {
 		pepper, err := config.LoadBlindIndexPepper()

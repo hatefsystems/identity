@@ -1923,3 +1923,14 @@ HTTP tests, race inventory and bilingual production-binary journeys. Inspect
 `sql-session-evidence.json` from the same tested revision. Require complete
 teardown and the integration and race aggregates. Automated Chromium coverage
 cannot close independent GATE03, upstream C01 or production criteria.
+
+## T27 primary contact evidence
+
+The [T27 record](t27-contact-management-verification.md) supplements, not
+replaces, the historical verification-in-progress record. Require the seven
+T27 HTTP tests in `sql-action-decisions.json` alongside the T22A, T24 and
+T25 tests. Match the source, generated inputs, run and attempt across the
+integration and race aggregates. Require witnessed PostgreSQL blocking,
+one-winner state, exact intent counts, suppression and rollback, no skips and
+confirmed cleanup. T27-B01 is N/A; keep all browser regression gates. T38C
+owns contact UI accessibility. C01 requires independent review, not just CI.

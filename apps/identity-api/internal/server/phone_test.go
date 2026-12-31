@@ -23,6 +23,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactmanager"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/oidc/dpop"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
@@ -95,13 +96,13 @@ func (m *contactHTTPMock) Start(ctx context.Context, sess session.Session, targe
 	m.target, m.value, m.auth, m.source = target, value, auth, source
 	return m.result, m.err
 }
-func (m *contactHTTPMock) Finish(ctx context.Context, sess session.Session, target, handle, code string) (bool, error) {
+func (m *contactHTTPMock) Finish(ctx context.Context, sess session.Session, target, handle, code string, _ ...notification.Locale) (bool, error) {
 	m.check(ctx, sess)
 	m.finishCalls++
 	m.target, m.handle, m.code = target, handle, code
 	return m.changed, m.err
 }
-func (m *contactHTTPMock) Remove(ctx context.Context, sess session.Session, target string, auth contactmanager.Authorization) (bool, error) {
+func (m *contactHTTPMock) Remove(ctx context.Context, sess session.Session, target string, auth contactmanager.Authorization, _ ...notification.Locale) (bool, error) {
 	m.check(ctx, sess)
 	m.removeCalls++
 	m.target, m.auth = target, auth

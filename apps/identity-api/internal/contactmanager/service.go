@@ -28,6 +28,8 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/emailaddress"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/lifecycle"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
@@ -84,6 +86,7 @@ type Deps struct {
 	Codes     *contactcode.Service
 	Proofs    Proofs
 	Policy    accountpolicy.Policy
+	Notices   *securitynotice.Writer
 }
 
 // StrongAuthorization is genuinely earned and spent by the HTTP Step-up boundary.
@@ -95,7 +98,8 @@ type StrongAuthorization struct {
 	ExpiresAt                  time.Time
 }
 
-// Authorization carries exactly one already-spent strong grant or SQL action proof.
+// Authorization carries exactly one SQL Step-up token, scoped action proof or
+// already-spent grant from the non-SQL regression composition.
 type Authorization struct {
 	Grant    *StrongAuthorization
 	Proof    string
@@ -134,7 +138,8 @@ func missing(v any) bool {
 
 // New retains read/remove operation even when delivery and proof issuance are off.
 func New(deps Deps) (*Service, error) {
-	if deps.Queries == nil || missing(deps.Cipher) || deps.Primary == nil && (missing(deps.DB) || missing(deps.Sessions)) ||
+	if deps.Queries == nil || missing(deps.Cipher) || deps.Notices == nil || deps.Notices.PolicyRevision < 1 || missing(deps.Notices.ContactKey) ||
+		deps.Primary == nil && (missing(deps.DB) || missing(deps.Sessions)) ||
 		deps.Primary != nil && (deps.Primary.Pool == nil || deps.Authority == nil || deps.Grants.Consume == nil || deps.Grants.Validate == nil) {
 		return nil, ErrUnavailable
 	}
@@ -624,7 +629,8 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 	clear(raw)
 	digest := sha256.Sum256([]byte(handle))
 	var prepared *contactcode.PreparedOwnership
-	var expires time.Time
+	// Waiting for the deciding locks must not move the channel ceiling.
+	expires := time.Now().UTC().Add(s.deps.Codes.OwnershipTTL(channelFor(target)))
 	err = s.transaction(ctx, func(deadlineCtx context.Context, tx pgx.Tx) error {
 		q, u, guard, live, err := s.lock(deadlineCtx, tx, sess)
 		if err != nil {
@@ -643,13 +649,7 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 		if err != nil {
 			return err
 		}
-		expires = time.Now().UTC().Add(s.deps.Codes.OwnershipTTL(channelFor(target)))
-		for _, limit := range []time.Time{authority.ExpiresAt, sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {
-			if limit.Before(expires) {
-				expires = limit
-			}
-		}
-		expires = expires.UTC().Truncate(time.Millisecond)
+		expires = session.ActionDeadline(sess, expires, authority.ExpiresAt, live.IdleExpiry, live.AbsoluteExpiry).UTC().Truncate(time.Millisecond)
 		if !time.Now().Before(expires) {
 			return ErrExpired
 		}
@@ -741,9 +741,75 @@ func (s *Service) Start(ctx context.Context, sess session.Session, target, value
 	return StartResult{handle, expires}, nil
 }
 
+// A blind index can change independently of the association. Classify a first
+// verification by the actual stored value, even when it has no evidence yet.
+func (s *Service) ownershipOperation(ctx context.Context, u db.User, target, destination string, prior *contactproof.Evidence) (string, error) {
+	if prior != nil {
+		if prior.Destination == destination {
+			return "", nil // Preserve the original evidence, including its origin.
+		}
+		return "replaced", nil
+	}
+	if target == contactproof.Email {
+		if u.Email == nil {
+			return "added", nil
+		}
+		if *u.Email == destination {
+			return "verified", nil
+		}
+	} else {
+		if len(u.PhoneEncrypted) == 0 {
+			return "added", nil
+		}
+		plain, err := s.deps.Cipher.Decrypt(ctx, u.PhoneEncrypted)
+		defer clear(plain)
+		if err != nil || len(plain) == 0 {
+			return "", ErrUnavailable
+		}
+		if string(plain) == destination {
+			return "verified", nil
+		}
+	}
+	return "replaced", nil
+}
+
+func (s *Service) recordChange(ctx context.Context, tx pgx.Tx, u db.User, target, operation string, before *securitynotice.BeforeContactChange, locales []notification.Locale) error {
+	committed, err := s.deps.Queries.WithTx(tx).GetUserByID(ctx, u.ID)
+	if err != nil || committed.AuthVersion != u.AuthVersion+1 {
+		return ErrUnavailable
+	}
+	if operation == "" {
+		return nil // Reverification fences stale authority but establishes no new fact.
+	}
+	channel := "mobile"
+	if target == contactproof.Email {
+		channel = "email"
+	}
+	locale := notification.English
+	if len(locales) == 1 && locales[0].Valid() {
+		locale = locales[0]
+	}
+	writer := *s.deps.Notices
+	writer.AuditSubject = audit.SecurityIntentSubject(ctx)
+	if _, err := writer.Record(ctx, tx, securitynotice.Change{
+		Subject: u.ID, Actor: u.ID, Category: "contact", Revision: committed.AuthVersion, Before: before, Locale: locale,
+		Metadata: map[string]string{"channel": channel, "operation": operation},
+	}); err != nil {
+		return ErrUnavailable
+	}
+	// Addition and replacement also earn a verification fact, not a second alert.
+	if operation == "added" || operation == "replaced" {
+		if err := audit.EnqueueSecurityChangeTx(ctx, tx, writer.AuditSubject, u.ID, u.ID, "contact", committed.AuthVersion,
+			map[string]string{"channel": channel, "operation": "verified"}); err != nil {
+			return ErrUnavailable
+		}
+	}
+	return nil
+}
+
 // Finish rejects foreign bindings before the one irreversible ownership consume.
 // SQL finalization revalidates frozen authority read-only, never replaying start proofs.
-func (s *Service) Finish(ctx context.Context, sess session.Session, target, handle, code string) (bool, error) {
+func (s *Service) Finish(ctx context.Context, sess session.Session, target, handle, code string, locales ...notification.Locale) (bool, error) {
 	if !validTarget(target) || !validHandle(handle) || len(code) != 6 || strings.IndexFunc(code, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 		return false, ErrInvalid
 	}
@@ -834,7 +900,6 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err := s.validatePending(ctx, tx, q, sess, u, current, guard, protection); err != nil {
 			return err
 		}
-		sameEmail := target == contactproof.Email && u.Email != nil && *u.Email == destination
 		result := protection
 		prior := protection.Phone
 		if target == contactproof.Email {
@@ -846,8 +911,16 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err := result.CheckResulting(); err != nil {
 			return err
 		}
-		preserveEvidence := prior != nil && prior.Destination == destination
-		if !preserveEvidence {
+		operation, err := s.ownershipOperation(ctx, u, target, destination, prior)
+		if err != nil {
+			return err
+		}
+		var before *securitynotice.BeforeContactChange
+		if operation != "" {
+			before, err = s.deps.Notices.CaptureContactChange(ctx, tx, u.ID, securitynotice.Channel(channelFor(target)))
+			if err != nil {
+				return ErrUnavailable
+			}
 			var count int64
 			if target == contactproof.Email {
 				count, err = q.SetUserEmailIfAuthorized(ctx, db.SetUserEmailIfAuthorizedParams{UserID: u.ID, Email: destination, AuthVersion: u.AuthVersion, ExpiresAt: current.ExpiresAt})
@@ -868,7 +941,7 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
 			return ErrUnavailable
 		}
-		if target == contactproof.Email && !sameEmail {
+		if target == contactproof.Email && (operation == "added" || operation == "replaced") {
 			if _, err := lifecycle.EnqueueEmailChange(ctx, q, u.ID, u.Status); err != nil {
 				return ErrUnavailable
 			}
@@ -885,31 +958,8 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 				return safeError(err)
 			}
 		}
-		if !preserveEvidence {
-			committed, err := q.GetUserByID(ctx, u.ID)
-			if err != nil {
-				return ErrUnavailable
-			}
-			channel := "mobile"
-			exists := len(u.PhoneEncrypted) > 0
-			same := u.PhoneBlindIndex != nil && *u.PhoneBlindIndex == index
-			if target == contactproof.Email {
-				channel = "email"
-				exists = u.Email != nil
-				same = sameEmail
-			}
-			if !same {
-				operation := "added"
-				if exists {
-					operation = "replaced"
-				}
-				if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": operation}); err != nil {
-					return ErrUnavailable
-				}
-			}
-			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "verified"}); err != nil {
-				return ErrUnavailable
-			}
+		if err := s.recordChange(ctx, tx, u, target, operation, before, locales); err != nil {
+			return err
 		}
 		return s.deadline(ctx, tx, sess, current.ExpiresAt.Time)
 	})
@@ -921,11 +971,11 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 }
 
 // Remove remains provider-free. Present primary email is temporarily operation-gated.
-func (s *Service) Remove(ctx context.Context, sess session.Session, target string, auth Authorization) (bool, error) {
+func (s *Service) Remove(ctx context.Context, sess session.Session, target string, auth Authorization, locales ...notification.Locale) (bool, error) {
 	if !validTarget(target) {
 		return false, ErrInvalid
 	}
-	var count int64
+	var removed bool
 	err := s.transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q, u, guard, live, err := s.lock(ctx, tx, sess)
 		if err != nil {
@@ -938,7 +988,8 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 		if err != nil {
 			return ErrUnavailable
 		}
-		if s.deps.Primary != nil && target == contactproof.Phone && (len(u.PhoneEncrypted) != 0 || u.PhoneBlindIndex != nil) {
+		present := target == contactproof.Phone && (len(u.PhoneEncrypted) != 0 || u.PhoneBlindIndex != nil)
+		if s.deps.Primary != nil && present {
 			if _, err := q.DeleteCurrentContactChangeAttempt(ctx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
 				return ErrUnavailable
 			}
@@ -947,73 +998,59 @@ func (s *Service) Remove(ctx context.Context, sess session.Session, target strin
 		if err != nil {
 			return err
 		}
-		if target == contactproof.Phone && len(u.PhoneEncrypted) != 0 {
+		if present {
 			result := protection
 			result.Phone = nil
 			if err := result.CheckResulting(); err != nil {
 				return err
 			}
 		}
-		expires := authority.ExpiresAt
-		for _, limit := range []time.Time{sess.IdleExpiry, sess.AbsoluteExpiry, live.IdleExpiry, live.AbsoluteExpiry} {
-			if limit.Before(expires) {
-				expires = limit
-			}
-		}
-		expires = expires.UTC().Truncate(time.Millisecond)
 		currentLive, err := s.held(ctx, tx, sess, u)
 		if err != nil {
 			return err
 		}
-		for _, limit := range []time.Time{currentLive.IdleExpiry, currentLive.AbsoluteExpiry} {
-			if limit.Before(expires) {
-				expires = limit.UTC().Truncate(time.Millisecond)
-			}
-		}
+		expires := session.ActionDeadline(sess, authority.ExpiresAt, live.IdleExpiry, live.AbsoluteExpiry,
+			currentLive.IdleExpiry, currentLive.AbsoluteExpiry).UTC().Truncate(time.Millisecond)
 		if !time.Now().Before(expires) {
 			return ErrExpired
 		}
-		if target == contactproof.Phone {
-			count, err = q.RemoveManagedUserPhone(ctx, db.RemoveManagedUserPhoneParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
-		} else {
-			count, err = q.RemoveUserEmailIfAuthorized(ctx, db.RemoveUserEmailIfAuthorizedParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
+		if !present {
+			return s.deadline(ctx, tx, sess, expires)
 		}
-		if err != nil || count < 0 || count > 1 {
+		before, err := s.deps.Notices.CaptureContactChange(ctx, tx, u.ID, securitynotice.SMS)
+		if err != nil {
 			return ErrUnavailable
 		}
-		if count == 1 {
-			if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
-				return ErrUnavailable
-			}
+		count, err := q.RemoveManagedUserPhone(ctx, db.RemoveManagedUserPhoneParams{UserID: u.ID, AuthVersion: u.AuthVersion, ExpiresAt: stamp(expires)})
+		if err != nil {
+			return ErrUnavailable
+		}
+		if count != 1 {
+			return ErrExpired
+		}
+		if err := q.RevokeUserCredentials(ctx, u.ID); err != nil {
+			return ErrUnavailable
+		}
+		if s.deps.Primary == nil {
 			if _, err := q.DeleteCurrentContactChangeAttempt(ctx, db.DeleteCurrentContactChangeAttemptParams{UserID: u.ID, Target: target}); err != nil {
 				return ErrUnavailable
 			}
-			committed, err := q.GetUserByID(ctx, u.ID)
-			if err != nil {
-				return ErrUnavailable
-			}
-			channel := "mobile"
-			if target == contactproof.Email {
-				channel = "email"
-			}
-			if err := audit.EnqueueSecurityChangeTx(ctx, tx, audit.SecurityIntentSubject(ctx), u.ID, u.ID, "contact", committed.AuthVersion, map[string]string{"channel": channel, "operation": "removed"}); err != nil {
-				return ErrUnavailable
-			}
 		}
-		if !time.Now().Before(expires) {
-			return ErrExpired
+		if err := s.recordChange(ctx, tx, u, target, "removed", before, locales); err != nil {
+			return err
 		}
+		removed = true
 		return s.deadline(ctx, tx, sess, expires)
 	})
 	if err != nil {
 		return false, safeError(err)
 	}
-	if count == 1 {
+	if removed {
 		session.SecurityChangeCommitted(ctx)
 	} else {
 		session.OutcomeCommitted(ctx)
 	}
-	return count == 1, nil
+	return removed, nil
 }
 
 // CleanupExpired removes only bounded expired SQL state, without refunding authority.

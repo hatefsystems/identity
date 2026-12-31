@@ -659,6 +659,14 @@ provenance backfill. T14 does not compute recovery eligibility or grant a cooldo
 exemption; successor association history, cooldown and last-eligible protection
 remain [T27A](../.github/tasks/registration-single-contract-tasks.md#t27a).
 
+The [T27 deciding transaction](t27-contact-management-verification.md) uses
+the existing T14, T19A, T22A, T40B and T41A schema and privileges. Capture
+the before-image on that transaction before updating the association. Join
+each notice by its originating audit ID, not merely by version: an addition
+or replacement and its verification have distinct IDs but the same new
+version. An independent first verification has only one ID. An unchanged
+evidenced value retains its original ciphertext and verification time.
+
 ### Earned Facts and Constraints
 
 Relation/column names below are illustrative; final DDL/retention/ACLs require task

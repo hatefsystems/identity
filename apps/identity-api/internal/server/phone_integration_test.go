@@ -31,6 +31,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/crypto/kms"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/migrate"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/notification/securitynotice"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
@@ -182,7 +183,11 @@ func contactIntegrationManager(t *testing.T, f *realPasswordFixture, cipher cont
 		}
 		proofs.SetAccountPolicy(policy)
 	}
-	svc, err := contactmanager.New(contactmanager.Deps{DB: dbPool, Queries: db.New(f.pool), Sessions: f.manager, Cipher: cipher, Indexer: phoneFakeIndexer{}, Codes: codes, Proofs: proofs, Policy: policy})
+	if _, err := f.pool.Exec(f.ctx, "INSERT INTO public.security_notice_policies(revision,admit_new) VALUES(1,true) ON CONFLICT DO NOTHING"); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := contactmanager.New(contactmanager.Deps{DB: dbPool, Queries: db.New(f.pool), Sessions: f.manager, Cipher: cipher, Indexer: phoneFakeIndexer{}, Codes: codes, Proofs: proofs, Policy: policy,
+		Notices: &securitynotice.Writer{PolicyRevision: 1, ContactKey: cipher}})
 	if err != nil {
 		t.Fatal(err)
 	}
