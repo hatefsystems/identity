@@ -284,6 +284,7 @@ export function failureCategories(output) {
   const categories = [];
   for (const [category, pattern] of [
     ['go-build-cache', /build cache is required|GOCACHE.*not defined|LOCALAPPDATA.*not defined/i],
+    ['go-test-timeout', /^panic: test timed out after /m],
     ['configuration', /\bconfig:/i],
     ['governance', /governance|baseline/i],
     ['key-material', /missing.*key|key.*required|OIDC.*KEY/i],

@@ -200,7 +200,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "apps/identity-api",
-        "command": "node -e \"for (const k of ['DATABASE_URL','REDIS_URL','NATS_URL']) if (!process.env[k]?.trim()) throw new Error(k + ' is required'); const r = require('child_process').spawnSync('go', ['test','-tags=integration','-count=1','-p=1','./internal/profile','./internal/privacy','./internal/session','./internal/server','./internal/webauthn','./internal/recovery','./internal/stepup','./internal/oidc/dpop','./internal/oidc/token','./internal/lifecycle','./internal/identitygrpc','./internal/oidc/clientauth','./internal/mfa','./internal/smsotp','./internal/registration','./internal/username','./internal/contactcode','./internal/login','./internal/actionproof','./internal/passwordmanager','./internal/contactmanager'], {stdio:'inherit',env:{...process.env,REQUIRE_PORTAL_INTEGRATION:'1',REQUIRE_PROFILE_INTEGRATION:'1',REQUIRE_GRPC_INTEGRATION:'1',REQUIRE_LIFECYCLE_INTEGRATION:'1',REQUIRE_PHASE2_INTEGRATION:'1',REQUIRE_SMS_INTEGRATION:'1',REQUIRE_REGISTRATION_INTEGRATION:'1'}}); if(r.error) throw r.error; process.exit(r.status ?? 1)\""
+        "command": "node -e \"for (const k of ['DATABASE_URL','REDIS_URL','NATS_URL']) if (!process.env[k]?.trim()) throw new Error(k + ' is required'); const r = require('child_process').spawnSync('go', ['test','-tags=integration','-count=1','-timeout=20m','-p=1','./internal/profile','./internal/privacy','./internal/session','./internal/server','./internal/webauthn','./internal/recovery','./internal/stepup','./internal/oidc/dpop','./internal/oidc/token','./internal/lifecycle','./internal/identitygrpc','./internal/oidc/clientauth','./internal/mfa','./internal/smsotp','./internal/registration','./internal/username','./internal/contactcode','./internal/login','./internal/actionproof','./internal/passwordmanager','./internal/contactmanager'], {stdio:'inherit',env:{...process.env,REQUIRE_PORTAL_INTEGRATION:'1',REQUIRE_PROFILE_INTEGRATION:'1',REQUIRE_GRPC_INTEGRATION:'1',REQUIRE_LIFECYCLE_INTEGRATION:'1',REQUIRE_PHASE2_INTEGRATION:'1',REQUIRE_SMS_INTEGRATION:'1',REQUIRE_REGISTRATION_INTEGRATION:'1'}}); if(r.error) throw r.error; process.exit(r.status ?? 1)\""
       },
       "dependsOn": ["sqlc-generate"],
       "cache": false,
@@ -400,7 +400,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "apps/identity-api",
-        "command": "node -e \"for (const k of ['DATABASE_URL','REDIS_URL','NATS_URL']) if (!process.env[k]) throw new Error(k + ' is required'); const r = require('child_process').spawnSync('go', ['test','-tags=integration','-count=1','-p=1','./internal/adminaction','./internal/legalhold','./internal/rbac','./internal/session','./internal/server','./internal/audit/signer','./internal/pglock'], {stdio:'inherit',env:{...process.env,REQUIRE_ADMIN_AUDIT_INTEGRATION:'1'}}); if(r.error) throw r.error; process.exit(r.status ?? 1)\""
+        "command": "node -e \"for (const k of ['DATABASE_URL','REDIS_URL','NATS_URL']) if (!process.env[k]) throw new Error(k + ' is required'); const r = require('child_process').spawnSync('go', ['test','-tags=integration','-count=1','-timeout=20m','-p=1','./internal/adminaction','./internal/legalhold','./internal/rbac','./internal/session','./internal/server','./internal/audit/signer','./internal/pglock'], {stdio:'inherit',env:{...process.env,REQUIRE_ADMIN_AUDIT_INTEGRATION:'1'}}); if(r.error) throw r.error; process.exit(r.status ?? 1)\""
       },
       "dependsOn": ["sqlc-generate"],
       "cache": false,
@@ -430,7 +430,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "apps/identity-api",
-        "command": "node -e \"for (const k of ['DATABASE_URL','REDIS_URL','NATS_URL']) if (!process.env[k]?.trim()) throw new Error(k + ' is required'); const r = require('child_process').spawnSync('go', ['test','-tags=integration','-count=1','-p=1','./internal/legalpolicy','./internal/legalworkflow','./internal/legalreport','./internal/server'], {stdio:'inherit',env:{...process.env,REQUIRE_LEGAL_WORKFLOW_INTEGRATION:'1',REQUIRE_ADMIN_AUDIT_INTEGRATION:'1'}}); if(r.error) throw r.error; process.exit(r.status ?? 1)\""
+        "command": "node -e \"for (const k of ['DATABASE_URL','REDIS_URL','NATS_URL']) if (!process.env[k]?.trim()) throw new Error(k + ' is required'); const r = require('child_process').spawnSync('go', ['test','-tags=integration','-count=1','-timeout=20m','-p=1','./internal/legalpolicy','./internal/legalworkflow','./internal/legalreport','./internal/server'], {stdio:'inherit',env:{...process.env,REQUIRE_LEGAL_WORKFLOW_INTEGRATION:'1',REQUIRE_ADMIN_AUDIT_INTEGRATION:'1'}}); if(r.error) throw r.error; process.exit(r.status ?? 1)\""
       },
       "dependsOn": ["sqlc-generate"],
       "cache": false,

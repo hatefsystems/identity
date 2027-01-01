@@ -2187,6 +2187,7 @@ test('admin evidence never certifies startup, assertion, cleanup, identity or ca
 });
 
 test('worker diagnostic categories cannot disclose raw exception messages', () => {
+  assert.deepEqual(failureCategories('panic: test timed out after 10m0s'), ['go-test-timeout']);
   assert.deepEqual(failureCategories('config: a PRIVATE key is required; context deadline exceeded (SQLSTATE 42501)'), ['configuration', 'key-material', 'timeout', 'sqlstate-42501']);
   assert.deepEqual(failureCategories('private narrative and subject identifiers'), []);
   assert.deepEqual(failureCategories(undefined), []);
@@ -2692,7 +2693,9 @@ test('every nonparallel target preserves exact package inventories and serial un
     const packages = [...command.matchAll(/\.\/((?:internal|cmd)\/[a-z0-9/-]+)/g)].map((match) => match[1]);
     assert.deepEqual(packages, integrationPackages[name]);
     for (const flag of ['-tags=integration', '-count=1', '-p=1']) assert(command.includes(flag));
-    if (['test-security-db', 'test-retention-integration'].includes(name)) assert(command.includes('-timeout=20m'));
+    if (packages.includes('internal/server') || name === 'test-retention-integration') {
+      assert.deepEqual(command.match(/-timeout=[\w.]+/g), ['-timeout=20m'], name);
+    }
   }
 });
 
