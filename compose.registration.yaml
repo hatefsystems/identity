@@ -56,7 +56,6 @@ services:
       CONTACT_ADMISSION_CLEANUP_PASSWORD: ${CONTACT_ADMISSION_CLEANUP_PASSWORD:?Set the separate contact admission cleanup password}
     volumes:
       - ./tools/docker/registration/setup-cleanup.sh:/opt/registration/setup-cleanup.sh:ro
-      - ./apps/identity-api/db/roles/contact_recovery.sql:/opt/registration/contact_recovery.sql:ro
       - ./apps/identity-api/db/roles/contact_admission.sql:/opt/registration/contact_admission.sql:ro
       - ./apps/identity-api/db/roles/security_intent_enqueue.sql:/opt/registration/security_intent_enqueue.sql:ro
     depends_on:

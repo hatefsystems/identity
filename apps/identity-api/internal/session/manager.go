@@ -52,6 +52,7 @@ type IssueParams struct {
 	// RecoverySessionID is the public SID allocated with the saved-code
 	// decision. It is never the browser cookie or a normal session ID.
 	RecoverySessionID uuid.UUID
+	RecoveryDeadline  time.Time
 	AuthVersion       int64
 	AuthVersionSet    bool
 	Evidence          Evidence
@@ -150,6 +151,17 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 	}
 	idleExpiry := now.Add(idleTTL)
 	absoluteExpiry := now.Add(absoluteTTL)
+	if (p.RecoverySessionID == uuid.Nil) != p.RecoveryDeadline.IsZero() {
+		return Session{}, ErrAccountIneligible
+	}
+	if !p.RecoveryDeadline.IsZero() {
+		if !now.Before(p.RecoveryDeadline) {
+			return Session{}, ErrAccountIneligible
+		}
+		if p.RecoveryDeadline.Before(absoluteExpiry) {
+			absoluteExpiry = p.RecoveryDeadline
+		}
+	}
 	mfaCompletion := !p.PreauthDeadline.IsZero()
 	if mfaCompletion != (p.Evidence.TOTP && p.Evidence.Earned.Profile == ProfileNormal) {
 		return Session{}, ErrAccountIneligible
@@ -227,9 +239,9 @@ func (m *Manager) IssueContext(ctx context.Context, w http.ResponseWriter, p Iss
 		return Session{}, fmt.Errorf("session: persist: %w", err)
 	}
 
-	if mfaCompletion {
+	if mfaCompletion || p.RecoverySessionID != uuid.Nil {
 		delivered := m.now()
-		if delivered.Before(s.CreatedAt) || !delivered.Before(p.PreauthDeadline) || absoluteExpiry.Sub(delivered) < time.Second {
+		if delivered.Before(s.CreatedAt) || (mfaCompletion && !delivered.Before(p.PreauthDeadline)) || absoluteExpiry.Sub(delivered) < time.Second {
 			return Session{}, ErrAccountIneligible
 		}
 		m.cookie.WriteRemaining(w, token, absoluteExpiry.Sub(delivered))

@@ -63,20 +63,32 @@ const compose = (args, overrides = {}) =>
   ).catch(() => {
     throw new Error('Local registration Compose command failed');
   });
-const sql = (query) =>
-  compose([
-    'exec',
-    '-T',
-    'postgres',
-    'psql',
-    '-X',
-    '-U',
-    'identity',
-    '-d',
-    'identity',
-    '-Atc',
-    query,
-  ]);
+const sql = (query, user = 'identity') =>
+  compose(['exec', '-T', 'postgres', 'psql', '-X', '-U', user, '-d', 'identity', '-Atc', query]);
+const checkBirthGrant = async (expected) => {
+  const result = await sql(
+    `SELECT json_build_array(
+      current_user = session_user AND current_user = 'identity_registration_api',
+      has_function_privilege(p.oid,'EXECUTE'),
+      NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        WHERE a.grantee <> p.proowner AND (a.grantee <> r.oid OR a.is_grantable)),
+      has_function_privilege('identity_registration_cleanup',p.oid,'EXECUTE'),
+      has_function_privilege('identity_contact_admission_cleanup',p.oid,'EXECUTE'),
+      has_function_privilege('public.record_maintenance_contact_v1(uuid,text,timestamptz)','EXECUTE'),
+      has_function_privilege('public.reserve_recovery_fence_v1(bytea,uuid,bytea,boolean)','EXECUTE'),
+      has_function_privilege('public.take_recovery_fence_v1(bytea,uuid,bytea,boolean,boolean)','EXECUTE'),
+      has_any_column_privilege('public.contact_associations','INSERT,UPDATE'),
+      has_table_privilege('public.contact_associations','DELETE,TRUNCATE,TRIGGER'))
+    FROM pg_proc p JOIN pg_roles r ON r.rolname = current_user
+    WHERE p.oid = 'public.record_registration_contacts_v1(uuid)'::regprocedure`,
+    'identity_registration_api'
+  );
+  assert.deepEqual(
+    JSON.parse(result),
+    [true, expected, true, false, false, false, false, false, false, false],
+    'only the restricted registration API may receive birth execution, never history writes'
+  );
+};
 const check = (overrides) =>
   compose(
     [
@@ -115,23 +127,49 @@ try {
   await check();
   await checkAdmission();
   assert.deepEqual(
-    JSON.parse(await sql(`SELECT json_build_array(
+    JSON.parse(
+      await sql(`SELECT json_build_array(
       (SELECT count(*) FROM public.username_policy_artifacts),
       (SELECT count(*) FROM public.username_lookup_keys),
       (SELECT count(*) FROM public.username_active_policy
-        WHERE singleton AND policy_id IS NULL AND admission_state='uninstalled'))`)),
+        WHERE singleton AND policy_id IS NULL AND admission_state='uninstalled'))`)
+    ),
     [0, 0, 1],
     'worker-only provisioning must not install or activate a username authority'
   );
-  const before = await sql(
-    "SELECT rolpassword FROM pg_authid WHERE rolname='identity_registration_cleanup'"
+  await checkBirthGrant(true);
+  const credentialFingerprints = () =>
+    sql(`SELECT sha256(convert_to(rolpassword,'UTF8')) FROM pg_authid WHERE rolname IN (
+      'identity_registration_api','identity_registration_cleanup','identity_contact_admission_cleanup'
+    ) AND starts_with(rolpassword,'SCRAM-SHA-256$') ORDER BY rolname`);
+  const before = await credentialFingerprints();
+  assert.equal(
+    before.trim().split('\n').length,
+    3,
+    'all dedicated logins must have SCRAM passwords'
   );
-  assert.ok(before.startsWith('SCRAM-SHA-256$'), 'cleanup login must have a SCRAM password');
   await compose(['run', '--rm', '--no-deps', 'registration-setup']);
-  const after = await sql(
-    "SELECT rolpassword FROM pg_authid WHERE rolname='identity_registration_cleanup'"
+  await checkBirthGrant(true);
+  await sql(
+    'REVOKE EXECUTE ON FUNCTION public.record_registration_contacts_v1(uuid) FROM identity_registration_api'
   );
-  assert.ok(before === after, 'repeat provisioning must preserve existing credentials');
+  await checkBirthGrant(false);
+  await sql('ALTER ROLE identity_registration_api INHERIT');
+  try {
+    await assert.rejects(
+      () => compose(['run', '--rm', '--no-deps', 'registration-setup']),
+      /failed/
+    );
+    await checkBirthGrant(false);
+  } finally {
+    await sql('ALTER ROLE identity_registration_api NOINHERIT');
+  }
+  await compose(['run', '--rm', '--no-deps', 'registration-setup']);
+  await checkBirthGrant(true);
+  assert.ok(
+    before === (await credentialFingerprints()),
+    'repeat provisioning must preserve existing credentials'
+  );
   await assert.rejects(
     () => check({ REGISTRATION_CLEANUP_PASSWORD: randomBytes(32).toString('hex') }),
     /failed/
@@ -182,5 +220,5 @@ try {
   await rm(temp, { recursive: true, force: true });
 }
 console.log(
-  'Local registration cleanup credentials, least privileges, supervision and owned teardown passed; no messages sent.'
+  'Local registration birth grant, reprovisioning, cleanup credentials, least privileges, supervision and owned teardown passed; no messages sent.'
 );

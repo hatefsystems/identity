@@ -175,6 +175,62 @@ func TestT27AWaitAndReAddIntegration(t *testing.T) {
 	}
 }
 
+func TestT27AAssociationRetirementIntegration(t *testing.T) {
+	f := newT22AFixture(t, time.Minute)
+	writer := f.one.deps.SQLSessions.Login.Admission.Primary.Pool
+	q := db.New(f.pool)
+	for _, tc := range []struct{ name, reason string }{
+		{"replacement", "replaced"}, {"removal", "removed"}, {"revocation", "revoked"}, {"index-only", "revoked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := f.account(t, "password_only", false)
+			params := db.CurrentRecoveryContactParams{UserID: a.user.ID, Channel: "phone"}
+			before, err := q.CurrentRecoveryContact(f.ctx, params)
+			if err != nil || !before.InitialRegistration {
+				t.Fatal("missing initial phone association", err)
+			}
+			switch tc.name {
+			case "replacement":
+				const destination = "+989129941236"
+				encrypted, sealErr := f.cipher.Encrypt(f.ctx, []byte(destination))
+				if sealErr != nil {
+					t.Fatal(sealErr)
+				}
+				_, err = writer.Exec(f.ctx, `UPDATE users SET phone_encrypted=$2,phone_blind_index=$3 WHERE id=$1`, a.user.ID, encrypted, phoneFakeIndexer{}.Compute(destination))
+			case "removal":
+				_, err = writer.Exec(f.ctx, `UPDATE users SET phone_encrypted=NULL,phone_blind_index=NULL WHERE id=$1`, a.user.ID)
+			case "revocation":
+				_, err = writer.Exec(f.ctx, `DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel='phone'`, a.user.ID)
+			case "index-only":
+				_, err = writer.Exec(f.ctx, `UPDATE users SET phone_blind_index='fixture_new_index' WHERE id=$1`, a.user.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var retired bool
+			err = f.pool.QueryRow(f.ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE channel='phone' AND association_id=$2
+				AND verification_sha256=$3 AND ended_at IS NOT NULL AND end_reason=$4)=1
+				AND count(*) FILTER (WHERE channel='email' AND initial_registration AND ended_at IS NULL)=1
+				AND NOT EXISTS(SELECT FROM contact_verification_evidence WHERE user_id=$1 AND channel='phone')
+				FROM contact_associations WHERE user_id=$1`, a.user.ID, before.AssociationID, before.VerificationSha256, tc.reason).Scan(&retired)
+			if err != nil || !retired {
+				t.Fatal("wrong retirement or surviving evidence", tc.reason, err)
+			}
+			if tc.reason == "revoked" {
+				// Restoring the same evidence for the unchanged number must not restore authority.
+				if err := db.New(writer).PutContactVerificationEvidence(f.ctx, db.PutContactVerificationEvidenceParams{
+					UserID: a.user.ID, Channel: "phone", EvidenceEncrypted: before.EvidenceEncrypted,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := q.CurrentRecoveryContact(f.ctx, params); !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal("restored evidence revived retired association", err)
+				}
+			}
+		})
+	}
+}
+
 func TestT27AReverificationIntegration(t *testing.T) {
 	f := newT22AFixture(t, time.Minute)
 	for _, age := range []time.Duration{time.Hour, 25 * time.Hour} {
@@ -200,6 +256,53 @@ func TestT27AReverificationIntegration(t *testing.T) {
 		}
 		f.checkT27Intents(t, f.stateVersion(t, a, true), "email", "", "")
 	}
+	t.Run("unknown", func(t *testing.T) {
+		// A valid T14 registration envelope alone is not an association at birth.
+		a := t22aActor{realLoginAccount: f.realLoginFixture.account(t, "password_only", false)}
+		testaccount.SeedAssociation(f.ctx, t, f.pool, f.cipher, a.user.ID, "phone")
+		q := db.New(f.pool)
+		loginAndCheckUnknown := func() {
+			t.Helper()
+			login := loginHTTPBody(t, map[string]string{"identifier_type": "username", "identifier": a.name, "password": a.secret})
+			r := sqlRequest(t, f.one, f.browser, "POST", "/api/v1/auth/login", []byte(login), nil, "", false)
+			if r.Code != 204 || len(r.Result().Cookies()) != 1 {
+				t.Fatal("fresh login", r.Code)
+			}
+			a.cookie, a.sid = r.Result().Cookies()[0], r.Header().Get(portalSessionHeader)
+			got := f.t27Contact(t, a, "email")
+			if got == nil || !got.Verified || got.Value != *a.user.Email || got.VerifiedAt == nil || got.RecoveryStatus != "unknown" || got.RecoveryEligibleAt != nil {
+				t.Fatal("expected verified ownership with unknown recovery provenance")
+			}
+			var count int
+			if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM contact_associations WHERE user_id=$1 AND channel='email'`, a.user.ID).Scan(&count); err != nil || count != 0 {
+				t.Fatal("fabricated email history", err)
+			}
+			if binding, err := contactproof.BindRecoveryEmail(f.cipher)(f.ctx, q, a.user); err != nil || binding != "" {
+				t.Fatal("unknown email granted recovery authority", err)
+			}
+		}
+		loginAndCheckUnknown()
+		before, err := q.GetCurrentPrimaryContacts(f.ctx, a.user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof := f.earnProof(t, a, contactChangeProofPath, "email")
+		handle, body := t27ContentionStart(t, f, a, "email", *a.user.Email, proof)
+		r := t22aServe(f.two, f.maintenanceRequest(t, f.two, a, "POST", "/api/v1/users/me/email/verify", body, ""))
+		if r.Code != 200 {
+			t.Fatal("unknown-history reverification denied", r.Code)
+		}
+		t27ContentionOwnership(t, f, a, handle, "spent", false)
+		a.user = f.checkT27Decision(t, a, before, "email", "reverified", "")
+		loginAndCheckUnknown()
+		proof = f.earnProof(t, a, contactRemovalProofPath, "phone")
+		r = t22aServe(f.two, f.maintenanceRequest(t, f.two, a, "DELETE", "/api/v1/users/me/phone", "", proof))
+		if r.Code != 409 || errorBody(t, r) != "last_recovery_contact" {
+			t.Fatal("reverification relaxed the last-contact restriction", r.Code)
+		}
+		before.AuthVersion = a.user.AuthVersion
+		f.checkT27Decision(t, a, before, "phone", "", "")
+	})
 }
 
 type recoveryCommitWithoutAck struct{ recovery.Transacter }
@@ -256,8 +359,8 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 		return result.TransactionID, key
 	}
 	reject := func(token string) {
-		id, _, sid, err := flow.VerifyEnrollment(f.ctx, token, batch.Codes[1], "127.0.0.1")
-		if !errors.Is(err, recovery.ErrInvalidCode) || id != uuid.Nil || sid != uuid.Nil {
+		grant, err := flow.VerifyEnrollment(f.ctx, token, batch.Codes[1], "127.0.0.1")
+		if !errors.Is(err, recovery.ErrInvalidCode) || grant != (recovery.Enrollment{}) {
 			t.Fatal("stale authority", err)
 		}
 	}
@@ -272,8 +375,9 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, version, sid, err := flow.VerifyEnrollment(f.ctx, token, batch.Codes[0], "127.0.0.1")
-	if err != nil || id != a.user.ID || sid == uuid.Nil || version != a.user.AuthVersion {
+	enrollment, err := flow.VerifyEnrollment(f.ctx, token, batch.Codes[0], "127.0.0.1")
+	sid := enrollment.SessionID
+	if err != nil || enrollment.UserID != a.user.ID || sid == uuid.Nil || enrollment.AuthVersion != a.user.AuthVersion {
 		t.Fatal("restricted enrollment", err)
 	}
 	if err := f.sessionClient.Set(f.ctx, key, saved, time.Hour).Err(); err != nil {
@@ -288,7 +392,7 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	digest, basis := sha256.Sum256([]byte(sid.String())), sha256.Sum256([]byte(binding))
 	check := func(want bool) {
 		deadline, err := q.TakeRecoveryFence(f.ctx, db.TakeRecoveryFenceParams{UserID: a.user.ID, Handle: digest[:], Basis: basis[:], Enrollment: true})
-		if err != nil || deadline.Valid != want {
+		if err != nil || deadline.Valid != want || want && !deadline.Time.Equal(enrollment.Deadline) {
 			t.Fatal("restricted fence", err)
 		}
 	}
@@ -331,8 +435,8 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, version, sid, err = uncertain.VerifyEnrollment(f.ctx, ambiguous, batch.Codes[1], "127.0.0.1")
-	if !errors.Is(err, recovery.ErrOutcomeUnknown) || id != uuid.Nil || version != 0 || sid != uuid.Nil {
+	unknown, err := uncertain.VerifyEnrollment(f.ctx, ambiguous, batch.Codes[1], "127.0.0.1")
+	if !errors.Is(err, recovery.ErrOutcomeUnknown) || unknown != (recovery.Enrollment{}) {
 		t.Fatal("lost acknowledgement exposed authority", err)
 	}
 	status, err = codes.Status(f.ctx, a.user.ID)
@@ -356,8 +460,8 @@ func TestT27ASavedCodeFencesIntegration(t *testing.T) {
 	if err := tx.Commit(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	id, _, sid, err = flow.VerifyEnrollment(f.ctx, blocked, batch.Codes[2], "127.0.0.1")
-	if !errors.Is(err, recovery.ErrInvalidCode) || id != uuid.Nil || sid != uuid.Nil {
+	denied, err := flow.VerifyEnrollment(f.ctx, blocked, batch.Codes[2], "127.0.0.1")
+	if !errors.Is(err, recovery.ErrInvalidCode) || denied != (recovery.Enrollment{}) {
 		t.Fatal("repair barrier retained authority", err)
 	}
 }

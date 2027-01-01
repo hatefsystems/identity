@@ -123,10 +123,11 @@ func registrationRole(ctx context.Context, t *testing.T, root *pgxpool.Pool, kin
 	})
 	registrationExec(ctx, t, root, "GRANT CONNECT ON DATABASE "+pgx.Identifier{root.Config().ConnConfig.Database}.Sanitize()+" TO "+quoted)
 	registrationExec(ctx, t, root, "GRANT USAGE ON SCHEMA public TO "+quoted)
-	if kind == "cleanup" {
+	switch kind {
+	case "cleanup":
 		registrationExec(ctx, t, root, "GRANT SELECT, DELETE ON public.registration_attempts TO "+quoted)
 		registrationExec(ctx, t, root, "GRANT SELECT ON public.legal_holds TO "+quoted)
-	} else {
+	case "api":
 		registrationExec(ctx, t, root, "GRANT SELECT, INSERT ON public.registration_attempts TO "+quoted)
 		columns := make([]string, 0)
 		for _, column := range APIUpdateColumns() {
@@ -200,8 +201,12 @@ func TestRegistrationRealRolePrivilegesAndSchemaReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.CheckReady(ctx); err != ErrUnavailable {
+		t.Fatal("registration API admitted without birth grant", err)
+	}
+	registrationExec(ctx, t, root, "GRANT EXECUTE ON FUNCTION public.record_registration_contacts_v1(uuid) TO "+apiRole)
 	if err := s.CheckReady(ctx); err != nil {
-		t.Fatal("API schema/envelope readiness failed", err)
+		t.Fatal("API schema/birth/envelope readiness failed", err)
 	}
 	a, secret, err := s.Create(ctx, "person@example.com", "+989123456789", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", usernameValue(t, namespace.normalizer, fixtureUsername))
 	if err != nil {
@@ -225,6 +230,78 @@ func TestRegistrationRealRolePrivilegesAndSchemaReadiness(t *testing.T) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRegistrationBirthFunctionReadinessIntegration(t *testing.T) {
+	ctx, root := registrationDatabase(t)
+	api, apiRole := registrationRole(ctx, t, root, "api")
+	cleaner, _ := registrationRole(ctx, t, root, "cleanup")
+	maintenance, maintenanceRole := registrationRole(ctx, t, root, "maintenance")
+	registrationExec(ctx, t, root, "GRANT EXECUTE ON FUNCTION public.record_maintenance_contact_v1(uuid,text,timestamptz) TO "+maintenanceRole)
+	admission, admissionRole := registrationRole(ctx, t, root, "contact_cleanup")
+	registrationExec(ctx, t, root, "GRANT USAGE ON SCHEMA session_auth TO "+admissionRole)
+	registrationExec(ctx, t, root, "GRANT EXECUTE ON FUNCTION session_auth.purge_contact_admission(integer) TO "+admissionRole)
+	unrelated, _ := registrationRole(ctx, t, root, "unrelated")
+	store, err := NewStore(api, testCipher(t), 10, testUsernames(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const birth = "public.record_registration_contacts_v1(uuid)"
+	registrationExec(ctx, t, root, "GRANT EXECUTE ON FUNCTION "+birth+" TO "+apiRole)
+	if err := store.CheckReady(ctx); err != nil {
+		t.Fatal("restricted registration login not ready", err)
+	}
+	for _, q := range []struct {
+		login *pgxpool.Pool
+		sql   string
+	}{
+		{maintenance, `SELECT public.record_registration_contacts_v1(gen_random_uuid())`},
+		{cleaner, `SELECT public.record_registration_contacts_v1(gen_random_uuid())`},
+		{admission, `SELECT public.record_registration_contacts_v1(gen_random_uuid())`},
+		{unrelated, `SELECT public.record_registration_contacts_v1(gen_random_uuid())`},
+		{api, `SELECT public.record_maintenance_contact_v1(gen_random_uuid(),'phone',now())`},
+		{api, `INSERT INTO public.contact_associations DEFAULT VALUES`},
+		{api, `UPDATE public.contact_associations SET initial_registration=true`},
+		{api, `DELETE FROM public.contact_associations`},
+	} {
+		_, err := q.login.Exec(ctx, q.sql)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("registration and maintenance permissions not isolated: %s", q.sql)
+		}
+	}
+	registrationExec(ctx, t, root, "REVOKE EXECUTE ON FUNCTION "+birth+" FROM "+apiRole)
+	if err := store.CheckReady(ctx); err != ErrUnavailable {
+		t.Fatal("revoked grant accepted on repeated readiness", err)
+	}
+	registrationExec(ctx, t, root, "GRANT EXECUTE ON FUNCTION "+birth+" TO "+apiRole+" WITH GRANT OPTION")
+	if err := store.CheckReady(ctx); err != ErrUnavailable {
+		t.Fatal("delegable birth grant accepted", err)
+	}
+	registrationExec(ctx, t, root, "REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION "+birth+" FROM "+apiRole)
+	if err := store.CheckReady(ctx); err != nil {
+		t.Fatal("restored grant not detected", err)
+	}
+	registrationExec(ctx, t, root, "GRANT EXECUTE ON FUNCTION public.record_maintenance_contact_v1(uuid,text,timestamptz) TO "+apiRole)
+	if err := store.CheckReady(ctx); err != ErrUnavailable {
+		t.Fatal("combined birth and maintenance execution accepted")
+	}
+	registrationExec(ctx, t, root, "REVOKE EXECUTE ON FUNCTION public.record_maintenance_contact_v1(uuid,text,timestamptz) FROM "+apiRole)
+	// Even an executable UUID routine on the login's own search path and
+	// an executable public overload cannot substitute for the exact writer.
+	registrationExec(ctx, t, root, "CREATE SCHEMA "+apiRole)
+	registrationExec(ctx, t, root, "GRANT USAGE ON SCHEMA "+apiRole+" TO "+apiRole)
+	registrationExec(ctx, t, root, "ALTER FUNCTION "+birth+" SET SCHEMA "+apiRole)
+	registrationExec(ctx, t, root, `CREATE FUNCTION public.record_registration_contacts_v1(text) RETURNS void
+		LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, pg_temp AS $$ BEGIN RETURN; END $$;
+		REVOKE ALL ON FUNCTION public.record_registration_contacts_v1(text) FROM PUBLIC;
+		GRANT EXECUTE ON FUNCTION public.record_registration_contacts_v1(text) TO `+apiRole)
+	if err := store.CheckReady(ctx); err != ErrUnavailable {
+		t.Fatal("overload accepted for missing UUID signature", err)
+	}
+	if err := CheckCleanupReady(ctx, cleaner); err != nil {
+		t.Fatal("cleanup incorrectly depends on the registration function", err)
 	}
 }
 

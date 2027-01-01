@@ -14,6 +14,15 @@ tracked in [security readiness](security-testing-and-readiness.md) and
 
 ## Request and preference boundary
 
+The [T27A acceptance matrix](t27a-contact-recovery-cooldown-verification.md#independent-review-remediation)
+checks recovery time with an independent ICU formatter for English and Persian,
+automatic, Gregorian and Jalali calendars, UTC and Asia/Tehran, light and dark
+themes, and all five viewports. SQL and canonical UTC values remain unchanged.
+Observe before dashboard navigation: no automatic read, one explicit success,
+at most one nonce retry and no mutations. A separate delayed-response control
+checks clearing even in hidden DOM text, attributes and values. Keep captures
+masked. This does not certify native bfcache or assistive technology behavior.
+
 `apps/web/i18n/config.ts` defines the supported locales, calendar, appearance and zone
 validation. `server.ts` resolves each request's cookie; `request.ts` configures
 `next-intl` using an explicit catalog allowlist. The root retains `connection()`

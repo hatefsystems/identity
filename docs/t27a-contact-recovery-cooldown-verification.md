@@ -128,7 +128,7 @@ These checks do not activate saved-code families, ARC, a T29 grant writer or
 additional routes in SQL session mode.
 
 Drain pre-change writers and pending ceremonies before switching. Install
-migration 30, regenerate SQLC, provision registration EXECUTE separately,
+migrations 30 and 31 in order, regenerate SQLC, provision registration EXECUTE separately,
 apply the SQL action role delta and apply the combined contact role file
 only to the existing combined runtime. Keep login-only, cleanup, privileged
 and notification roles separate. Do not give the maintenance role birth
@@ -159,7 +159,7 @@ The [reviewed T27 run](https://github.com/hatefsystems/identity/actions/runs/528
 passed. The [post-merge run](https://github.com/hatefsystems/identity/actions/runs/52929684656)
 failed in SQL browser password verification and the admin cell's concurrent
 repair/reset test. Preserve those failures separately from T27A evidence.
-The race inventory in `.github/scripts/t22a-decisions.mjs` requires all four
+The original race inventory in `.github/scripts/t22a-decisions.mjs` required four
 T27A entries, every prior entry and zero skips. Use the repository verification
 skill for final-source local checks, the automatic PR run, merge parents,
 generated-input fingerprints, acceptance image checksum, exact suite inventories
@@ -173,3 +173,48 @@ Independent CP04, manual accessibility and bfcache, professional Persian
 security and legal review, hardware, ingress, provider and launch acceptance
 remain open. T41C alone may retire the present-email refusal. T28A still
 requires its own artifact handling decision and dependency review.
+
+## Independent review remediation
+
+The independent review of `fdf5cace6ec251639faf5c6fb6d2b346050e3d3f`
+returned conditional T27A and CP04, no merge and conditional isolated T28A
+development. [Run 53068508984](https://github.com/hatefsystems/identity/actions/runs/53068508984)
+tested merge `ffecd73a9d080b95a6830996115cdbdf6376ad9a` before remediation.
+Its 34 successful jobs, 15,569 integration and 1,628 race outcomes, 36 HTTP
+decisions (174 outcomes), 20 masked captures and 36 registration checks are
+historical, not evidence for the corrected tree. The following IDs refer to
+the review findings, not the similarly named backlog criteria.
+
+| Finding                    | Root cause                                                                 | Correction                                                                                                | Regression test                                                                                                         | Evidence                                                                                                               | Status                     |
+| -------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| B01                        | Schema probe did not require birth execution; retained roles missed grants | Check signature, restricted identity, ACL and definer; reconcile only the dedicated login                 | TestRegistrationBirthFunctionReadinessIntegration; TestRegistrationRestrictedBirthRollbackAndRetryIntegration           | Restricted SQL completion, revoke, no partial rows, retry; provider-free Compose smoke for fresh/repeated provisioning | Implemented                |
+| B02                        | Response, SQL reservation and relative cache TTL used different clocks     | Use the primary deadline, absolute Redis expiry rounded down, and separate capped enrollment handoff      | TestT27ARecoveryDeadlineIntegration; TestRedisTransactionDeadlineDoesNotSlide; TestRecoveryEnrollmentHandoffDeadline    | HTTP versus SQL and PEXPIRETIME, delayed save, decoys, equality, restart, lock expiry, replay and one winner           | Implemented                |
+| B03                        | Generic minimum deadline mapped maturity to authentication failure         | Force deferred constraints, then authorize and evaluate maturity at one primary instant, in that order    | TestT27ACooldownDecisionIntegration; TestT27ACooldownDenialsIntegration                                                 | Exact 409/403/401 contracts and simultaneous-boundary precedence                                                       | Implemented                |
+| B04                        | Direct fence assertions did not cover real enrollment completion           | Issue a restricted SID and verify actual synthetic UV registration through existing test-only composition | TestT27ARestrictedEnrollmentIntegration                                                                                 | 15 controls covering maintenance, generations, revocation, policy, repair, rollback, lost acknowledgements and replay  | Implemented                |
+| B05                        | Only alternate-contact maturation was witnessed                            | Observe the same PostgreSQL notice waiter across sole-target maturity                                     | TestT27ACooldownDecisionIntegration                                                                                     | Full row and intent comparisons, independent admission charges, spent proof and positive survivor                      | Implemented                |
+| Browser calendar/time zone | Display was checked outside active preferences                             | Independent ICU oracle and exact SQL/wire/DOM UTC comparison                                              | SQL session maintenance journeys                                                                                        | 24 combinations per starting locale at five viewports, two themes and both directions                                  | Implemented                |
+| Browser privacy clearing   | Hidden role could look detached                                            | Inspect structural text, attributes and values; release an outstanding response after invalidation        | SQL session stale control and history journey                                                                           | Masked captures, abort and no repopulation or automatic read                                                           | Implemented                |
+| Browser request accounting | Observer began after navigation                                            | Install before login/navigation, allow only named bootstrap traffic and bounded nonce retry               | SQL session contact observer                                                                                            | Zero initial reads, one explicit success per journey, one separate stale control, zero mutations                       | Implemented                |
+| N01                        | Table accepts non-birth version zero                                       | Retain historical shape; restricted writer requires an advanced version                                   | TestContactRetirementUpgradeIntegration                                                                                 | Version zero refused by writer, one accepted, original row unchanged                                                   | Table tightening deferred  |
+| N02                        | Trigger depth confused index-only loss with replacement                    | Migration 31 observes actual destination changes before T14 deletion                                      | TestContactRetirementUpgradeIntegration; TestT27AAssociationRetirementIntegration; TestT27ContactTransitionsIntegration | Replacement, removal, independent and index-only revocation                                                            | Implemented                |
+| N03                        | Unknown-origin check stopped at projection                                 | Complete unchanged ownership and sign in again                                                            | TestT27AReverificationIntegration                                                                                       | No fabricated history, exemption, recovery binding or last-contact removal                                             | Implemented                |
+| N04                        | Broad 4xx could pass on input validation                                   | Require the exact session denial on contact routes                                                        | TestT23ARepairBarrierIntegration                                                                                        | Read, email initiation and phone removal return 401 session_required                                                   | Implemented                |
+| N05                        | Earlier API description omitted current restrictions                       | Separate dormant saved-code behavior from ARC and production activation                                   | Live documentation reference check                                                                                      | API, data, operations, readiness, localization and backlog records                                                     | Updated                    |
+| N06                        | A passing implementation run is not independent authorization              | Keep the existing draft and request independent re-review                                                 | PR state and head comparison                                                                                            | [PR 36](https://github.com/hatefsystems/identity/pull/36)                                                              | Pending independent review |
+
+The local regression pass uses owned disposable PostgreSQL and Redis, synthetic
+authenticators and providers. It reproduced the original deadline disagreement
+and equality acceptance. The corrected cases require zero skips and cleanup.
+The integration and race aggregates check required named decisions in addition
+to the exact package inventories. The HTTP race inventory retains all earlier
+entries and adds five T27A tests. Actual local and hosted outcomes, merge parents,
+fingerprints and teardown are recorded against the final head in the draft PR;
+no new commit is made solely to describe its own workflow.
+
+The database owner must inventory non-birth version-zero rows before considering
+a stronger table constraint. Even a NOT VALID check would apply on retirement of
+an existing row. Do not rewrite history or invent provenance to satisfy it.
+Direct owner writes are not a runtime capability. Manual accessibility, native
+history restoration, Persian review, ingress and production prerequisites remain
+open. T27A-C01 and CP04 require independent re-review; this work activates neither
+ARC nor any production writer.

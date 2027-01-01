@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { acceptanceIdentity, assertIdentity } from './acceptance-report.mjs';
+import { acceptanceIdentity, assertIdentity, requiredRecoveryTests } from './acceptance-report.mjs';
 import { acceptanceLifecycle, probeRaceToolchain, startPortalServices } from './portal-harness.mjs';
 
 // These HTTP tests cross package boundaries not covered by the hosted
@@ -36,10 +36,7 @@ const expected = [
   'TestT27RemovalNoticeRollbackIntegration',
   'TestT27ScopedAuthorityAndAmbiguousSubmissionIntegration',
   'TestT27SupersessionIntegration',
-  'TestT27ALastContactIntegration',
-  'TestT27AWaitAndReAddIntegration',
-  'TestT27AReverificationIntegration',
-  'TestT27ASavedCodeFencesIntegration',
+  ...requiredRecoveryTests['internal/server'],
 ];
 async function runDecisions(selector) {
   const backend = fileURLToPath(new URL('../../apps/identity-api/', import.meta.url));

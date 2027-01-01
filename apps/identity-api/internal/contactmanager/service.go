@@ -955,7 +955,7 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err != nil {
 			return err
 		}
-		beforeEligibility, err := accountpolicy.CheckContactTransitionTx(ctx, tx, s.deps.Cipher, u, target, operation)
+		soleEligibleAt, err := accountpolicy.CheckContactTransitionTx(ctx, tx, s.deps.Cipher, u, target, operation)
 		if err != nil {
 			return err
 		}
@@ -1010,10 +1010,20 @@ func (s *Service) Finish(ctx context.Context, sess session.Session, target, hand
 		if err := s.recordChange(ctx, tx, u, target, operation, before, locales); err != nil {
 			return err
 		}
-		if !beforeEligibility.IsZero() && beforeEligibility.Before(current.ExpiresAt.Time) {
-			return session.CheckDecisionDeadlineTx(ctx, tx, session.ActionDeadline(sess, beforeEligibility))
+		if soleEligibleAt.IsZero() {
+			return s.deadline(ctx, tx, sess, current.ExpiresAt.Time)
 		}
-		return s.deadline(ctx, tx, sess, current.ExpiresAt.Time)
+		// Only disclose a newly applicable survivor conflict if the original
+		// authority is still live at the same post-write decision instant.
+		deadline := session.ActionDeadline(sess, current.ExpiresAt.Time, current.AuthorizationExpiresAt.Time)
+		now, err := session.CheckedDecisionTimeTx(ctx, tx, deadline)
+		if err != nil {
+			return err
+		}
+		if !now.Before(soleEligibleAt) {
+			return accountpolicy.ErrLastRecoveryContact
+		}
+		return nil
 	})
 	if err != nil {
 		return false, safeError(err)

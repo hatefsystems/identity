@@ -219,11 +219,20 @@ func (f *t22aFixture) checkT27Decision(t *testing.T, a t22aActor, before db.GetC
 		t.Fatal("non-mutating decision changed user metadata")
 	}
 	if operation == "removed" || operation == "replaced" || operation == "added" || operation == "verified" {
-		var current, retired int
-		err := f.pool.QueryRow(f.ctx, `SELECT count(*) FILTER(WHERE ended_at IS NULL AND NOT initial_registration AND auth_version=$3 AND recovery_eligible_at=verified_at+interval '24 hours'),
-        count(*) FILTER(WHERE ended_at IS NOT NULL AND end_reason=$4) FROM contact_associations WHERE user_id=$1 AND channel=$2`, u.ID, target, u.AuthVersion, operation).Scan(&current, &retired)
-		if err != nil || current != boolCount(operation != "removed") || (operation == "removed" && retired != 1) {
-			t.Fatal("wrong persisted recovery transition", err)
+		prior, next := before.EmailEvidence, after.EmailEvidence
+		if target == "phone" {
+			prior, next = before.PhoneEvidence, after.PhoneEvidence
+		}
+		// The no-alternate replacement fixture has ownership but no live history.
+		wantRetired := operation == "removed" || operation == "replaced" && suppression != "no_unchanged_contact"
+		var current, matched, retired int
+		err := f.pool.QueryRow(f.ctx, `SELECT count(*) FILTER(WHERE ended_at IS NULL),
+			count(*) FILTER(WHERE ended_at IS NULL AND NOT initial_registration AND auth_version=$3
+			AND recovery_eligible_at=verified_at+interval '24 hours' AND verification_sha256=sha256($5::bytea)),
+			count(*) FILTER(WHERE ended_at IS NOT NULL AND end_reason=$4 AND verification_sha256=sha256($6::bytea))
+			FROM contact_associations WHERE user_id=$1 AND channel=$2`, u.ID, target, u.AuthVersion, operation, next, prior).Scan(&current, &matched, &retired)
+		if err != nil || current != boolCount(operation != "removed") || matched != current || retired != boolCount(wantRetired) {
+			t.Fatal("wrong persisted recovery transition", operation, current, matched, retired, err)
 		}
 	}
 	if operation != "" && u.AuthEpoch <= a.user.AuthEpoch {

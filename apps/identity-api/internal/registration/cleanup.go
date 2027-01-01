@@ -104,10 +104,34 @@ func CheckSchema(ctx context.Context, database db.DBTX) error {
 	return nil
 }
 
-// CheckReady validates schema and a bound envelope round trip without storing it.
+// CheckReady validates the registration login, schema and a bound envelope
+// round trip. Cleanup shares the attempts schema, never the birth capability.
 func (s *Store) CheckReady(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	if err := CheckSchema(ctx, s.database); err != nil {
 		return err
+	}
+	// Resolve the exact routine on every probe without invoking the writer.
+	var ready bool
+	err := s.database.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.rolname = current_user
+		WHERE p.oid = pg_catalog.to_regprocedure('public.record_registration_contacts_v1(uuid)')
+		AND p.prokind = 'f' AND p.proargtypes[0] = 'pg_catalog.uuid'::pg_catalog.regtype
+		AND p.prorettype = 'pg_catalog.void'::pg_catalog.regtype AND NOT p.proretset
+		AND p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+		AND current_user = session_user AND r.rolcanlogin AND NOT r.rolinherit
+		AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
+		AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = r.oid OR roleid = r.oid)
+		AND r.oid <> p.proowner AND pg_catalog.has_schema_privilege(r.oid,p.pronamespace,'USAGE')
+		AND pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')
+		AND NOT pg_catalog.has_function_privilege(r.oid,'public.record_maintenance_contact_v1(uuid,text,timestamptz)','EXECUTE')
+		AND NOT pg_catalog.has_any_column_privilege(r.oid,'public.contact_associations','INSERT,UPDATE')
+		AND NOT pg_catalog.has_table_privilege(r.oid,'public.contact_associations','DELETE,TRUNCATE,TRIGGER')
+		AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+			WHERE a.grantee = 0 OR (a.grantee = r.oid AND a.is_grantable)))`).Scan(&ready)
+	if err != nil || !ready {
+		return ErrUnavailable
 	}
 	capability, err := NewCapability()
 	if err != nil {

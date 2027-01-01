@@ -1684,6 +1684,7 @@ GRANT USAGE ON SCHEMA public TO registration_api,registration_cleanup;
 GRANT EXECUTE ON FUNCTION public.enqueue_security_change(uuid,text,text,timestamptz),public.security_enqueue_ready(text) TO registration_api;
 INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('registration_api','identity.audit.registration','enqueue');
 GRANT EXECUTE ON FUNCTION public.record_registration_contacts_v1(uuid) TO registration_api;
+GRANT SELECT ON public.contact_associations,session_auth.policy TO registration_api;
 GRANT SELECT,INSERT,UPDATE ON public.users,public.webauthn_credentials TO registration_api;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.private_profile,public.contact_verification_evidence TO registration_api;
 GRANT SELECT ON public.username_policy_artifacts,public.username_lookup_keys,public.username_active_policy TO registration_api;

@@ -139,16 +139,36 @@ func TestCleanupInputCancellationAndLeastPrivileges(t *testing.T) {
 }
 
 type schemaDB struct {
-	db.DBTX
+	Database
 	ready    bool
 	err      error
+	birth    booleanRow
 	deadline time.Time
 }
 
-func (d *schemaDB) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+func (d *schemaDB) QueryRow(ctx context.Context, sql string, _ ...any) pgx.Row {
 	d.deadline, _ = ctx.Deadline()
+	if strings.Contains(sql, "public.record_registration_contacts_v1(uuid)") {
+		return d.birth
+	}
 	return booleanRow{d.ready, d.err}
 }
+
+func TestRegistrationBirthReadinessBoundedAndFailClosed(t *testing.T) {
+	store, _, _ := pendingFixture(t)
+	for _, birth := range []booleanRow{{value: true}, {}, {err: errors.New("private catalog diagnostics")}} {
+		database := &schemaDB{ready: true, birth: birth}
+		store.database = database
+		err := store.CheckReady(t.Context())
+		if (birth.value && err != nil) || (!birth.value && err != ErrUnavailable) {
+			t.Fatal("registration birth readiness did not enforce the restricted function grant", err)
+		}
+		if database.deadline.IsZero() || time.Until(database.deadline) > 5*time.Second {
+			t.Fatal("unbounded birth readiness probe")
+		}
+	}
+}
+
 func TestSchemaReadinessBoundedAndFailClosed(t *testing.T) {
 	for _, d := range []*schemaDB{{}, {err: errors.New("private-diagnostics")}, {ready: true}} {
 		err := CheckSchema(context.Background(), d)

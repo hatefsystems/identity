@@ -401,9 +401,18 @@ The sole explicit pre-handler DPoP nonce retry remains unchanged.
 
 If issuing the restricted session fails after a recovery code was consumed, the server fails closed and does not resurrect the code. The user must start again with another unused code.
 
-The current restricted flow is not the target ordinary recovery policy. No old
-contact proof or privileged exclusion is required and the final restricted-session
-deadline is not rechecked in recovery's deciding SQL transaction (F01/F02).
+These describe existing restricted handlers, not enabled recovery writers in
+the ordinary SQL or restricted Redis server. The SQL-backed start uses the
+original PostgreSQL reservation deadline for `expires_at` and an equally
+precise primary-clock timestamp for decoys. `expires_in` reports remaining
+whole seconds, not a fresh lease. Redis uses absolute millisecond expiry
+rounded down. A restored cache value cannot replace a spent or expired SQL
+claim. Eligibility, privileged exclusion and the original transaction deadline
+are rechecked before code deletion commits. Successful redemption reserves a
+distinct restricted fence. Cookie delivery cannot renew it; UV completion
+checks the current association, repair state, policy, SID and original deadlines
+again. No new route or fresh old-contact proof is introduced. ARC plus fresh
+eligible old-contact proof and repair activation belong to later work.
 Generation does not revoke already-derived recovery sessions. Enabled TOTP still
 gates later normal login; it is inaccurate to describe universal TOTP bypass or
 safe consumer recovery merely because the restricted cookie cannot open the portal.

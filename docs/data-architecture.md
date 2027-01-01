@@ -663,6 +663,15 @@ and terminal reason. Changing T14 evidence retires history. Only account
 purge cascades deletion to history and its purpose-bound, expiring
 `contact_recovery_fences`. Existing accounts receive no inferred exemption.
 
+Forward-only migration 31 classifies removal or replacement from the changed
+user destination before the T14 invalidation trigger deletes the proof. A
+remaining evidence change, including blind-index-only invalidation, retires
+as revoked. The definer locks evidence in channel order before history. The
+upgrade preserves existing terminal reasons, digests, hold restrictions,
+erasure cascades, definer ownership and restricted grants. It grants no direct
+history updates. Maintenance issuance requires a positive security version;
+owner-seeded version-zero rows remain readable and retireable without a backfill.
+
 The [T27 deciding transaction](t27-contact-management-verification.md) uses
 the existing T14, T19A, T22A, T40B and T41A schema and privileges. Capture
 the before-image on that transaction before updating the association. Join

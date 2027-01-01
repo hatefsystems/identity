@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
@@ -127,8 +129,60 @@ func TestSessionAuthorityUpgradeAsRestrictedMigrator(t *testing.T) {
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal("restricted v14 upgrade after bootstrap", err)
 	}
-	if v, err := p.GetDBVersion(ctx); err != nil || v != 30 {
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 31 {
 		t.Fatal("unexpected lineage after upgrade", v, err)
+	}
+}
+
+func TestContactRetirementUpgradeIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	defer cancel()
+	database := openTestDB(ctx, t)
+	p, err := NewProvider(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce v30's nested DELETE with owner-seeded, version-zero history.
+	execFixture(ctx, t, database, `INSERT INTO users(phone_encrypted,phone_blind_index) VALUES ('fixture','first');
+		INSERT INTO contact_verification_evidence SELECT id,'phone',repeat('a',100)::bytea FROM users;
+		INSERT INTO contact_associations(user_id,channel,verification_sha256,verified_at,method,recovery_eligible_at,auth_version)
+		SELECT user_id,channel,sha256(evidence_encrypted),now(),'sms_otp',now()+interval '24 hours',0 FROM contact_verification_evidence;
+		UPDATE users SET phone_blind_index='second'`)
+	history := func() string {
+		t.Helper()
+		var row string
+		if err := database.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM contact_associations a
+			WHERE NOT initial_registration AND auth_version=0 AND ended_at IS NOT NULL AND end_reason='replaced'`).Scan(&row); err != nil {
+			t.Fatal("missing original v30 classification", err)
+		}
+		return row
+	}
+	before := history()
+	if _, err := p.UpTo(ctx, 31); err != nil {
+		t.Fatal(err)
+	}
+	if history() != before {
+		t.Fatal("upgrade rewrote historical retirement")
+	}
+	// Keep every other admission condition identical, including same-transaction
+	// user and evidence writes. Only an advanced version may start maintenance.
+	const record = `INSERT INTO contact_verification_evidence SELECT id,'phone',repeat('b',100)::bytea FROM users;
+		SELECT public.record_maintenance_contact_v1(id,'phone',clock_timestamp()) FROM users`
+	_, err = database.ExecContext(ctx, `UPDATE users SET auth_version=auth_version;`+record)
+	var violation *pgconn.PgError
+	if !errors.As(err, &violation) || violation.Code != "23514" || violation.Message != "contact maintenance evidence unavailable" {
+		t.Fatal("maintenance writer did not reject version zero", err)
+	}
+	execFixture(ctx, t, database, `UPDATE users SET auth_version=auth_version+1;`+record)
+	execFixture(ctx, t, database, `UPDATE users SET phone_blind_index='third'`)
+	var retired bool
+	err = database.QueryRowContext(ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE NOT initial_registration
+		AND auth_version=1 AND ended_at IS NOT NULL AND end_reason='revoked')=1 FROM contact_associations`).Scan(&retired)
+	if err != nil || !retired || history() != before {
+		t.Fatal("index-only invalidation did not retire just the new generation as revoked", err)
 	}
 }
 

@@ -21,6 +21,17 @@ WHERE a.user_id=sqlc.arg('user_id')::uuid AND a.channel=sqlc.arg('channel')::tex
 SELECT public.reserve_recovery_fence_v1(sqlc.arg('handle')::bytea,sqlc.arg('user_id')::uuid,
        sqlc.arg('basis')::bytea,sqlc.arg('enrollment')::boolean)::timestamptz AS deadline;
 
+-- name: StartRecoveryTransaction :one
+-- Issue the same primary-clock deadline shape even when no authority exists.
+WITH reservation AS MATERIALIZED (
+  SELECT public.reserve_recovery_fence_v1(sqlc.arg('handle')::bytea,
+         CASE WHEN sqlc.arg('eligible')::boolean THEN sqlc.arg('user_id')::uuid END,
+         sqlc.arg('basis')::bytea, false) AS expires
+)
+SELECT (expires IS NOT NULL)::boolean AS reserved,
+       COALESCE(expires, clock_timestamp() + interval '10 minutes')::timestamptz AS deadline
+FROM reservation;
+
 -- name: TakeRecoveryFence :one
 SELECT public.take_recovery_fence_v1(sqlc.arg('handle')::bytea,sqlc.arg('user_id')::uuid,
        sqlc.arg('basis')::bytea,sqlc.arg('enrollment')::boolean,sqlc.arg('consume')::boolean)::timestamptz AS deadline;

@@ -750,7 +750,7 @@ async function journey(browser, harness, locale, { first, second }) {
             animations: 'disabled',
             mask: [
               page.locator(
-                '#overview-profile, main dd, main .font-mono, input, textarea, [data-username-private], [data-legal-private]'
+                '#overview-profile, main dd, main .font-mono, input, textarea, [data-username-private], [data-legal-private], [data-recovery-private]'
               ),
             ],
           });
@@ -1032,6 +1032,26 @@ try {
       guard = guardBrowserFailures(finish);
       client = await chromium.launch({ channel: 'chromium', args: [`--ignore-certificate-errors-spki-list=${owned.tlsSPKI}`] });
       const result = await journey(client, owned, contexts, locale);
+      if (journey === maintenanceJourneys) {
+        const { recoveryContacts: core, recoveryContactsStale: control } = result;
+        const expected = [];
+        for (const language of browserLocales)
+          for (const calendar of ['auto', 'gregory', 'persian'])
+            for (const zone of ['UTC', 'Asia/Tehran'])
+              for (const theme of ['light', 'dark'])
+                expected.push(`${language}/${calendar}/${zone}/${theme}`);
+        const actual = core.preferences.map(
+          ({ locale, calendar, timeZone, theme }) => `${locale}/${calendar}/${timeZone}/${theme}`
+        );
+        assert.deepEqual(actual.sort(), expected.sort(), 'Incomplete recovery display matrix');
+        assert.equal(core.viewports, 5);
+        assert(core.reads === 1 && control.reads === 1 && control.staleResponseDiscarded);
+        const contacts = owned.routeEvidence.get('GET /api/v1/users/me/contacts');
+        assert(
+          contacts?.length === 2 && contacts[0] + contacts[1] === core.reads + control.reads,
+          'Ingress contact reads differed from the core and stale-response control'
+        );
+      }
       owned.sms.assertComplete(smsCount);
       owned.assertHealthy();
       owned.assertPrivateLogs();

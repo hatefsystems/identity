@@ -26,6 +26,29 @@ export const integrationPackages = Object.freeze({
 });
 for (const packages of Object.values(integrationPackages)) Object.freeze(packages);
 export const integrationTargets = Object.freeze(Object.keys(integrationPackages));
+// Require the security decisions themselves, not a historical total that can
+// be satisfied by unrelated tests. Both aggregates retain the full inventory.
+export const requiredRecoveryTests = {
+  'internal/server': [
+    'TestT27ALastContactIntegration',
+    'TestT27AWaitAndReAddIntegration',
+    'TestT27AReverificationIntegration',
+    'TestT27ASavedCodeFencesIntegration',
+    'TestT27AAssociationRetirementIntegration',
+    'TestT27ACooldownDecisionIntegration',
+    'TestT27ACooldownDenialsIntegration',
+    'TestT27ARecoveryDeadlineIntegration',
+    'TestT27ARestrictedEnrollmentIntegration',
+  ],
+  'internal/migrate': ['TestContactRetirementUpgradeIntegration'],
+  'internal/registration': [
+    'TestRegistrationBirthReadinessBoundedAndFailClosed',
+    'TestRegistrationBirthFunctionReadinessIntegration',
+    'TestRegistrationRestrictedBirthRollbackAndRetryIntegration',
+  ],
+  'internal/session': ['TestRecoveryEnrollmentHandoffDeadline'],
+  'internal/recovery': ['TestRedisTransactionDeadlineDoesNotSlide'],
+};
 export const racePackages = Object.freeze(['./internal/recovery', './internal/mfa', './internal/oidc/clientauth', './internal/adminaction', './internal/smsotp', './internal/registration', './internal/audit/signer', './internal/geography', './internal/contactcode', './internal/actionproof', './internal/passwordmanager', './internal/webauthn', './internal/contactmanager', './internal/privileged']);
 export const raceToolchainProfile = 'linux-amd64-cgo-go1.26.5-gcc';
 const digest = /^[0-9a-f]{64}$/;
@@ -252,6 +275,12 @@ export function aggregateReports(reports, kind, identity) {
     const result = report.results[0];
     const name = result.target.slice('identity-api:'.length);
     assertExecutedEvidence(result, kind === 'integration' ? integrationPackages[name] : [name.slice(2)]);
+    for (const item of result.packageEvidence) {
+      const pkg = item.package.slice(identityGoModule.length + 1);
+      for (const required of requiredRecoveryTests[pkg] ?? []) {
+        assert(item.tests.includes(required), `Missing required recovery decision: ${required}`);
+      }
+    }
     for (const value of [report.timings?.startup, report.timings?.cleanup, result.duration]) assert(Number.isSafeInteger(value) && value >= 0, 'Missing lifecycle timings');
   }
   return { schema: 1, kind, scope: 'full', status: 'passed', identity, cleanup: { completed: true },

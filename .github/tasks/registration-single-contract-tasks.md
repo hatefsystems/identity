@@ -1547,6 +1547,12 @@ separates the current decision, historical evidence, technical review and activa
 | Documentation updates           | T27A-D01: publish contact history/eligibility transition matrix and preserve T41C activation dependency.                                                                               |
 | Completion criteria             | T27A-C01: GATE01/GATE02/GATE03, CP04 review and boundary/re-add/last-eligible/concurrent evidence.                                                                                     |
 
+T27A independent review returned conditional technical acceptance and a merge
+hold. [Remediation and regression inventory](../../docs/t27a-contact-recovery-cooldown-verification.md#independent-review-remediation)
+remain subject to independent T27A-C01 and CP04 re-review on the corrected
+draft head. The T41C email-removal dependency and T28A artifact handling
+decision are unchanged. No new development or production activation is implied.
+
 ### T28A
 
 | Section                         | Requirement                                                                                                                                                                                                                                                                                                                                                        |

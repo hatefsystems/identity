@@ -1945,3 +1945,10 @@ restricted grant invalidation and masked bilingual browser evidence.
 The automatic draft PR run supplies source-bound inventories and teardown.
 Independent CP04 review, manual GATE03, ingress, route provisioning and
 production acceptance remain open. The T41C gate remains in force.
+
+For [independent re-review](t27a-contact-recovery-cooldown-verification.md#independent-review-remediation),
+require the restricted birth ACL and rollback cases, migration 30 to 31 with
+unchanged historical rows, deadline agreement across PostgreSQL and Redis,
+both lock-boundary directions, both enrollment COMMIT acknowledgement losses,
+and the two separate bilingual contact read controls. No implementation run
+closes T27A-C01 or CP04 by itself.
