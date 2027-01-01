@@ -124,6 +124,7 @@ func TestT27AWaitAndReAddIntegration(t *testing.T) {
         AND NOT has_function_privilege($1,'reserve_recovery_fence_v1(bytea,uuid,bytea,boolean)','EXECUTE')`, f.role).Scan(&limited); err != nil || !limited {
 		t.Fatal("contact writer has excessive history privileges", err)
 	}
+	replica, barrier := f.traceStatement(t, t27ContentionAccountLock)
 	at := f.maintenanceHistory(t, a, "email", 24*time.Hour-2*time.Second)
 	f.earnUV(t, &a, 1)
 	a.user = f.stateVersion(t, a, false)
@@ -134,58 +135,18 @@ func TestT27AWaitAndReAddIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := f.maintenanceRequest(t, f.two, a, "DELETE", "/api/v1/users/me/phone", "", "")
-	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
-	defer cancel()
-	hold, err := f.pool.Begin(ctx)
+	req := f.maintenanceRequest(t, replica, a, "DELETE", "/api/v1/users/me/phone", "", "")
+	hold, err := f.pool.Begin(f.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = hold.Rollback(f.ctx) }()
-	if err := pglock.LockAccount(ctx, hold, a.user.ID); err != nil {
+	if err := pglock.LockAccount(f.ctx, hold, a.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	observer, err := f.pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer observer.Release()
-	if _, err := observer.Conn().Prepare(ctx, "cooldown_wait", `SELECT EXISTS(SELECT FROM pg_stat_activity a JOIN pg_locks l ON a.pid=l.pid
-       WHERE a.datname=current_database() AND a.usename=$1 AND a.wait_event_type='Lock'
-       AND NOT l.granted AND l.waitstart<$4::timestamptz AND $2::integer=ANY(pg_blocking_pids(a.pid)) AND position($3 in a.query)>0)`); err != nil {
-		t.Fatal(err)
-	}
-	// Start the request just before the threshold. Keep the actual wait
-	// inside the unchanged 200 ms PostgreSQL lock timeout.
-	if _, err := hold.Exec(ctx, "SELECT pg_sleep(greatest(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))-0.100))", at); err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() { result <- t22aServe(f.two, req.WithContext(ctx)) }()
-	for {
-		var witnessed bool
-		err := observer.QueryRow(ctx, "cooldown_wait", f.role, hold.Conn().PgConn().PID(), t27ContentionAccountLock, at).Scan(&witnessed)
-		if err != nil {
-			t.Fatal("observing account mutex", err)
-		}
-		if witnessed {
-			break
-		}
-		select {
-		case r := <-result:
-			t.Fatal("action returned before lock wait", r.Code)
-		case <-ctx.Done():
-			t.Fatal("required lock wait absent")
-		case <-time.After(time.Millisecond):
-		}
-	}
-	if _, err := hold.Exec(ctx, "SELECT pg_sleep(greatest(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))", at); err != nil {
-		t.Fatal(err)
-	}
-	if err := hold.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if r := <-result; r.Code != 204 {
+	// Authenticate before the narrow lock window, then witness the same
+	// PostgreSQL waiter on both sides of the survivor's cooldown boundary.
+	if r := f.expireAtStatement(t, hold, replica, barrier, req, at); r.Code != 204 {
 		t.Fatal("survivor decision", r.Code, errorBody(t, r))
 	}
 	a.user = f.checkT27Decision(t, a, before, "phone", "removed", "no_admitted_route")
