@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { assertBrowserTheme, browserViewports, configureBrowserPreferences, localizedText, setBrowserLocale } from './browser-localization.mjs';
+import {
+  assertBrowserTheme,
+  browserViewports,
+  configureBrowserPreferences,
+  exercisePreferenceSwitch,
+  localizedText,
+  setBrowserLocale,
+  setBrowserTheme,
+  waitForFonts,
+} from './browser-localization.mjs';
 import {
   addAuthenticator,
   api,
@@ -18,6 +27,7 @@ import {
 const challenge = '/api/v1/auth/stepup/challenge';
 const verify = '/api/v1/auth/stepup/verify';
 const password = '/api/v1/users/me/password';
+const contacts = '/api/v1/users/me/contacts';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 function denied(result, status, reason) {
@@ -182,9 +192,12 @@ async function maintenanceActor(browser, harness, contexts, scenario) {
   const { context, observed } = await newContext(browser, harness);
   contexts.push(context);
   const page = await context.newPage();
+  // The password helper already navigates to /dashboard before returning.
+  const contactTraffic =
+    scenario === 'contact-cooldown' ? observeContacts(page, harness.origin) : undefined;
   const authenticator = await addAuthenticator(page, account.credentials[0]);
   let sessionID;
-  if (scenario === 'password-only') {
+  if (scenario === 'password-only' || scenario === 'contact-cooldown') {
     const profile = await firstPasskeyPasswordSession(page, harness, account);
     sessionID = profile.session.id;
   } else {
@@ -196,7 +209,7 @@ async function maintenanceActor(browser, harness, contexts, scenario) {
   }
   assert(uuid.test(sessionID));
   harness.secrets.push(sessionID);
-  return { account, context, page, observed, sessionID, authenticator };
+  return { account, context, page, observed, sessionID, authenticator, contactTraffic };
 }
 
 const button = (scope, text) => scope.getByRole('button', { name: localizedText(text), exact: true });
@@ -204,7 +217,10 @@ const label = (scope, text) => scope.getByLabel(localizedText(text), { exact: tr
 
 async function focused(control) {
   await control.waitFor();
-  assert(await control.evaluate((node) => node === document.activeElement), 'Password keyboard focus');
+  assert(
+    await control.evaluate((node) => node === document.activeElement),
+    'Expected keyboard focus'
+  );
 }
 
 async function passwordReview(page, action, totp) {
@@ -586,6 +602,442 @@ function enrollmentTOTP(secret) {
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
 }
 
+// One outstanding request, at most one pre-handler challenge, then one 200.
+// Observe failed attempts too, not just successful responses at the ingress.
+function observeContacts(page, origin) {
+  const bootstrap = new Set([
+    'HEAD /api/v1/users/me',
+    'GET /api/v1/users/me',
+    'GET /api/v1/auth/webauthn/keys',
+    'GET /api/v1/auth/recovery-codes/status',
+  ]);
+  let dashboard = false;
+  let restoring = false;
+  let invalid = false;
+  let sessionID, pending, nonce;
+  let initialReads = 0;
+  let attempts = 0;
+  let reads = 0;
+  let mutations = 0;
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (request.isNavigationRequest() && url.pathname.startsWith('/dashboard')) dashboard = true;
+    if (!url.pathname.startsWith('/api/')) return;
+    const method = request.method();
+    if (
+      !dashboard &&
+      method === 'POST' &&
+      ['/api/v1/auth/login', '/api/v1/auth/webauthn/login/generate-options'].includes(url.pathname)
+    )
+      return;
+    if (method !== 'GET' && method !== 'HEAD') mutations++;
+    if (
+      (!sessionID || restoring) &&
+      bootstrap.has(`${method} ${url.pathname}`) &&
+      request.url() === origin + url.pathname
+    )
+      return;
+    if (!sessionID && url.pathname === contacts) initialReads++;
+    attempts++;
+    if (
+      request.url() !== origin + contacts ||
+      method !== 'GET' ||
+      !sessionID ||
+      pending ||
+      reads ||
+      attempts > 2
+    ) {
+      invalid = true;
+      return;
+    }
+    pending = request;
+    const headers = request.headers();
+    if (
+      headers['x-portal-session'] !== sessionID ||
+      headers['x-action-proof'] ||
+      headers['x-step-up-auth'] ||
+      request.postData() !== null
+    )
+      invalid = true;
+    try {
+      const claims = JSON.parse(Buffer.from(headers.dpop.split('.')[1], 'base64url'));
+      if (claims.nonce !== nonce) invalid = true;
+    } catch {
+      invalid = true;
+    }
+  });
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname !== contacts) return;
+    if (pending !== response.request()) invalid = true;
+    pending = undefined;
+    const headers = response.headers();
+    if (response.status() === 200) reads++;
+    else if (
+      response.status() === 401 &&
+      !nonce &&
+      !reads &&
+      /^[A-Za-z0-9._~-]{1,1024}$/.test(headers['dpop-nonce'] ?? '') &&
+      headers['www-authenticate'] === 'DPoP error="use_dpop_nonce"'
+    )
+      nonce = headers['dpop-nonce'];
+    else invalid = true;
+  });
+  return {
+    activate(sid) {
+      assert(
+        dashboard && !sessionID && !invalid && !initialReads && !attempts && !reads && !mutations,
+        'Automatic contact read or unexpected dashboard initialization traffic'
+      );
+      sessionID = sid;
+    },
+    allowRestore(allowed) {
+      restoring = allowed;
+    },
+    verify() {
+      const nonceChallenges = Number(Boolean(nonce));
+      assert(
+        !invalid && !pending && !mutations && reads === 1 && attempts === 1 + nonceChallenges,
+        'Unexpected contact authorization, replay or API mutation'
+      );
+      return { initialReads, attempts, reads, nonceChallenges, mutations };
+    },
+  };
+}
+
+function cooldownSnapshot(harness, account) {
+  assert(uuid.test(account.user_id));
+  const sql = () =>
+    harness.sqlControl.query(`SELECT a.association_id,
+    to_char(a.verified_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),
+    to_char(a.recovery_eligible_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US')
+    FROM public.contact_associations a JOIN public.contact_verification_evidence e USING(user_id, channel)
+    WHERE a.user_id='${account.user_id}' AND a.channel='email' AND a.ended_at IS NULL
+      AND NOT a.initial_registration AND a.verification_sha256=sha256(e.evidence_encrypted)
+      AND a.recovery_eligible_at=a.verified_at+interval '24 hours' AND a.recovery_eligible_at>clock_timestamp()`);
+  const original = sql();
+  const [id, verified, eligible] = original.split('|');
+  assert(
+    uuid.test(id) &&
+      [verified, eligible].every((value) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}$/.test(value))
+  );
+  // Go's RFC3339Nano encoding removes trailing fractional zeroes only. Do not
+  // round-trip through millisecond Date for either wire or DOM comparisons.
+  const utc = (value) => value.replace(/\.?0+$/, '') + 'Z';
+  return {
+    verified: utc(verified),
+    instant: utc(eligible),
+    displays: new Set(),
+    verify: () => assert(sql() === original, 'SQL contact association or cooldown changed'),
+  };
+}
+
+// Inspect the real no-store response before Chromium can discard it. Return
+// only a predicate and a release handle; never persist the response or replay it.
+function holdContactRead({ url, email, phone, verified, instant }) {
+  const original = window.fetch;
+  const gate = Promise.withResolvers();
+  const control = { release: gate.resolve, pending: false, returned: false };
+  window.fetch = async (...args) => {
+    const response = await original.apply(window, args);
+    if (response.url === url && response.status === 200) {
+      window.fetch = original;
+      const body = await response.clone().json();
+      control.matches =
+        body.email?.value === email &&
+        body.email.verified === true &&
+        body.email.verified_at === verified &&
+        body.email.recovery_status === 'cooling' &&
+        body.email.recovery_eligible_at === instant &&
+        body.phone?.value === phone &&
+        body.phone.verified === true &&
+        body.phone.recovery_status === 'unknown' &&
+        body.phone.recovery_eligible_at === null;
+      const { signal } = args[1];
+      control.aborted = signal.aborted;
+      const cancelled = () => {
+        control.aborted = true;
+      };
+      signal.addEventListener('abort', cancelled, { once: true });
+      control.pending = true;
+      await gate.promise;
+      signal.removeEventListener('abort', cancelled);
+      control.returned = true;
+    }
+    return response;
+  };
+  return control;
+}
+
+function contactDataAbsent({ secrets, statuses }) {
+  const retained = (value) => secrets.some((secret) => value.includes(secret));
+  const status = (value) => statuses.some((text) => value.includes(text));
+  if (retained(document.documentElement.textContent)) return false;
+  // Static translations occur in Next's inline catalog scripts. Inspect
+  // rendered and hidden nodes, control values and attributes, not innerText.
+  for (const element of document.querySelectorAll('*')) {
+    for (const { value } of element.attributes) if (retained(value) || status(value)) return false;
+    if (typeof element.value === 'string' && (retained(element.value) || status(element.value)))
+      return false;
+    if (statuses.length && element.localName !== 'script') {
+      for (const child of element.childNodes)
+        if (child.nodeType === Node.TEXT_NODE && status(child.data)) return false;
+    }
+  }
+  return true;
+}
+
+const recoveryCopy = {
+  en: {
+    check: 'Check recovery eligibility',
+    checking: 'Checking recovery contacts…',
+    channels: ['Primary email', 'Mobile number'],
+    cooling: 'Waiting period ends at ',
+    suffix: '. Check again then.',
+    unknown: 'Recovery unavailable. Verification history could not be confirmed.',
+  },
+  'fa-IR': {
+    check: 'بررسی شرایط بازیابی',
+    checking: 'در حال بررسی راه‌های ارتباطی برای بازیابی…',
+    channels: ['ایمیل اصلی', 'شمارهٔ همراه'],
+    cooling: 'دورهٔ انتظار در ',
+    suffix: ' پایان می‌یابد. آن زمان دوباره بررسی کنید.',
+    unknown: 'بازیابی در دسترس نیست. سابقهٔ تأیید احراز نشد.',
+  },
+};
+
+async function contactCooldown(harness, actor, locale, snapshot, stale = false) {
+  const { page, account, sessionID, contactTraffic } = actor;
+  const inventory = operationResponse(page, '/api/v1/auth/webauthn/keys', 'GET');
+  await visit(page, harness.origin, '/dashboard/security');
+  assert.equal((await inventory).status(), 200);
+  const panel = page.locator('section[aria-labelledby="recovery-contacts"]');
+  const check = panel.getByRole('button', { name: recoveryCopy[locale].check, exact: true });
+  const region = panel.locator('[data-recovery-private]');
+  const feedback = panel.getByRole('status').and(region);
+  const time = region.locator('time');
+  const { instant } = snapshot;
+  const privateDOM = async (cleared) => {
+    const secrets = [account.email, account.phone, snapshot.verified];
+    if (cleared) secrets.push(instant, ...snapshot.displays);
+    const statuses = cleared
+      ? Object.values(recoveryCopy).flatMap(({ checking, cooling, unknown }) => [
+          checking,
+          cooling.trim(),
+          unknown,
+        ])
+      : [];
+    assert(
+      await page.evaluate(contactDataAbsent, { secrets, statuses }),
+      'Private destination or contact evidence retained in the document'
+    );
+  };
+  const cleared = async () => {
+    await waitForFonts(page);
+    assert.equal(await region.count(), 1);
+    assert(
+      await region.evaluate((node) => !node.childNodes.length && !node.textContent),
+      'Hidden recovery status retained private content'
+    );
+    assert.equal(await panel.locator('time, dl, dt, dd').count(), 0);
+    await privateDOM(true);
+    snapshot.verify();
+  };
+  await check.waitFor();
+  await cleared();
+  await button(page, 'Set up a first passkey with a password').focus();
+  await page.keyboard.press('Tab');
+  await focused(check);
+  const gate = await page.evaluateHandle(holdContactRead, {
+    url: harness.origin + contacts,
+    email: account.email,
+    phone: account.phone,
+    verified: snapshot.verified,
+    instant,
+  });
+  contactTraffic.activate(sessionID);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((control) => control.pending, gate);
+  assert(
+    await gate.evaluate((control) => control.matches && !control.aborted),
+    'Contact wire projection disagreed with SQL'
+  );
+  contactTraffic.verify();
+  await feedback.waitFor();
+  assert(
+    (await feedback.innerText()) === recoveryCopy[locale].checking,
+    'Missing localized pending status'
+  );
+  assert.equal(await feedback.getAttribute('aria-atomic'), 'true');
+  assert.equal(await check.getAttribute('aria-disabled'), 'true');
+  await focused(check);
+  await privateDOM(false);
+  if (stale) {
+    // A real history traversal must cancel the read even before unmounting.
+    const sameRegion = await region.elementHandle();
+    await page.evaluate(() => {
+      history.pushState(null, '', '#recovery-contacts');
+      history.back();
+    });
+    await panel.locator('[data-recovery-private][hidden]').waitFor({ state: 'attached' });
+    await cleared();
+    assert(await sameRegion.evaluate((node) => node.isConnected));
+    assert(
+      await gate.evaluate((control) => control.aborted && !control.returned),
+      'History did not cancel the pending contact read before unmount'
+    );
+    // Keep the success pending through a synthetic persisted page transition.
+    // Only the normal session and inventory reads may reinitialize.
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    );
+    await page.getByTestId('portal-ready').waitFor({ state: 'detached' });
+    await privateDOM(true);
+    contactTraffic.allowRestore(true);
+    const revalidated = operationResponse(page, '/api/v1/auth/webauthn/keys', 'GET');
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    );
+    assert.equal((await revalidated).status(), 200);
+    await check.waitFor();
+    await cleared();
+    contactTraffic.allowRestore(false);
+    const restored = await region.evaluateHandle((node) => {
+      let changed = false;
+      const observer = new MutationObserver(() => {
+        changed = true;
+      });
+      observer.observe(node, {
+        childList: true,
+        characterData: true,
+        attributes: true,
+        subtree: true,
+      });
+      return () => {
+        observer.disconnect();
+        return changed || !node.isConnected;
+      };
+    });
+    await gate.evaluate((control) => control.release());
+    await page.waitForFunction((control) => control.returned, gate);
+    await cleared();
+    assert(
+      !(await restored.evaluate((changed) => changed())),
+      'A stale contact response restored private state'
+    );
+    return {
+      ...contactTraffic.verify(),
+      staleResponseDiscarded: true,
+      syntheticPageRestoreCleared: true,
+    };
+  }
+  await gate.evaluate((control) => control.release());
+  await time.waitFor();
+  await focused(check);
+  const preferences = [];
+  const verify = async (lang, calendar, timeZone) => {
+    const copy = recoveryCopy[lang];
+    assert.equal(await page.locator('html').getAttribute('lang'), lang);
+    assert.equal(await page.locator('html').getAttribute('dir'), lang === 'en' ? 'ltr' : 'rtl');
+    await panel.getByRole('button', { name: copy.check, exact: true }).waitFor();
+    await feedback.getByText(copy.unknown, { exact: true }).waitFor();
+    assert.equal(await feedback.getAttribute('aria-atomic'), 'true');
+    // Independent Node ICU oracle: use the SQL instant and the requested tuple,
+    // never the app formatter, the DOM value, or the browser's local defaults.
+    const display = new Intl.DateTimeFormat(lang, {
+      calendar: calendar === 'auto' ? (lang === 'en' ? 'gregory' : 'persian') : calendar,
+      timeZone,
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(instant));
+    snapshot.displays.add(display);
+    assert(
+      (await time.isVisible()) &&
+        (await time.getAttribute('datetime')) === instant &&
+        (await time.innerText()) === display,
+      'Incorrect recovery display or changed canonical UTC instant'
+    );
+    assert(
+      await feedback.evaluate(
+        (node, { channels, cooling, unknown }) => {
+          const terms = node.querySelectorAll('dt');
+          const descriptions = node.querySelectorAll('dd');
+          return (
+            terms.length === 2 &&
+            descriptions.length === 2 &&
+            channels.every((text, i) => terms[i].innerText === text) &&
+            descriptions[0].querySelector('time') !== null &&
+            descriptions[0].innerText === cooling &&
+            descriptions[1].innerText === unknown
+          );
+        },
+        {
+          channels: copy.channels,
+          cooling: copy.cooling + display + copy.suffix,
+          unknown: copy.unknown,
+        }
+      ),
+      'Recovery status did not describe the correct channels'
+    );
+    await privateDOM(false);
+    snapshot.verify();
+    contactTraffic.verify();
+  };
+  await verify(locale, 'auto', 'UTC');
+  for (const theme of ['light', 'dark']) {
+    await setBrowserTheme(page, theme);
+    await exercisePreferenceSwitch(page, {
+      settings: true,
+      onDatePreference: async (lang, calendar, timeZone) => {
+        const capture = lang === locale && calendar === 'auto' && timeZone === 'UTC';
+        for (const viewport of browserViewports) {
+          await page.setViewportSize(viewport);
+          await assertBrowserTheme(page, theme);
+          await waitForFonts(page);
+          await verify(lang, calendar, timeZone);
+          assert(
+            await panel.evaluate(
+              (node) =>
+                node.scrollWidth <= node.clientWidth + 1 &&
+                document.documentElement.scrollWidth <= innerWidth + 1
+            )
+          );
+          if (capture && process.env.PORTAL_BROWSER_ARTIFACT_DIR) {
+            await panel.screenshot({
+              path: resolve(
+                process.env.PORTAL_BROWSER_ARTIFACT_DIR,
+                `contact-cooldown-${locale}-${theme}-${viewport.width}x${viewport.height}.png`
+              ),
+              caret: 'initial',
+              animations: 'disabled',
+              mask: [region],
+            });
+          }
+        }
+        preferences.push({ locale: lang, calendar, timeZone, theme });
+      },
+    });
+    await verify(locale, 'auto', 'UTC');
+  }
+  await page.evaluate(() => {
+    history.pushState(null, '', '#recovery-contacts');
+    history.back();
+  });
+  await time.waitFor({ state: 'detached' });
+  await cleared();
+  await page.evaluate(() => history.forward());
+  await page.waitForURL(harness.origin + '/dashboard/security#recovery-contacts');
+  await cleared();
+  return {
+    ...contactTraffic.verify(),
+    preferences,
+    viewports: browserViewports.length,
+    themes: 2,
+    historyCleared: true,
+    wireAndSQLUnchanged: true,
+    destinationsAbsent: true,
+  };
+}
+
 export async function maintenanceJourneys(browser, harness, contexts, locale) {
   setBrowserLocale(locale);
   console.log(JSON.stringify({ sqlSessionStage: 'sql-maintenance', locale }));
@@ -800,9 +1252,23 @@ export async function maintenanceJourneys(browser, harness, contexts, locale) {
   assert.equal((await api(uvPassword.page, '/api/v1/auth/login', {
     method: 'POST', body: { identifier_type: 'username', identifier: uvPassword.account.username, password: addedPassword },
   })).status, 204, 'Password added with UV supports ordinary password login');
+  const cooldown = await login('contact-cooldown');
+  actors.push(cooldown);
+  const snapshot = cooldownSnapshot(harness, cooldown.account);
+  const recoveryContacts = await contactCooldown(harness, cooldown, locale, snapshot);
+  // A separate document and request budget intentionally exercise a late
+  // response without turning a second read into part of the core journey.
+  const page = await cooldown.context.newPage();
+  const stale = { ...cooldown, page, contactTraffic: observeContacts(page, harness.origin) };
+  const recoveryContactsStale = await contactCooldown(harness, stale, locale, snapshot, true);
+  await clean(page, stale.observed);
   for (const { page, observed } of actors) await clean(page, observed);
+  cooldown.contactTraffic.verify();
+  stale.contactTraffic.verify();
   return {
     locale,
+    recoveryContacts,
+    recoveryContactsStale,
     firstPasskeyProof: true,
     additionalPasskeyUV: true,
     mfaProofAndUV: true,

@@ -1683,6 +1683,8 @@ export async function startRegistrationHarness(inputs, lifecycle, identity) {
 GRANT USAGE ON SCHEMA public TO registration_api,registration_cleanup;
 GRANT EXECUTE ON FUNCTION public.enqueue_security_change(uuid,text,text,timestamptz),public.security_enqueue_ready(text) TO registration_api;
 INSERT INTO public.security_intent_access(role_name,subject,capability) VALUES('registration_api','identity.audit.registration','enqueue');
+GRANT EXECUTE ON FUNCTION public.record_registration_contacts_v1(uuid) TO registration_api;
+GRANT SELECT ON public.contact_associations,session_auth.policy TO registration_api;
 GRANT SELECT,INSERT,UPDATE ON public.users,public.webauthn_credentials TO registration_api;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.private_profile,public.contact_verification_evidence TO registration_api;
 GRANT SELECT ON public.username_policy_artifacts,public.username_lookup_keys,public.username_active_policy TO registration_api;
@@ -1857,6 +1859,7 @@ GRANT UPDATE(details_encrypted,email_token_hash,email_token_issued_at,email_toke
 'verified',(SELECT count(*) FROM public.webauthn_credentials w JOIN public.users u ON u.id=w.user_id WHERE u.email='${email}' AND w.user_verified AND w.user_present),
 'roles',(SELECT count(*) FROM public.user_roles r JOIN public.users u ON u.id=r.user_id WHERE u.email='${email}'),
 'created',(SELECT count(*) FROM public.event_outbox o JOIN public.users u ON u.id=o.lifecycle_user_id WHERE u.email='${email}' AND o.subject='identity.user.created'),
+'exempt_associations',(SELECT count(*) FROM public.contact_associations a JOIN public.users u ON u.id=a.user_id JOIN public.contact_verification_evidence e USING(user_id,channel) WHERE u.email='${email}' AND a.initial_registration AND a.ended_at IS NULL AND a.recovery_eligible_at=a.verified_at AND a.verification_sha256=sha256(e.evidence_encrypted)),
 'contact_evidence',(SELECT count(*) FROM public.contact_verification_evidence e JOIN public.users u ON u.id=e.user_id WHERE u.email='${email}'),
 'evidence_snapshot',(SELECT md5(string_agg(encode(e.evidence_encrypted,'hex'),',' ORDER BY e.channel)) FROM public.contact_verification_evidence e JOIN public.users u ON u.id=e.user_id WHERE u.email='${email}'));`)
       );
@@ -2826,6 +2829,7 @@ async function exerciseSuccessfulSignup(
         created.roles === 0 &&
         created.created === 1 &&
         created.contact_evidence === 2 &&
+        created.exempt_associations === 2 &&
         typeof created.evidence_snapshot === 'string',
       'Signup birth was not one unprivileged atomic result'
     );

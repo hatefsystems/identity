@@ -70,6 +70,11 @@ func (s *Service) beginRegistration(ctx context.Context, userID uuid.UUID, sessi
 		return nil, err
 	}
 
+	if flow == FlowRecoveryRegistration && s.tx != nil {
+		if _, err := s.recoveryContact(ctx, s.users, user, sessionID, false); err != nil {
+			return nil, err
+		}
+	}
 	// Reuse the persisted handle so every credential of an account signs over
 	// the same user.id; mint one only for the first registration.
 	handle := user.WebauthnUserHandle
@@ -202,7 +207,15 @@ func (s *Service) finishRegistration(ctx context.Context, userID uuid.UUID, sess
 	}
 
 	var row db.WebauthnCredential
-	err = s.runRegistrationPolicyTx(ctx, user.ID, true, false, func(users UserStore, creds CredentialStore, tx pgx.Tx, locked db.User, state accountpolicy.ManagementState, _ string) error {
+	var recoveryDeadline time.Time
+	if flow == FlowRecoveryRegistration && s.tx != nil {
+		current, ok := session.FromContext(ctx)
+		if !ok || current.Kind != session.KindRecoveryEnrollment || current.ID != sessionID || pending.Expires.IsZero() {
+			return db.WebauthnCredential{}, ErrRegistrationUnauthorized
+		}
+		recoveryDeadline = pending.Expires
+	}
+	err = s.runRegistrationPolicyTx(ctx, user.ID, true, false, recoveryDeadline, func(users UserStore, creds CredentialStore, tx pgx.Tx, locked db.User, state accountpolicy.ManagementState, _ string) error {
 		if !isLoginEligible(locked.Status) || locked.PrivilegedGoverned || locked.AuthVersion != pending.AuthVersion {
 			return ErrAccountNotActive
 		}
@@ -880,12 +893,12 @@ func (e *transactionCommitError) Unwrap() error { return e.err }
 // credential writer. The policy authority precedes the account advisory and row
 // locks; separate READ COMMITTED statements observe a preceding writer's commit.
 func (s *Service) runAccountPolicyTx(ctx context.Context, userID uuid.UUID, revoke bool, fn func(UserStore, CredentialStore, pgx.Tx, db.User, accountpolicy.ManagementState) error) error {
-	return s.runRegistrationPolicyTx(ctx, userID, revoke, false, func(users UserStore, creds CredentialStore, tx pgx.Tx, user db.User, state accountpolicy.ManagementState, _ string) error {
+	return s.runRegistrationPolicyTx(ctx, userID, revoke, false, time.Time{}, func(users UserStore, creds CredentialStore, tx pgx.Tx, user db.User, state accountpolicy.ManagementState, _ string) error {
 		return fn(users, creds, tx, user, state)
 	})
 }
 
-func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID, revoke, registration bool, fn func(UserStore, CredentialStore, pgx.Tx, db.User, accountpolicy.ManagementState, string) error) error {
+func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID, revoke, registration bool, recoveryDeadline time.Time, fn func(UserStore, CredentialStore, pgx.Tx, db.User, accountpolicy.ManagementState, string) error) error {
 	return s.runInTxContext(ctx, func(users UserStore, creds CredentialStore, tx pgx.Tx) error {
 		var state accountpolicy.ManagementState
 		var authority username.GuardAuthority
@@ -918,6 +931,11 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 			if err != nil {
 				return err
 			}
+			if !recoveryDeadline.IsZero() {
+				if err := pglock.LockSessionPolicy(ctx, tx); err != nil {
+					return err
+				}
+			}
 			if err := pglock.LockAccount(ctx, tx, userID); err != nil {
 				return err
 			}
@@ -936,6 +954,22 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 			return err
 		}
 		if tx != nil {
+			if !recoveryDeadline.IsZero() {
+				if err := lockRecoveryContact(ctx, tx, user); err != nil {
+					return err
+				}
+				current, _ := session.FromContext(ctx)
+				expires, err := s.recoveryContact(ctx, users, user, current.ID, true)
+				if err != nil {
+					return err
+				}
+				if expires.Before(recoveryDeadline) {
+					recoveryDeadline = expires
+				}
+				if recoveryDeadline.IsZero() {
+					return ErrRegistrationUnauthorized
+				}
+			}
 			if registration {
 				name, readErr := names.GetInTx(ctx, tx, userID, user.AuthVersion, authority)
 				if readErr != nil {
@@ -1001,6 +1035,9 @@ func (s *Service) runRegistrationPolicyTx(ctx context.Context, userID uuid.UUID,
 					return err
 				}
 			}
+		}
+		if !recoveryDeadline.IsZero() {
+			return session.CheckDecisionDeadlineTx(ctx, tx, recoveryDeadline)
 		}
 		return nil
 	})

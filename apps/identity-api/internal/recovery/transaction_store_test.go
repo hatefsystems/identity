@@ -33,7 +33,9 @@ func TestRedisTransactionStorePersistsOnlyHashAddressedState(t *testing.T) {
 	opaqueID := "raw-recovery-transaction-value"
 	tokenHash := hashTransactionToken(opaqueID)
 	userID := uuid.New()
-	if err := store.Save(context.Background(), tokenHash, TransactionSubject{UserID: userID, EmailBinding: strings.Repeat("aa", 32)}, 10*time.Minute); err != nil {
+	now := time.Now().Truncate(time.Millisecond)
+	mr.SetTime(now)
+	if err := store.Save(context.Background(), tokenHash, TransactionSubject{UserID: userID, EmailBinding: strings.Repeat("aa", 32)}, now.Add(10*time.Minute)); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -58,7 +60,7 @@ func TestRedisTransactionStoreGetDelHasOneClusterWinner(t *testing.T) {
 		t.Fatalf("NewRedisTransactionStore(second): %v", err)
 	}
 	userID := uuid.New()
-	if err := first.Save(context.Background(), "contended-hash", TransactionSubject{UserID: userID}, time.Minute); err != nil {
+	if err := first.Save(context.Background(), "contended-hash", TransactionSubject{UserID: userID}, time.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -95,7 +97,7 @@ func TestRedisTransactionStoreGetDelHasOneClusterWinner(t *testing.T) {
 
 func TestRedisTransactionStoreExpiresAndFailsClosed(t *testing.T) {
 	store, mr, _ := newTestRedisTransactionStore(t)
-	if err := store.Save(context.Background(), "expiring", TransactionSubject{UserID: uuid.New()}, time.Minute); err != nil {
+	if err := store.Save(context.Background(), "expiring", TransactionSubject{UserID: uuid.New()}, time.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	mr.FastForward(time.Minute + time.Second)
@@ -104,7 +106,7 @@ func TestRedisTransactionStoreExpiresAndFailsClosed(t *testing.T) {
 	}
 
 	mr.Close()
-	if err := store.Save(context.Background(), "outage", TransactionSubject{UserID: uuid.New()}, time.Minute); err == nil {
+	if err := store.Save(context.Background(), "outage", TransactionSubject{UserID: uuid.New()}, time.Now().Add(time.Minute)); err == nil {
 		t.Fatal("Save during Redis outage succeeded")
 	}
 	if _, err := store.Take(context.Background(), "outage"); err == nil || errors.Is(err, errTransactionNotFound) {
@@ -117,7 +119,7 @@ func TestMemoryTransactionStoreExpiresAndConsumesOnce(t *testing.T) {
 	now := time.Now()
 	store.now = func() time.Time { return now }
 	userID := uuid.New()
-	if err := store.Save(context.Background(), "one-shot", TransactionSubject{UserID: userID}, time.Minute); err != nil {
+	if err := store.Save(context.Background(), "one-shot", TransactionSubject{UserID: userID}, now.Add(time.Minute)); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if got, err := store.Take(context.Background(), "one-shot"); err != nil || got.UserID != userID {
@@ -127,11 +129,37 @@ func TestMemoryTransactionStoreExpiresAndConsumesOnce(t *testing.T) {
 		t.Fatalf("second Take = %v, want not found", err)
 	}
 
-	if err := store.Save(context.Background(), "expired", TransactionSubject{UserID: userID}, time.Minute); err != nil {
+	if err := store.Save(context.Background(), "expired", TransactionSubject{UserID: userID}, now.Add(time.Minute)); err != nil {
 		t.Fatalf("Save expired fixture: %v", err)
 	}
-	now = now.Add(time.Minute + time.Nanosecond)
+	now = now.Add(time.Minute)
+	if err := store.Save(context.Background(), "late", TransactionSubject{UserID: userID}, now); !errors.Is(err, errTransactionNotFound) {
+		t.Fatal("accepted an expired reservation")
+	}
 	if _, err := store.Take(context.Background(), "expired"); !errors.Is(err, errTransactionNotFound) {
 		t.Fatalf("expired Take = %v, want not found", err)
+	}
+}
+
+func TestRedisTransactionDeadlineDoesNotSlide(t *testing.T) {
+	store, mr, _ := newTestRedisTransactionStore(t)
+	start := time.Now().Truncate(time.Millisecond)
+	deadline := start.Add(RecoveryTransactionTTL + 456*time.Microsecond)
+	subject := TransactionSubject{UserID: uuid.New()}
+	for _, delay := range []time.Duration{time.Second, 9 * time.Minute} {
+		mr.SetTime(start.Add(delay))
+		if err := store.Save(t.Context(), "delayed", subject, deadline); err != nil {
+			t.Fatal(err)
+		}
+		if ttl := mr.TTL(recoveryTransactionKeyPrefix + "delayed"); ttl != RecoveryTransactionTTL-delay {
+			t.Fatalf("delayed SET reset deadline: %s", ttl)
+		}
+		if err := store.Save(t.Context(), "delayed", subject, deadline.Add(time.Minute)); err == nil {
+			t.Fatal("duplicate SET replaced existing deadline")
+		}
+		mr.FlushAll()
+	}
+	if err := store.Save(t.Context(), "expired", subject, start); !errors.Is(err, errTransactionNotFound) {
+		t.Fatal("expired reservation accepted")
 	}
 }

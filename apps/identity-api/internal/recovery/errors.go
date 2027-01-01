@@ -3,6 +3,10 @@ package recovery
 import "errors"
 
 var (
+	// ErrOutcomeUnknown means the caller cannot safely retry the submitted
+	// recovery verification or assume the code is still available.
+	ErrOutcomeUnknown = errors.New("recovery: decision outcome unknown")
+
 	// ErrUserNotFound indicates the target account does not exist or is
 	// soft-deleted.
 	ErrUserNotFound = errors.New("recovery: user not found")

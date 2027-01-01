@@ -124,6 +124,12 @@ func (s *PostgresUserStore) mutate(ctx context.Context, id uuid.UUID, version in
 	if u.AuthVersion != version {
 		return false, ErrStaleSession
 	}
+	// This unmounted adapter cannot own association history, T27 notices
+	// or cooldown facts. Refuse to touch an account managed by T27A.
+	var managed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM public.contact_associations WHERE user_id=$1)", id).Scan(&managed); err != nil || managed {
+		return false, ErrUnavailable
+	}
 	protection, err := s.policy.ReadManagement(ctx, tx, u, authority)
 	if err != nil {
 		return false, ErrUnavailable

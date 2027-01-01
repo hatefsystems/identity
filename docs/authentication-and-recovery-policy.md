@@ -211,10 +211,12 @@ path admits privileged, recovery or preauthentication authority.
 ## Contact Provenance and Cooldown
 
 [T27](t27-contact-management-verification.md) separates fresh management
-authority from ownership and retains exact current evidence. It neither
-creates recovery authority nor implements the following **T27A** history,
-24-hour cooldown and last recovery-eligible destination requirements. A
-verified contact is not proof that those requirements have been met.
+authority from ownership and retains exact current evidence. [T27A](t27a-contact-recovery-cooldown-verification.md)
+checks current history separately at admission and use. An account with no
+eligible destination may establish a new association through fresh management
+and ownership proofs and wait the full interval. It may not remove a present
+contact until an eligible survivor exists. Existing verified evidence without
+trustworthy history stays unknown on reverification.
 
 Store contact association/verification IDs, original association and verified UTC
 times, replacement/removal history, initial-registration exemption, security

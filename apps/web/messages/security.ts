@@ -1,6 +1,19 @@
 import type { CatalogShape } from '../i18n/types';
 
 export const securityEn = {
+  recoveryContacts: {
+    title: 'Recovery contacts',
+    check: 'Check recovery eligibility',
+    checking: 'Checking recovery contacts…',
+    error: 'Recovery status is unavailable. Try again later.',
+    description: 'Check whether each contact meets the recovery waiting period. Other security checks still apply.',
+    email: 'Primary email',
+    phone: 'Mobile number',
+    absent: 'No contact added.',
+    unknown: 'Recovery unavailable. Verification history could not be confirmed.',
+    eligible: 'Eligible for recovery checks.',
+    cooling: 'Waiting period ends at <instant></instant>. Check again then.',
+  },
   title: 'Security',
   description: 'Manage recovery codes and registered passkeys. Sensitive changes require fresh passkey or enrolled authenticator verification.',
   stepUp: {
@@ -113,6 +126,19 @@ export const securityEn = {
 } as const;
 
 export const securityFa = {
+  recoveryContacts: {
+    title: 'راه‌های ارتباطی برای بازیابی',
+    check: 'بررسی شرایط بازیابی',
+    checking: 'در حال بررسی راه‌های ارتباطی برای بازیابی…',
+    error: 'وضعیت بازیابی در دسترس نیست. بعداً دوباره تلاش کنید.',
+    description: 'پایان دورهٔ انتظار برای هر راه ارتباطی را بررسی کنید. سایر بررسی‌های امنیتی همچنان الزامی است.',
+    email: 'ایمیل اصلی',
+    phone: 'شمارهٔ همراه',
+    absent: 'راه ارتباطی ثبت نشده است.',
+    unknown: 'بازیابی در دسترس نیست. سابقهٔ تأیید احراز نشد.',
+    eligible: 'شرایط بررسی برای بازیابی را دارد.',
+    cooling: 'دورهٔ انتظار در <instant></instant> پایان می‌یابد. آن زمان دوباره بررسی کنید.',
+  },
   title: 'امنیت', description: 'کدهای بازیابی و کلیدهای عبور ثبت‌شده را مدیریت کنید. تغییرات حساس به تأیید هویت تازه با کلید عبور یا برنامهٔ رمزساز ثبت‌شده نیاز دارند.',
   stepUp: {
     applying: 'در حال اعمال عملیات تأییدشده...', preparing: 'در حال آماده‌سازی تأیید هویت تازه...',

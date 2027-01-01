@@ -736,7 +736,7 @@ func TestContactCurrentStateMinimalProjection(t *testing.T) {
 				for _, name := range []string{"email", "phone"} {
 					var contact map[string]json.RawMessage
 					_ = json.Unmarshal(object[name], &contact)
-					if len(contact) != 3 || contact["value"] == nil || contact["verified"] == nil || contact["verified_at"] == nil {
+					if len(contact) != 5 || contact["recovery_status"] == nil || contact["recovery_eligible_at"] == nil || contact["value"] == nil || contact["verified"] == nil || contact["verified_at"] == nil {
 						t.Fatal("contact projection exposed internal state")
 					}
 				}

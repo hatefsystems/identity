@@ -552,6 +552,7 @@ func TestContactManagerActualCommittedLostAcknowledgementIntegration(t *testing.
 			destination := uuid.NewString() + "@lost-ack.invalid"
 			before := f.load(t)
 			if phase == "remove" {
+				testaccount.MatureEmail(f.ctx, t, f.pool, f.service.deps.Cipher, f.user)
 				destination = randomPhone()
 				started := f.start(t, "phone", destination)
 				if _, err := f.service.Finish(f.ctx, f.sess, "phone", started.VerificationID, f.delivery.code(destination)); err != nil {
@@ -803,6 +804,11 @@ func TestContactManagerAbsentContactsGatesRepairAndReaderShutdownIntegration(t *
 		t.Fatal("durable email OTP reader lost method after sending disabled")
 	}
 	changed, err := f.service.Remove(f.ctx, f.sess, "phone", f.grant(f.sess))
+	if changed || !errors.Is(err, accountpolicy.ErrLastRecoveryContact) {
+		t.Fatal("cooling survivor admitted", err)
+	}
+	testaccount.MatureEmail(f.ctx, t, f.pool, f.service.deps.Cipher, f.load(t))
+	changed, err = f.service.Remove(f.ctx, f.sess, "phone", f.grant(f.sess))
 	if err != nil || !changed {
 		t.Fatal("provider-free evidenced phone removal failed", err)
 	}
@@ -960,6 +966,7 @@ func (c delayedCipher) Decrypt(ctx context.Context, blob []byte) ([]byte, error)
 
 func TestContactManagerRemoveCannotOutliveSessionDuringEvidenceWorkIntegration(t *testing.T) {
 	f := realManager(t, true)
+	testaccount.MatureEmail(f.ctx, t, f.pool, f.service.deps.Cipher, f.user)
 	phone := randomPhone()
 	started := f.start(t, "phone", phone)
 	if _, err := f.service.Finish(f.ctx, f.sess, "phone", started.VerificationID, f.delivery.code(phone)); err != nil {
@@ -1002,9 +1009,9 @@ func TestContactManagerRemoveCannotOutliveSessionDuringEvidenceWorkIntegration(t
 func TestContactManagerStrongRepairAndReverificationAreSecurityChangesIntegration(t *testing.T) {
 	f := realManager(t, true)
 	original := *f.user.Email
-	// Deliberate corruption cannot become authorization or survivor evidence, but
-	// an independently strong grant plus fresh ownership can repair this target.
-	if _, err := f.pool.Exec(f.ctx, "UPDATE contact_verification_evidence SET evidence_encrypted=$2 WHERE user_id=$1 AND channel='email'", f.user.ID, bytes.Repeat([]byte{6}, 100)); err != nil {
+	// Deliberate corruption must never authorize a repair. Exercise a
+	// genuinely absent proof here and corruption in the restricted HTTP suite.
+	if _, err := f.pool.Exec(f.ctx, "DELETE FROM contact_verification_evidence WHERE user_id=$1 AND channel='email'", f.user.ID); err != nil {
 		t.Fatal(err)
 	}
 	before := f.load(t)
@@ -1091,6 +1098,7 @@ func TestContactManagerCompetingRemovalAndVersionRevocationIntegration(t *testin
 	for _, winner := range []string{"remove", "replace", "suspend", "revoke", "role"} {
 		t.Run(winner, func(t *testing.T) {
 			f := realManager(t, true)
+			testaccount.MatureEmail(f.ctx, t, f.pool, f.service.deps.Cipher, f.user)
 			original := randomPhone()
 			first := f.start(t, "phone", original)
 			if _, err := f.service.Finish(f.ctx, f.sess, "phone", first.VerificationID, f.delivery.code(original)); err != nil {
@@ -1343,6 +1351,7 @@ func TestContactManagerSingleUseSQLProofRollbackStartAndFrozenFinishIntegration(
 
 func TestT23CompetingEmailAndPhoneRemovalPreservesVerifiedContactIntegration(t *testing.T) {
 	f := realManager(t, true)
+	testaccount.MatureEmail(f.ctx, t, f.pool, f.service.deps.Cipher, f.user)
 	destination := randomPhone()
 	started := f.start(t, contactproof.Phone, destination)
 	if _, err := f.service.Finish(f.ctx, f.sess, contactproof.Phone, started.VerificationID, f.delivery.code(destination)); err != nil {
@@ -1356,7 +1365,7 @@ func TestT23CompetingEmailAndPhoneRemovalPreservesVerifiedContactIntegration(t *
 		t.Fatal(err)
 	}
 	testaccount.AssignUsername(f.ctx, t, f.pool, f.service.deps.Policy, account)
-	testaccount.VerifyEmail(f.ctx, t, q, f.service.deps.Cipher, account)
+	testaccount.MatureEmail(f.ctx, t, f.pool, f.service.deps.Cipher, account)
 	testaccount.CreatePasskey(f.ctx, t, q, account.ID)
 	independent.user = account
 	independent.sess = independent.freshSession(t)

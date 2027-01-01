@@ -941,7 +941,7 @@ type memRecoveryTxStore struct {
 	items map[string]recovery.TransactionSubject
 }
 
-func (m *memRecoveryTxStore) Save(_ context.Context, tokenHash string, subject recovery.TransactionSubject, _ time.Duration) error {
+func (m *memRecoveryTxStore) Save(_ context.Context, tokenHash string, subject recovery.TransactionSubject, _ time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.items[tokenHash] = subject

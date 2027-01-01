@@ -99,6 +99,7 @@ scope; no documented prerequisite is completed merely because its design exists.
 | [T24 Password Management Verification](docs/t24-password-management-verification.md) | Scoped password changes, transactional notices and reconciliation. |
 | [T25 First-Passkey Enrollment Verification](docs/t25-first-passkey-enrollment-verification.md) | Ordinary enrollment, verified UV, paired notices and browser evidence. |
 | [T27 Contact Management Verification](docs/t27-contact-management-verification.md) | Separate authorization and ownership, transactional notices and the email-removal gate. |
+| [T27A Contact Recovery Verification](docs/t27a-contact-recovery-cooldown-verification.md) | CP04 association history, exact 24-hour cooldown and protection of the last eligible contact. |
 | [Pre-launch Development Authorization](docs/pre-launch-development-authorization.md) | Standing development scope and the T24 owner decision. |
 | [T41A Verified-Destination Notifications](docs/t41a-notification-foundation.md)   | Architecture assessment, required owner decisions and verification plan; runtime implementation blocked. |
 | [T41B Audit Attribution](docs/t41b-audit-attribution.md) | T41B-C01 complete: nullable attribution, transactional writer coverage and final source-bound verification; production activation gates remain. |

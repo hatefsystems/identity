@@ -448,7 +448,10 @@ export function screenshotName(state, viewport, dark) {
 
 // Real Server Actions, without navigation/refresh, run under the current strict
 // nonce CSP. Private snapshots stay in the same document only and are discarded.
-export async function exercisePreferenceSwitch(page, { privateSelector = '', settings = false, onOtherLocale = async () => {} } = {}) {
+export async function exercisePreferenceSwitch(
+  page,
+  { privateSelector = '', settings = false, onOtherLocale = async () => {}, onDatePreference } = {}
+) {
   const initialLocale = await page.locator('html').getAttribute('lang');
   const otherLocale = initialLocale === 'en' ? 'fa-IR' : 'en';
   const origin = new URL(page.url()).origin;
@@ -515,17 +518,56 @@ export async function exercisePreferenceSwitch(page, { privateSelector = '', set
     if (settings) {
       const summary = page.locator('[data-ui-preferences] summary');
       if (!(await summary.evaluate((node) => node.parentElement.open))) await summary.click();
-      await page.getByRole('combobox', { name: otherLocale === 'en' ? 'Calendar' : 'تقویم', exact: true }).selectOption('gregory');
-      await page.waitForFunction(() => !document.querySelector('[data-ui-preferences] select')?.disabled);
-      await page.getByRole('combobox', { name: otherLocale === 'en' ? 'Time zone' : 'منطقهٔ زمانی', exact: true }).selectOption('Asia/Tehran');
-      await page.waitForFunction(() => !document.querySelector('[data-ui-preferences] select')?.disabled);
+      async function datePreference(locale, calendar, timeZone, field) {
+        const calendarControl = page.getByRole('combobox', {
+          name: locale === 'en' ? 'Calendar' : 'تقویم',
+          exact: true,
+        });
+        const zoneControl = page.getByRole('combobox', {
+          name: locale === 'en' ? 'Time zone' : 'منطقهٔ زمانی',
+          exact: true,
+        });
+        if (field) {
+          if (field === 'calendar') await calendarControl.selectOption(calendar);
+          else await zoneControl.selectOption(timeZone);
+          await waitForPreferenceControl(page, field);
+        }
+        assert.equal(await calendarControl.inputValue(), calendar);
+        assert.equal(await zoneControl.inputValue(), timeZone);
+        if (!onDatePreference) return;
+        const cookie = (await page.context().cookies(origin)).filter(
+          (cookie) => cookie.name === uiPreferenceCookie
+        );
+        assertOnlyPreferenceCookies(cookie);
+        assert.equal(cookie.length, 1);
+        assert.equal(
+          decodePreferenceCookieValue(cookie[0].value),
+          `2~${locale}~${calendar}~${timeZone}~${await page.locator('html').getAttribute('data-theme')}`
+        );
+        assert.equal(page.url(), initialURL);
+        assert.equal(await page.evaluate(() => document.__localizationMarker), marker);
+        await waitForFonts(page);
+        await onDatePreference(locale, calendar, timeZone);
+      }
+      // The date probe walks the full matrix one save at a time. Other journeys
+      // retain their original number and order of preference actions.
+      if (onDatePreference) {
+        await datePreference(otherLocale, 'auto', 'UTC');
+        await datePreference(otherLocale, 'auto', 'Asia/Tehran', 'zone');
+        await datePreference(otherLocale, 'persian', 'Asia/Tehran', 'calendar');
+        await datePreference(otherLocale, 'persian', 'UTC', 'zone');
+      }
+      await datePreference(otherLocale, 'gregory', 'UTC', 'calendar');
+      await datePreference(otherLocale, 'gregory', 'Asia/Tehran', 'zone');
       await chooseLanguage(initialLocale);
-      assert.equal(await page.getByRole('combobox', { name: initialLocale === 'en' ? 'Calendar' : 'تقویم', exact: true }).inputValue(), 'gregory');
-      assert.equal(await page.getByRole('combobox', { name: initialLocale === 'en' ? 'Time zone' : 'منطقهٔ زمانی', exact: true }).inputValue(), 'Asia/Tehran');
-      await page.getByRole('combobox', { name: initialLocale === 'en' ? 'Calendar' : 'تقویم', exact: true }).selectOption('auto');
-      await page.waitForFunction(() => !document.querySelector('[data-ui-preferences] select')?.disabled);
-      await page.getByRole('combobox', { name: initialLocale === 'en' ? 'Time zone' : 'منطقهٔ زمانی', exact: true }).selectOption('UTC');
-      await page.waitForFunction(() => !document.querySelector('[data-ui-preferences] select')?.disabled);
+      await datePreference(initialLocale, 'gregory', 'Asia/Tehran');
+      if (onDatePreference) {
+        await datePreference(initialLocale, 'gregory', 'UTC', 'zone');
+        await datePreference(initialLocale, 'persian', 'UTC', 'calendar');
+        await datePreference(initialLocale, 'persian', 'Asia/Tehran', 'zone');
+      }
+      await datePreference(initialLocale, 'auto', 'Asia/Tehran', 'calendar');
+      await datePreference(initialLocale, 'auto', 'UTC', 'zone');
       await summary.click();
     } else await chooseLanguage(initialLocale);
     // Calendar/time-zone actions can finish their controls before streamed metadata.

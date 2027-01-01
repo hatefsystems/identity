@@ -15,7 +15,7 @@ import (
 )
 
 func TestT27OwnershipDecisionRollbackIntegration(t *testing.T) {
-	for _, mode := range []string{"policy", "alternate evidence", "notice insert", "companion audit", "notice lock expiry"} {
+	for _, mode := range []string{"policy", "alternate evidence", "notice insert", "companion audit", "cooldown audit", "notice lock expiry"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newT22AFixture(t, 4*time.Second)
 			a := f.withoutMFA(t, "dual")
@@ -49,6 +49,10 @@ func TestT27OwnershipDecisionRollbackIntegration(t *testing.T) {
 				_, err = f.pool.Exec(f.ctx, "UPDATE security_notice_policies SET admit_new=false WHERE revision=1")
 			case "notice insert":
 				_, err = f.pool.Exec(f.ctx, `ALTER TABLE security_notices ADD CONSTRAINT reject_notice CHECK (kind <> 'email_replaced')`)
+			case "cooldown audit":
+				_, err = f.pool.Exec(f.ctx, `ALTER TABLE event_outbox ADD CONSTRAINT reject_cooldown CHECK (
+                    CASE WHEN security_change AND payload::jsonb->>'event_type'='security.change.contact'
+                    THEN (payload::jsonb->>'payload')::jsonb->>'operation' <> 'cooldown_started' ELSE true END) NOT VALID`)
 			case "companion audit":
 				_, err = f.pool.Exec(f.ctx, `ALTER TABLE event_outbox ADD CONSTRAINT reject_companion CHECK (
 					CASE WHEN security_change AND payload::jsonb->>'event_type'='security.change.contact'
@@ -76,6 +80,10 @@ func TestT27OwnershipDecisionRollbackIntegration(t *testing.T) {
 				}
 			}
 			f.checkT27Decision(t, a, before, "email", "", "")
+			var intact bool
+			if err := f.pool.QueryRow(f.ctx, `SELECT count(*)=2 AND bool_and(initial_registration AND (ended_at IS NULL)=(channel='email' OR NOT $2)) FROM contact_associations WHERE user_id=$1`, a.user.ID, mode == "alternate evidence").Scan(&intact); err != nil || !intact {
+				t.Fatal("rollback did not preserve birth associations", err)
+			}
 			t27ContentionOwnership(t, f, a, start.VerificationID, "claimed", true)
 			maintenanceDenied(t, t22aServe(f.one, f.maintenanceRequest(t, f.one, a, "POST", root+"/verify", body, "")))
 		})

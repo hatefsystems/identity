@@ -89,6 +89,10 @@ func (tx *userTestTx) Exec(_ context.Context, sql string, args ...any) (pgconn.C
 	return pgconn.NewCommandTag("UPDATE " + map[int64]string{0: "0", 1: "1", 2: "2"}[tx.count]), nil
 }
 func (tx *userTestTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "FROM public.contact_associations") {
+		tx.steps = append(tx.steps, "history")
+		return userTestRow{values: []any{tx.fail == "managed"}}
+	}
 	step := "read"
 	if strings.Contains(sql, "GetCurrentContactEvidence") {
 		step = "read_" + args[0].(string)
@@ -223,17 +227,17 @@ func TestSMSPostgresStoreLocksBeforeFencedConditionalWrite(t *testing.T) {
 		} else {
 			err = s.SetPhoneIfCurrent(context.Background(), id, 7, smsTestEncrypted(t, s.cipher, testPhone), "index", smsTestProof(t, s.cipher, id, contactproof.Phone, testPhone))
 		}
-		wantSteps := 6
+		wantSteps := 7
 		if remove {
-			wantSteps = 4
+			wantSteps = 5
 		}
-		if err != nil || len(tx.steps) != wantSteps || tx.steps[0] != "lock" || tx.steps[1] != "read" || tx.commits != 1 || !tx.rollbackDetached {
+		if err != nil || len(tx.steps) != wantSteps || tx.steps[0] != "lock" || tx.steps[1] != "read" || tx.steps[2] != "history" || tx.commits != 1 || !tx.rollbackDetached {
 			t.Fatalf("unfenced ordering: %v %+v", err, tx)
 		}
 	}
 }
 func TestSMSPostgresStoreStaleInactiveAndFailureHaveNoWrite(t *testing.T) {
-	for _, failure := range []string{"stale", "inactive", "deleted", "missing", "lock", "read"} {
+	for _, failure := range []string{"stale", "inactive", "deleted", "missing", "lock", "read", "managed"} {
 		t.Run(failure, func(t *testing.T) {
 			s, tx := userStoreFixture(t)
 			switch failure {

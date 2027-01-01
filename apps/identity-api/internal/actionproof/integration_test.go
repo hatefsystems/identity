@@ -382,8 +382,31 @@ func TestCommittedPhoneRepairRejectsEarlierDeletionProofIntegration(t *testing.T
 	}
 }
 
+// Contend for the proof on an established primary, not for new connections
+// through Docker's port forwarder. Keep the original pool and lock budgets.
+func (f realProofFixture) warmRuntime(t *testing.T) {
+	t.Helper()
+	var ready []*pgxpool.Conn
+	defer func() {
+		for _, conn := range ready {
+			conn.Release()
+		}
+	}()
+	for range f.runtime.Config().MaxConns {
+		conn, err := f.runtime.Acquire(f.ctx)
+		if err != nil {
+			t.Fatal("concurrent proof primary warmup failed")
+		}
+		ready = append(ready, conn)
+		if err := conn.Ping(f.ctx); err != nil {
+			t.Fatal("concurrent proof primary not ready")
+		}
+	}
+}
+
 func TestAccountDeletionProofRollbackAndConcurrentConsumersIntegration(t *testing.T) {
 	f := newRealProofFixture(t)
+	f.warmRuntime(t)
 	proof := f.issue(t)
 	tx, err := f.runtime.BeginTx(f.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -442,27 +465,7 @@ func TestAccountDeletionProofRollbackAndConcurrentConsumersIntegration(t *testin
 
 func TestAccountDeletionSQLCodeConcurrentIssuanceIntegration(t *testing.T) {
 	f := newRealProofFixture(t)
-	// This test exercises code contention on a ready primary, not connection
-	// startup or pool exhaustion. Establish all runtime connections before the
-	// unchanged 100ms acquisition and 200ms lock budgets start applying.
-	func() {
-		var ready []*pgxpool.Conn
-		defer func() {
-			for _, conn := range ready {
-				conn.Release()
-			}
-		}()
-		for range f.runtime.Config().MaxConns {
-			conn, err := f.runtime.Acquire(f.ctx)
-			if err != nil {
-				t.Fatal("concurrent issuance primary warmup failed")
-			}
-			ready = append(ready, conn)
-			if err := conn.Ping(f.ctx); err != nil {
-				t.Fatal("concurrent issuance primary not ready")
-			}
-		}
-	}()
+	f.warmRuntime(t)
 	handle, deadline := f.challenge(t)
 	code := f.delivery.lastCode()
 	results := make(chan error, 16)
@@ -814,7 +817,7 @@ func TestAccountDeletionProofSchemaCleanupAndForwardOnlyIntegration(t *testing.T
 	if _, err := provider.ApplyVersion(f.ctx, 7, false); err == nil {
 		t.Fatal("forward-only proof migration allowed rollback")
 	}
-	if version, err := provider.GetDBVersion(f.ctx); err != nil || version != 29 {
+	if version, err := provider.GetDBVersion(f.ctx); err != nil || version != 31 {
 		t.Fatal("forward-only refusal changed final lineage")
 	}
 }

@@ -16,13 +16,13 @@ import (
 )
 
 type flowTransactionSpy struct {
-	hash   string
-	userID uuid.UUID
-	ttl    time.Duration
+	hash     string
+	userID   uuid.UUID
+	deadline time.Time
 }
 
-func (s *flowTransactionSpy) Save(_ context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error {
-	s.hash, s.userID, s.ttl = tokenHash, subject.UserID, ttl
+func (s *flowTransactionSpy) Save(_ context.Context, tokenHash string, subject TransactionSubject, deadline time.Time) error {
+	s.hash, s.userID, s.deadline = tokenHash, subject.UserID, deadline
 	return nil
 }
 
@@ -153,6 +153,8 @@ func TestFlowStartStoresOnlyAHashAddressedOpaqueTransaction(t *testing.T) {
 		t.Fatalf("NewFlowService: %v", err)
 	}
 
+	issued := time.Now().UTC()
+	flow.now = func() time.Time { return issued }
 	result, err := flow.Start(context.Background(), "  KNOWN@example.com ")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -164,8 +166,8 @@ func TestFlowStartStoresOnlyAHashAddressedOpaqueTransaction(t *testing.T) {
 	if transactions.hash != hashTransactionToken(result.TransactionID) || transactions.hash == result.TransactionID {
 		t.Fatalf("stored key is not exactly the transaction hash")
 	}
-	if transactions.userID != user.ID || transactions.ttl != RecoveryTransactionTTL {
-		t.Fatalf("stored subject/ttl = %s/%v, want %s/%v", transactions.userID, transactions.ttl, user.ID, RecoveryTransactionTTL)
+	if transactions.userID != user.ID || !transactions.deadline.Equal(issued.Add(RecoveryTransactionTTL)) || !transactions.deadline.Equal(result.ExpiresAt) {
+		t.Fatal("stored subject or expiry differs from issued transaction")
 	}
 }
 
@@ -252,7 +254,7 @@ func TestFlowVerifyConcurrentSubmissionHasOnePhysicalDelete(t *testing.T) {
 
 type failingTransactionStore struct{ err error }
 
-func (f failingTransactionStore) Save(context.Context, string, TransactionSubject, time.Duration) error {
+func (f failingTransactionStore) Save(context.Context, string, TransactionSubject, time.Time) error {
 	return f.err
 }
 

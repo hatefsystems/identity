@@ -1,7 +1,11 @@
 #!/bin/sh
-# Explicit development-only provisioning of restricted, new local logins.
+# Explicit development-only provisioning of restricted local logins.
 set -eu
 fail() { echo 'Registration cleanup setup failed; check local database access and the dedicated role configuration.' >&2; exit 1; }
+fail_birth() {
+  echo 'Registration API setup refused. Verify migration 30, the restricted identity_registration_api login and the owner/API-only ACL on public.record_registration_contacts_v1(uuid), then rerun registration-setup.' >&2
+  exit 1
+}
 [ "${APP_ENV:-}" = development ] && [ "${PGHOST:-}" = postgres ] && [ "${PGDATABASE:-}" = identity ] && [ "${PGUSER:-}" = identity ] || fail
 valid_password() {
   case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac
@@ -64,11 +68,47 @@ if [ "$exists" != t ]; then
   contact_created=true
 fi
 if [ "$api_created" = true ] || [ "$contact_created" = true ]; then
-  psql -X -v ON_ERROR_STOP=1 -v api_role=identity_registration_api -v cleanup_role=identity_contact_admission_cleanup -f /opt/registration/contact_admission.sql >/dev/null 2>&1 || fail
+  psql -X -v ON_ERROR_STOP=1 -v api_role=identity_registration_api -v cleanup_role=identity_contact_admission_cleanup -f /opt/registration/contact_admission.sql >/dev/null 2>&1 || fail_birth
 fi
-if [ "$api_created" = true ]; then
-  psql -X -v ON_ERROR_STOP=1 -c 'ALTER ROLE identity_registration_api LOGIN' >/dev/null 2>&1 || fail
-fi
+# A retained volume may already have all three logins but predate migration 30.
+# The Redis registration composition mounts reads, not maintenance or recovery writers.
+psql -X -v ON_ERROR_STOP=1 -v api_created="$api_created" >/dev/null 2>&1 <<'SQL' || fail_birth
+BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
+\if :api_created
+ALTER ROLE identity_registration_api LOGIN;
+\endif
+GRANT EXECUTE ON FUNCTION public.record_registration_contacts_v1(uuid) TO identity_registration_api;
+GRANT SELECT ON public.contact_associations,session_auth.policy TO identity_registration_api;
+REVOKE EXECUTE ON FUNCTION public.record_maintenance_contact_v1(uuid,text,timestamptz),
+  public.reserve_recovery_fence_v1(bytea,uuid,bytea,boolean),
+  public.take_recovery_fence_v1(bytea,uuid,bytea,boolean,boolean) FROM identity_registration_api;
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT FROM pg_roles r JOIN pg_proc p ON p.oid='public.record_registration_contacts_v1(uuid)'::regprocedure
+    WHERE r.rolname='identity_registration_api' AND r.rolcanlogin AND NOT r.rolinherit
+      AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+      AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid OR roleid=r.oid)
+      AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
+      AND NOT has_schema_privilege(r.oid,'public','CREATE') AND has_schema_privilege(r.oid,'public','USAGE')
+      AND has_table_privilege(r.oid,'public.users','INSERT')
+      AND has_table_privilege(r.oid,'public.registration_attempts','INSERT')
+      AND has_column_privilege(r.oid,'public.registration_attempts','result_user_id','UPDATE')
+      AND NOT has_table_privilege(r.oid,'public.registration_attempts','UPDATE,DELETE')
+      AND NOT has_table_privilege(r.oid,'public.contact_associations','DELETE,TRUNCATE,TRIGGER')
+      AND NOT has_any_column_privilege(r.oid,'public.contact_associations','INSERT,UPDATE')
+      AND p.prokind='f' AND p.prorettype='void'::regtype AND NOT p.proretset AND p.prosecdef
+      AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND pg_get_userbyid(p.proowner)=current_user
+      AND has_function_privilege(r.oid,p.oid,'EXECUTE')
+      AND NOT has_function_privilege(r.oid,'public.record_maintenance_contact_v1(uuid,text,timestamptz)','EXECUTE')
+      AND NOT has_function_privilege(r.oid,'public.reserve_recovery_fence_v1(bytea,uuid,bytea,boolean)','EXECUTE')
+      AND NOT has_function_privilege(r.oid,'public.take_recovery_fence_v1(bytea,uuid,bytea,boolean,boolean)','EXECUTE')
+      AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        WHERE a.grantee NOT IN (p.proowner,r.oid) OR (a.grantee=r.oid AND a.is_grantable))
+  ) THEN RAISE EXCEPTION 'restricted registration birth privileges required'; END IF;
+END $$;
+COMMIT;
+SQL
 if [ "$contact_created" = true ]; then
   psql -X -v ON_ERROR_STOP=1 -c 'ALTER ROLE identity_contact_admission_cleanup LOGIN' >/dev/null 2>&1 || fail
 fi

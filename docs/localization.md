@@ -14,6 +14,15 @@ tracked in [security readiness](security-testing-and-readiness.md) and
 
 ## Request and preference boundary
 
+The [T27A acceptance matrix](t27a-contact-recovery-cooldown-verification.md#independent-review-remediation)
+checks recovery time with an independent ICU formatter for English and Persian,
+automatic, Gregorian and Jalali calendars, UTC and Asia/Tehran, light and dark
+themes, and all five viewports. SQL and canonical UTC values remain unchanged.
+Observe before dashboard navigation: no automatic read, one explicit success,
+at most one nonce retry and no mutations. A separate delayed-response control
+checks clearing even in hidden DOM text, attributes and values. Keep captures
+masked. This does not certify native bfcache or assistive technology behavior.
+
 `apps/web/i18n/config.ts` defines the supported locales, calendar, appearance and zone
 validation. `server.ts` resolves each request's cookie; `request.ts` configures
 `next-intl` using an explicit catalog allowlist. The root retains `connection()`
@@ -360,3 +369,12 @@ its counts from the declared inventory, use a distinct run-owned destination and
 pass its sanitizer/offline/manifest checks after formal browser acceptance.
 Synthetic post-sanitization presentation clones are illustration only; they cannot
 stand in for live cancellation, authorization, focus, delivery or mutation evidence.
+
+## Recovery eligibility on dashboard security
+
+Keep the [T27A](t27a-contact-recovery-cooldown-verification.md) snapshot in
+memory only. Render the complete English or Persian status with a rich time
+slot. The machine-readable UTC instant retains microseconds while the
+calendar and zone affect display. No countdown or automatic refresh.
+Mask the entire private status region. Verify both directions and keyboard
+focus, then independently review Persian terminology and screen-reader output.

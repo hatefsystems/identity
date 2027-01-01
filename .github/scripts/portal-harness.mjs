@@ -2,7 +2,17 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { access, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { createServer as tcpServer } from 'node:net';
@@ -274,6 +284,7 @@ export function failureCategories(output) {
   const categories = [];
   for (const [category, pattern] of [
     ['go-build-cache', /build cache is required|GOCACHE.*not defined|LOCALAPPDATA.*not defined/i],
+    ['go-test-timeout', /^panic: test timed out after /m],
     ['configuration', /\bconfig:/i],
     ['governance', /governance|baseline/i],
     ['key-material', /missing.*key|key.*required|OIDC.*KEY/i],
@@ -662,8 +673,34 @@ authorization {
       assert(!result.error && result.status===0,'Disposable database operation failed');
       return result.stdout.trim();
     };
+    // Docker recreates the host veth on start. IPv6 duplicate address detection
+    // can finish after API readiness, cancelling Chromium loads with ERR_NETWORK_CHANGED.
+    async function waitForBrowserNetwork() {
+      if (process.platform !== 'linux') return;
+      const bridge = `br-${network.id.slice(0, 12)}`;
+      const IFA_F_TENTATIVE = 0x40;
+      try {
+        const interfaces = [bridge, ...(await readdir(`/sys/class/net/${bridge}/brif`))];
+        await waitFor(
+          async () => {
+            const addresses = await readFile('/proc/net/if_inet6', 'utf8');
+            return !addresses.split('\n').some((line) => {
+              const [, , , , flags, name] = line.trim().split(/\s+/);
+              return interfaces.includes(name) && (parseInt(flags, 16) & IFA_F_TENTATIVE) !== 0;
+            });
+          },
+          'owned browser network readiness',
+          10_000,
+          lifecycle
+        );
+      } catch (error) {
+        // Docker Desktop can have no local bridge, and IPv6 may be disabled.
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
     const sqlControl = sqlSessions ? {
       query,
+      waitForBrowserNetwork,
       setCache(state, token, subject, sid) {
         if (state==='forged') {
           assert(/^[A-Za-z0-9_-]{43}$/.test(token) && canonicalUUID(subject) && canonicalUUID(sid));
@@ -679,6 +716,7 @@ authorization {
       async restoreFixtureCacheOwner() {
         await waitFor(() => operation(['exec', redis.containerID, 'redis-cli', 'ping'], true).stdout.trim() === 'PONG',
           'owned fixture cache restart', 10_000, lifecycle);
+        await waitForBrowserNetwork();
         const cli = (...args) => operation(['exec', redis.containerID, 'redis-cli', '--raw', ...args]).stdout.trim();
         const owner = cli('GET', 'portal-fixture:owner');
         if (owner === runID) return;
@@ -1354,6 +1392,8 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
         {
           hostname: '127.0.0.1',
           port: api ? apiPorts[replica] : nextPort,
+          // Don't reuse a potentially stale Next socket for a cold page's bootstrap scripts.
+          agent: sqlSessions && path.startsWith('/_next/static/') ? false : undefined,
           method: request.method,
           path: request.url,
           headers: {
@@ -1537,7 +1577,9 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
     };
     if (contactAdmission) {
       const password = randomBytes(32).toString('hex');
-      const grants = await readFile(resolve(backend, 'db/roles/contact_admission.sql'), 'utf8');
+      const grants = (await Promise.all(['contact_admission', 'contact_recovery'].map(
+        (name) => readFile(resolve(backend, 'db/roles/' + name + '.sql'), 'utf8')
+      ))).join('\n');
       services.contactAdmissionSQL(`CREATE ROLE portal_contact_fixture_api LOGIN NOINHERIT PASSWORD '${password}';
         CREATE ROLE portal_contact_fixture_cleanup NOLOGIN NOINHERIT;
         GRANT USAGE ON SCHEMA public TO portal_contact_fixture_api;
@@ -1832,6 +1874,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
           return response.ok;
         } catch { return false; }
       }, 'owned API configuration');
+      await services.sqlControl?.waitForBrowserNetwork();
     };
     const restartAPIs = async () => {
       for (const child of apiChildren) {
@@ -1866,6 +1909,7 @@ export async function startPortalHarness({ admin = false, login = false, firstPa
       }, 'real admin outbox delivery and canonical-v2 signing', 30_000);
       return state;
     };
+    await services.sqlControl?.waitForBrowserNetwork();
     lifecycle.check();
     starting = false;
     return { runID, origin, tlsSPKI, fixture, mail, sms, captureJSON, sqlSessions, sqlControl:services.sqlControl, restartAPIs, waitForAPIs, startNotifier, stopNotifier, waitForNoticeCleanup, waitForAdminDelivery, assertHealthy, assertPrivateLogs, setLegalLookup, stopSignerForDestructiveFixtures, routeEvidence, originEvidence, close, diagnostics, secrets, routeReferences, legalReferences, legalSecrets };

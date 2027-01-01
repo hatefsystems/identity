@@ -26,6 +26,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactadmission"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactcode"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/contactmanager"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/contactproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/login"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/mfa"
@@ -37,6 +38,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/smsotp"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/stepup"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
 )
 
 type t22aFixture struct {
@@ -182,8 +184,19 @@ type t22aActor struct {
 	key                 *signupAuthenticator
 }
 
+// These SQL action actors represent users created under the current birth
+// contract. The older internal-writer fixtures use separate accounts.
+func (f *t22aFixture) account(t *testing.T, credential string, mfa bool) realLoginAccount {
+	t.Helper()
+	a := f.realLoginFixture.account(t, credential, mfa)
+	for _, channel := range []string{contactproof.Email, contactproof.Phone} {
+		testaccount.SeedAssociation(f.ctx, t, f.pool, f.cipher, a.user.ID, channel)
+	}
+	return a
+}
+
 // Earn the parent via both real HTTP ceremonies. A passwordless account uses
-// a native UV assertion; deleting a key is tested from a password primary.
+// a native UV assertion and key deletion is tested from a password primary.
 func (f *t22aFixture) signIn(t *testing.T, credential string) t22aActor {
 	t.Helper()
 	a := f.account(t, credential, true)

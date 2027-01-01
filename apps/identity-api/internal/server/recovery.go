@@ -127,7 +127,7 @@ func (s *Server) handleRecoveryStart() http.HandlerFunc {
 		writeJSON(w, http.StatusAccepted, recoveryStartResponse{
 			TransactionID: result.TransactionID,
 			ExpiresAt:     result.ExpiresAt,
-			ExpiresIn:     int(recovery.RecoveryTransactionTTL.Seconds()),
+			ExpiresIn:     int(result.Remaining / time.Second),
 		})
 	}
 }
@@ -220,7 +220,7 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 			}
 		}
 
-		userID, authVersion, err := s.deps.RecoveryFlow.VerifyWithVersion(r.Context(), req.TransactionID, req.Code, clientip.FromRequest(r))
+		enrollment, err := s.deps.RecoveryFlow.VerifyEnrollment(r.Context(), req.TransactionID, req.Code, clientip.FromRequest(r))
 		if err != nil {
 			// auth.recovery_code.verify_failed is deliberately not recorded here.
 			// FlowService.Verify returns uuid.Nil for every failure, and Start binds
@@ -237,6 +237,7 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 		// Ledgered (Class B) before the session is issued: the code has already been
 		// physically deleted and cannot be replayed, so the consumption is a fact
 		// even if the session issue below fails.
+		userID := enrollment.UserID
 		s.record(r, audit.Event{
 			EventType:    audit.EventRecoveryCodeConsumed,
 			ActionStatus: audit.StatusSuccess,
@@ -248,33 +249,41 @@ func (s *Server) handleRecoveryVerify() http.HandlerFunc {
 			Security: &audit.SecurityContext{AccountRef: userID},
 		})
 
-		if _, err := s.deps.SessionManager.IssueContext(r.Context(), w, session.IssueParams{
-			UserID:         userID.String(),
-			AuthVersion:    authVersion,
-			AuthVersionSet: true,
-			IP:             clientip.FromRequest(r),
-			UserAgent:      r.UserAgent(),
-			Kind:           session.KindRecoveryEnrollment,
+		issued, err := s.deps.SessionManager.IssueContext(r.Context(), w, session.IssueParams{
+			UserID:            userID.String(),
+			AuthVersion:       enrollment.AuthVersion,
+			AuthVersionSet:    true,
+			IP:                clientip.FromRequest(r),
+			UserAgent:         r.UserAgent(),
+			Kind:              session.KindRecoveryEnrollment,
+			RecoverySessionID: enrollment.SessionID,
+			RecoveryDeadline:  enrollment.Deadline,
 			Evidence: session.Evidence{Earned: session.Earned{
 				Profile: session.ProfileRepair, PolicyVersion: session.EvidencePolicyVersion,
 			}},
-		}); err != nil {
+		})
+		if err != nil {
 			// The code has already been physically deleted. Fail closed rather
 			// than attempting to resurrect a credential after session failure.
 			s.logger.Error("recovery: issue restricted session after consumed code failed", "error", err.Error())
-			writeJSON(w, http.StatusInternalServerError, recoveryErrorResponse{Error: "server_error"})
+			s.writeRecoveryFlowError(w, recovery.ErrOutcomeUnknown)
 			return
 		}
 
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, recoveryVerifyResponse{
 			Next:      "enroll_factor",
-			ExpiresIn: int(session.RecoveryEnrollmentTTL.Seconds()),
+			ExpiresIn: int(time.Until(issued.AbsoluteExpiry) / time.Second),
 		})
 	}
 }
 
 func (s *Server) writeRecoveryFlowError(w http.ResponseWriter, err error) {
+	if errors.Is(err, recovery.ErrOutcomeUnknown) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusServiceUnavailable, recoveryErrorResponse{Error: "outcome_unknown"})
+		return
+	}
 	if errors.Is(err, recovery.ErrRateLimited) {
 		writeJSON(w, http.StatusTooManyRequests, recoveryErrorResponse{Error: "rate_limited"})
 		return

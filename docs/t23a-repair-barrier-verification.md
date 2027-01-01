@@ -453,3 +453,11 @@ run ID, attempt and expected inventories.
 | GATE02 | PASS | Implemented runtime scope passed the exact-binding, original-deadline, fail-closed and deciding-transaction checks. |
 | GATE03 | PARTIAL | Bilingual automation passed. Independent accessibility, hardware and deployed-ingress evidence remain open. |
 | CP04 | PARTIAL | Design and disposable runtime checks are recorded. Independent review remains open. |
+
+## CP04 extension for contact recovery
+
+The [T27A development review](t27a-contact-recovery-cooldown-verification.md)
+adds association checks to the existing barrier contract. Eligibility
+cannot clear a barrier or replace a grant. Future ARC and repair decisions
+must preserve both the captured contact generation and the exact latest
+cleared repair fence. Independent CP04 acceptance remains separate.

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // newTestManager builds a Manager backed by a MemoryStore and a plain
@@ -201,6 +203,28 @@ func TestManagerIssueRecoveryEnrollmentIsRestrictedToTenMinutes(t *testing.T) {
 	now = want.Add(time.Nanosecond)
 	if _, err := m.Authenticate(requestWithCookies(rec)); err != ErrSessionNotFound {
 		t.Fatalf("Authenticate after restricted TTL = %v, want ErrSessionNotFound", err)
+	}
+}
+
+func TestRecoveryEnrollmentHandoffDeadline(t *testing.T) {
+	now := time.Now().UTC()
+	m := newTestManager(t, &now)
+	p := IssueParams{UserID: uuid.NewString(), Kind: KindRecoveryEnrollment, RecoverySessionID: uuid.New(),
+		Evidence: Evidence{Earned: Earned{Profile: ProfileRepair, PolicyVersion: EvidencePolicyVersion}}, RecoveryDeadline: now.Add(RecoveryEnrollmentTTL)}
+	now = now.Add(8 * time.Minute)
+	r := httptest.NewRecorder()
+	s, err := m.Issue(r, p)
+	if err != nil || s.ID != p.RecoverySessionID.String() || !s.AbsoluteExpiry.Equal(p.RecoveryDeadline) || !s.IdleExpiry.Equal(p.RecoveryDeadline) ||
+		len(r.Result().Cookies()) != 1 || r.Result().Cookies()[0].MaxAge != 120 {
+		t.Fatal("delayed enrollment renewed or lost the SQL deadline", err)
+	}
+	now = p.RecoveryDeadline
+	for _, deadline := range []time.Time{now, now.Add(-time.Microsecond), {}} {
+		p.RecoveryDeadline = deadline
+		r := httptest.NewRecorder()
+		if _, err := m.Issue(r, p); !errors.Is(err, ErrAccountIneligible) || len(r.Result().Cookies()) != 0 {
+			t.Fatal("expired or missing enrollment deadline admitted", err)
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
--- Apply with psql as the deployment migrator after migration 29. Supply
+-- Apply with psql as the deployment migrator after migration 30. Supply
 -- api_role and cleanup_role as distinct, existing, restricted LOGIN roles.
 BEGIN;
 GRANT USAGE ON SCHEMA session_auth TO :"api_role", :"cleanup_role";

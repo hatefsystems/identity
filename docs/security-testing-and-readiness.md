@@ -1934,3 +1934,21 @@ integration and race aggregates. Require witnessed PostgreSQL blocking,
 one-winner state, exact intent counts, suppression and rollback, no skips and
 confirmed cleanup. T27-B01 is N/A; keep all browser regression gates. T38C
 owns contact UI accessibility. C01 requires independent review, not just CI.
+
+## T27A contact recovery cooldown
+
+[CP04 and TEST12 evidence](t27a-contact-recovery-cooldown-verification.md)
+extends the T23A repair fence and T27 current-contact checks. Require
+microsecond boundaries, registration replay and rollback, distinct verified
+and eligible survivor denials, SQL-witnessed contention, re-addition,
+restricted grant invalidation and masked bilingual browser evidence.
+The automatic draft PR run supplies source-bound inventories and teardown.
+Independent CP04 review, manual GATE03, ingress, route provisioning and
+production acceptance remain open. The T41C gate remains in force.
+
+For [independent re-review](t27a-contact-recovery-cooldown-verification.md#independent-review-remediation),
+require the restricted birth ACL and rollback cases, migration 30 to 31 with
+unchanged historical rows, deadline agreement across PostgreSQL and Redis,
+both lock-boundary directions, both enrollment COMMIT acknowledgement losses,
+and the two separate bilingual contact read controls. No implementation run
+closes T27A-C01 or CP04 by itself.

@@ -15,6 +15,7 @@ import (
 	"github.com/hatefsystems/identity/apps/identity-api/internal/db"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/pglock"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/ratelimit"
+	"github.com/hatefsystems/identity/apps/identity-api/internal/session"
 )
 
 // uniqueViolationSQLState is the PostgreSQL error code raised when an insert
@@ -293,7 +294,7 @@ func (s *Service) VerifyWithVersion(ctx context.Context, userID uuid.UUID, code,
 	return s.verifyWithVersion(ctx, userID, code, clientIP, nil)
 }
 
-func (s *Service) verifyWithVersion(ctx context.Context, userID uuid.UUID, code, clientIP string, authorize func(Store, db.User) error) (int64, error) {
+func (s *Service) verifyWithVersion(ctx context.Context, userID uuid.UUID, code, clientIP string, authorize func(Store, db.User, pgx.Tx) error) (int64, error) {
 	if err := s.checkRateLimits(ctx, userID, clientIP, "verify"); err != nil {
 		return 0, err
 	}
@@ -311,13 +312,16 @@ func (s *Service) verifyWithVersion(ctx context.Context, userID uuid.UUID, code,
 	hash := hashCode(s.hashPepper, normalized)
 
 	var version int64
-	err := s.runInTx(ctx, userID, func(store Store) error {
+	err := s.runDecision(ctx, userID, authorize != nil, func(store Store, tx pgx.Tx) error {
 		user, err := s.lockUserForRegeneration(ctx, store, userID)
 		if err != nil {
 			return err
 		}
-		if authorize != nil {
-			if err := authorize(store, user); err != nil {
+		if authorize != nil && tx != nil {
+			if err := session.RequireRepairBarrierClearTx(ctx, tx, user.ID); err != nil {
+				return ErrAccountNotActive
+			}
+			if err := session.LockActionContactEvidenceTx(ctx, tx, user.ID); err != nil {
 				return err
 			}
 		}
@@ -349,6 +353,11 @@ func (s *Service) verifyWithVersion(ctx context.Context, userID uuid.UUID, code,
 			// delete; treat the impossible as a failed attempt rather than a
 			// silent success.
 			return ErrInvalidCode
+		}
+		// Still tentative. A binding or deadline failure restores the code,
+		// never the independently claimed transaction.
+		if authorize != nil {
+			return authorize(store, user, tx)
 		}
 		return nil
 	})
@@ -389,8 +398,12 @@ func (s *Service) buildBatch(userID uuid.UUID) ([]string, []db.CreateRecoveryCod
 // bookkeeping mirrors the WebAuthn service so the atomicity guarantee is
 // identical across the codebase.
 func (s *Service) runInTx(ctx context.Context, userID uuid.UUID, fn func(store Store) error) error {
+	return s.runDecision(ctx, userID, false, func(store Store, _ pgx.Tx) error { return fn(store) })
+}
+
+func (s *Service) runDecision(ctx context.Context, userID uuid.UUID, recovery bool, fn func(Store, pgx.Tx) error) error {
 	if s.tx == nil {
-		return fn(s.store)
+		return fn(s.store, nil)
 	}
 
 	tx, err := s.tx.Begin(ctx)
@@ -406,15 +419,26 @@ func (s *Service) runInTx(ctx context.Context, userID uuid.UUID, fn func(store S
 		}
 	}()
 
+	if recovery {
+		if err := pglock.LockSessionPolicy(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := pglock.LockAccount(ctx, tx, userID); err != nil {
 		return fmt.Errorf("recovery: lock subject: %w", err)
 	}
 	txStore := db.New(tx)
-	if err := fn(txStore); err != nil {
+	if err := fn(txStore, tx); err != nil {
 		return err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
+		if recovery && !errors.Is(err, pgx.ErrTxCommitRollback) {
+			var rejected *pgconn.PgError
+			if !errors.As(err, &rejected) || rejected.Severity != "ERROR" || rejected.Code == "40003" {
+				return ErrOutcomeUnknown
+			}
+		}
 		return fmt.Errorf("recovery: commit transaction: %w", err)
 	}
 	committed = true

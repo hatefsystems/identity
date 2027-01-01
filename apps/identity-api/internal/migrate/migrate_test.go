@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
@@ -127,8 +129,60 @@ func TestSessionAuthorityUpgradeAsRestrictedMigrator(t *testing.T) {
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal("restricted v14 upgrade after bootstrap", err)
 	}
-	if v, err := p.GetDBVersion(ctx); err != nil || v != 29 {
+	if v, err := p.GetDBVersion(ctx); err != nil || v != 31 {
 		t.Fatal("unexpected lineage after upgrade", v, err)
+	}
+}
+
+func TestContactRetirementUpgradeIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	defer cancel()
+	database := openTestDB(ctx, t)
+	p, err := NewProvider(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce v30's nested DELETE with owner-seeded, version-zero history.
+	execFixture(ctx, t, database, `INSERT INTO users(phone_encrypted,phone_blind_index) VALUES ('fixture','first');
+		INSERT INTO contact_verification_evidence SELECT id,'phone',repeat('a',100)::bytea FROM users;
+		INSERT INTO contact_associations(user_id,channel,verification_sha256,verified_at,method,recovery_eligible_at,auth_version)
+		SELECT user_id,channel,sha256(evidence_encrypted),now(),'sms_otp',now()+interval '24 hours',0 FROM contact_verification_evidence;
+		UPDATE users SET phone_blind_index='second'`)
+	history := func() string {
+		t.Helper()
+		var row string
+		if err := database.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM contact_associations a
+			WHERE NOT initial_registration AND auth_version=0 AND ended_at IS NOT NULL AND end_reason='replaced'`).Scan(&row); err != nil {
+			t.Fatal("missing original v30 classification", err)
+		}
+		return row
+	}
+	before := history()
+	if _, err := p.UpTo(ctx, 31); err != nil {
+		t.Fatal(err)
+	}
+	if history() != before {
+		t.Fatal("upgrade rewrote historical retirement")
+	}
+	// Keep every other admission condition identical, including same-transaction
+	// user and evidence writes. Only an advanced version may start maintenance.
+	const record = `INSERT INTO contact_verification_evidence SELECT id,'phone',repeat('b',100)::bytea FROM users;
+		SELECT public.record_maintenance_contact_v1(id,'phone',clock_timestamp()) FROM users`
+	_, err = database.ExecContext(ctx, `UPDATE users SET auth_version=auth_version;`+record)
+	var violation *pgconn.PgError
+	if !errors.As(err, &violation) || violation.Code != "23514" || violation.Message != "contact maintenance evidence unavailable" {
+		t.Fatal("maintenance writer did not reject version zero", err)
+	}
+	execFixture(ctx, t, database, `UPDATE users SET auth_version=auth_version+1;`+record)
+	execFixture(ctx, t, database, `UPDATE users SET phone_blind_index='third'`)
+	var retired bool
+	err = database.QueryRowContext(ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE NOT initial_registration
+		AND auth_version=1 AND ended_at IS NOT NULL AND end_reason='revoked')=1 FROM contact_associations`).Scan(&retired)
+	if err != nil || !retired || history() != before {
+		t.Fatal("index-only invalidation did not retire just the new generation as revoked", err)
 	}
 }
 
@@ -159,7 +213,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 			"security_notice_policies", "security_notice_routes", "security_notices", "security_notice_charges", "operator_role_notice_binding",
 			"username_policy_artifacts", "username_lookup_keys", "username_active_policy",
 			"geography_catalogs", "geography_types", "geography_places", "geography_place_versions", "geography_catalog_state",
-			"private_profile", "contact_verification_evidence", "account_deletion_action_proofs", "password_change_action_proofs", "first_passkey_enrollment_action_proofs", "mfa_enrollment_action_proofs", "contact_management_action_proofs", "contact_change_attempts",
+			"private_profile", "contact_verification_evidence", "contact_associations", "contact_recovery_fences", "account_deletion_action_proofs", "password_change_action_proofs", "first_passkey_enrollment_action_proofs", "mfa_enrollment_action_proofs", "contact_management_action_proofs", "contact_change_attempts",
 		}
 		for _, table := range tables {
 			var exists bool
@@ -177,14 +231,14 @@ func TestInitialSchemaMigration(t *testing.T) {
 		}
 		var count int
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-			WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'identity_schema_version'`).Scan(&count); err != nil || count != 57 {
+			WHERE n.nspname='public' AND c.relkind='r' AND c.relname<>'identity_schema_version'`).Scan(&count); err != nil || count != 59 {
 			t.Fatalf("final application table count: %d, %v", count, err)
 		}
 	})
 
 	t.Run("RequiredIndexesCreated", func(t *testing.T) {
 		indexes := []string{
-			"idx_users_email", "idx_users_status",
+			"contact_recovery_subject", "contact_recovery_expiry", "contact_associations_current", "contact_associations_birth", "contact_associations_history", "idx_users_email", "idx_users_status",
 			"idx_users_phone_blind", "idx_users_backup_email_blind",
 			"idx_webauthn_user_id",
 			"idx_recovery_codes_hash", "idx_recovery_codes_user_id",
@@ -225,7 +279,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 			"security_notice_policies": 0, "security_notice_routes": 0, "security_notices": 0, "security_notice_charges": 0, "operator_role_notice_binding": 0,
 			"username_policy_artifacts": 0, "username_lookup_keys": 0, "username_active_policy": 1,
 			"geography_catalogs": 0, "geography_types": 0, "geography_places": 0, "geography_place_versions": 0, "geography_catalog_state": 1,
-			"private_profile": 0, "contact_verification_evidence": 0, "account_deletion_action_proofs": 0, "password_change_action_proofs": 0, "first_passkey_enrollment_action_proofs": 0, "mfa_enrollment_action_proofs": 0, "contact_management_action_proofs": 0, "contact_change_attempts": 0} {
+			"private_profile": 0, "contact_verification_evidence": 0, "contact_associations": 0, "contact_recovery_fences": 0, "account_deletion_action_proofs": 0, "password_change_action_proofs": 0, "first_passkey_enrollment_action_proofs": 0, "mfa_enrollment_action_proofs": 0, "contact_management_action_proofs": 0, "contact_change_attempts": 0} {
 			var count int
 			if err := sqldb.QueryRowContext(ctx, "SELECT count(*) FROM public."+table).Scan(&count); err != nil || count != want {
 				t.Fatalf("%s reference seed boundary: %d, want %d, %v", table, count, want, err)
@@ -233,7 +287,7 @@ func TestInitialSchemaMigration(t *testing.T) {
 		}
 		var functions, sequences int
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-			WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`).Scan(&functions); err != nil || functions != 56 {
+			WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`).Scan(&functions); err != nil || functions != 61 {
 			t.Fatalf("final function inventory: %d, %v", functions, err)
 		}
 		if err := sqldb.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace

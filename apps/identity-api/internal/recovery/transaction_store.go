@@ -21,28 +21,28 @@ const recoveryTransactionKeyPrefix = "recovery:transaction:v2:"
 // RedisTransactionStore implements single-use recovery transactions with
 // Redis GETDEL. The key contains only SHA-256(transaction_id).
 type RedisTransactionStore struct {
-	client redis.Cmdable
+	client *redis.Client
 }
 
 // NewRedisTransactionStore constructs a single-use transaction store backed by
 // Redis.
-func NewRedisTransactionStore(client redis.Cmdable) (*RedisTransactionStore, error) {
+func NewRedisTransactionStore(client *redis.Client) (*RedisTransactionStore, error) {
 	if client == nil {
 		return nil, errors.New("recovery: redis client is required")
 	}
 	return &RedisTransactionStore{client: client}, nil
 }
 
-// Save records a recovery transaction subject under an opaque hash until ttl.
-func (s *RedisTransactionStore) Save(ctx context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error {
-	ok, err := s.client.SetNX(ctx, recoveryTransactionKeyPrefix+tokenHash, subject.UserID.String()+":"+subject.EmailBinding, ttl).Result()
-	if err != nil {
-		return err
+// Save rounds down to Redis precision. A delayed or retried SET cannot renew the fence.
+func (s *RedisTransactionStore) Save(ctx context.Context, tokenHash string, subject TransactionSubject, expiresAt time.Time) error {
+	if expiresAt.UnixMilli() <= time.Now().UnixMilli() {
+		return errTransactionNotFound
 	}
-	if !ok {
+	err := s.client.Do(ctx, "SET", recoveryTransactionKeyPrefix+tokenHash, subject.UserID.String()+":"+subject.EmailBinding, "NX", "PXAT", expiresAt.UnixMilli()).Err()
+	if errors.Is(err, redis.Nil) {
 		return errors.New("recovery: transaction hash collision")
 	}
-	return nil
+	return err
 }
 
 // Take atomically consumes a recovery transaction and returns its subject.
@@ -86,14 +86,17 @@ func NewMemoryTransactionStore() *MemoryTransactionStore {
 	return &MemoryTransactionStore{items: make(map[string]memoryTransaction), now: time.Now}
 }
 
-// Save records a recovery transaction subject under an opaque hash until ttl.
-func (s *MemoryTransactionStore) Save(_ context.Context, tokenHash string, subject TransactionSubject, ttl time.Duration) error {
+// Save preserves the original deadline even after delayed delivery.
+func (s *MemoryTransactionStore) Save(_ context.Context, tokenHash string, subject TransactionSubject, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.now().Before(expiresAt) {
+		return errTransactionNotFound
+	}
 	if _, exists := s.items[tokenHash]; exists {
 		return errors.New("recovery: transaction hash collision")
 	}
-	s.items[tokenHash] = memoryTransaction{subject: subject, expiresAt: s.now().Add(ttl)}
+	s.items[tokenHash] = memoryTransaction{subject: subject, expiresAt: expiresAt}
 	return nil
 }
 
@@ -106,7 +109,7 @@ func (s *MemoryTransactionStore) Take(_ context.Context, tokenHash string) (Tran
 		return TransactionSubject{}, errTransactionNotFound
 	}
 	delete(s.items, tokenHash)
-	if s.now().After(entry.expiresAt) {
+	if !s.now().Before(entry.expiresAt) {
 		return TransactionSubject{}, errTransactionNotFound
 	}
 	return entry.subject, nil

@@ -300,7 +300,7 @@ write rolls back the decision; a suppressed notice is a persisted outcome.
 
 | Operation                                                     | Exact request / authority                                                                                      | Successful response                                                                                             |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/users/me/contacts`                               | Empty body/query; neither authority header                                                                     | `{email,phone}`; each is `null` or `{value,verified,verified_at}` from one snapshot                             |
+| `GET /api/v1/users/me/contacts`                               | Empty body/query; neither authority header                                                                     | `{email,phone}`; each is `null` or `{value,verified,verified_at,recovery_status,recovery_eligible_at}` from one locked decision                             |
 | `POST /api/v1/auth/action-proofs/contact-change/challenge`    | `{password,channel,target}`; `channel` is `email`/`sms`, `target` is `email`/`phone`; neither authority header | `202 {challenge,expires_at}` after one old-contact delivery attempt                                             |
 | `POST /api/v1/auth/action-proofs/contact-removal/challenge`   | Same fields, removal-only purpose; neither authority header                                                    | Same `202` shape; present-email removal is refused before avoidable password work/delivery                      |
 | Corresponding action-proof `/verify` routes                   | `{challenge,code}`; neither authority header                                                                   | `200 {action_proof,expires_at}` with the original deadline and frozen action/target                             |
@@ -356,9 +356,18 @@ stored destination, or advancing lifecycle revision. The same code cannot do eit
 again. A real primary-email value change advances lifecycle revision once and
 enqueues one metadata-only `email` update. Existing credentials, immutable identity,
 last evidenced primary contact and privileged/MFA protection remain preserved.
-Backup fields and timestamps alone are not survivors. Independent strong authority
-plus fresh exact ownership can repair missing or unreadable target evidence, but
-cannot supply registration origin. See [current contact evidence](data-architecture.md#current-contact-evidence-t14).
+Backup fields and timestamps alone are not survivors. Fresh ownership can repair a missing
+proof. Unreadable or substituted target evidence fails closed. Neither can
+supply registration origin.
+
+[T27A](t27a-contact-recovery-cooldown-verification.md) adds authenticated
+`recovery_status` values `unknown`, `cooling` and `eligible`. The UTC RFC3339
+`recovery_eligible_at` preserves up to six fractional digits and is null for
+unknown history. A verified contact can still be unknown. The projection
+is informational and carries no pending authority. A missing verified survivor
+returns 409 `last_verified_contact`. An ineligible survivor blocking removal
+or loss of the last eligible association returns 409 `last_recovery_contact`.
+Anonymous recovery keeps its indistinguishable start and invalid-code shapes. See [current contact evidence](data-architecture.md#current-contact-evidence-t14).
 
 **Temporary email-removal gate:** removing a present primary email returns
 `409 {error:"email_removal_unavailable"}`, including when verified phone, username
@@ -392,9 +401,18 @@ The sole explicit pre-handler DPoP nonce retry remains unchanged.
 
 If issuing the restricted session fails after a recovery code was consumed, the server fails closed and does not resurrect the code. The user must start again with another unused code.
 
-The current restricted flow is not the target ordinary recovery policy. No old
-contact proof or privileged exclusion is required and the final restricted-session
-deadline is not rechecked in recovery's deciding SQL transaction (F01/F02).
+These describe existing restricted handlers, not enabled recovery writers in
+the ordinary SQL or restricted Redis server. The SQL-backed start uses the
+original PostgreSQL reservation deadline for `expires_at` and an equally
+precise primary-clock timestamp for decoys. `expires_in` reports remaining
+whole seconds, not a fresh lease. Redis uses absolute millisecond expiry
+rounded down. A restored cache value cannot replace a spent or expired SQL
+claim. Eligibility, privileged exclusion and the original transaction deadline
+are rechecked before code deletion commits. Successful redemption reserves a
+distinct restricted fence. Cookie delivery cannot renew it; UV completion
+checks the current association, repair state, policy, SID and original deadlines
+again. No new route or fresh old-contact proof is introduced. ARC plus fresh
+eligible old-contact proof and repair activation belong to later work.
 Generation does not revoke already-derived recovery sessions. Enabled TOTP still
 gates later normal login; it is inaccurate to describe universal TOTP bypass or
 safe consumer recovery merely because the restricted cookie cannot open the portal.

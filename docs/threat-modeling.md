@@ -349,3 +349,15 @@ mailbox access, private key custody/recovery, approved retention/budgets, effect
 deployed logins and supervision remain separate enablement gates. No mailbox,
 password, role or session bootstrap, laboratory reset/adoption or live-target
 permission is supplied.
+
+## Contact recovery eligibility (T27A)
+
+An attacker with temporary account control could rotate both contacts,
+reverify an unknown address or restore a spent Redis transaction. The
+[CP04 decision](t27a-contact-recovery-cooldown-verification.md) serializes
+both slots, retires evidence generations, checks the surviving association
+and fences the existing restricted enrollment in primary SQL. Recovery
+through an attacker-controlled destination after maturity still requires
+separate valid authority. Primary clock integrity, key custody, independent
+factor verification, synthetic versus admitted delivery and restore controls
+remain security dependencies.

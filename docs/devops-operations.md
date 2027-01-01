@@ -345,6 +345,39 @@ cutover. Let prior UUID-only recovery transactions expire and have callers start
 a fresh ceremony after an application change. Pending named passkey ceremonies
 without an email association binding also require a fresh start.
 
+## Contact recovery history (T27A)
+
+Follow the [migration 30 and 31 cutover order](t27a-contact-recovery-cooldown-verification.md#authoritative-data-and-release-order).
+Drain incompatible writers. Provision registration-only
+`record_registration_contacts_v1(uuid)` execution, refresh `session_actions.sql`
+and apply `contact_recovery.sql` alongside `contact_admission.sql` for the combined
+portal only. Retain the protected T14 readers and history on rollback. Stop
+affected paths and repair forward. Monitor primary clock discipline and bounded
+fence cleanup using aggregate counts only. No scheduled activation, legacy
+backfill, external route provisioning or production change is authorized here.
+
+For enabled registration the DBA grants `EXECUTE ON FUNCTION
+public.record_registration_contacts_v1(uuid)` only to the dedicated restricted
+registration login, without grant option. Never grant it to PUBLIC, maintenance,
+login-only, notification or cleanup identities. The startup and readiness probe
+requires the exact void security-definer function and fixed search path, direct
+restricted LOGIN NOINHERIT, schema usage, birth execution, no maintenance
+execution and no direct history writes. Missing, revoked or wrong overloads
+fail readiness without running the writer or self-granting. Cleanup still checks
+its own restricted permissions and shared attempt schema, not birth execution.
+
+The development-only `registration-setup` job rechecks retained roles and
+reconciles the birth grant and read projection on every invocation. It removes
+the prior combined contact writer grants from that dedicated development login.
+It does not change existing passwords or install username policy. On refusal,
+check the migration lineage, role membership/ownership and function ACL as the
+provisioner; correct them and rerun setup before enabling admission. Do not use
+the combined contact role file for this login. Run the synthetic Compose smoke
+with no API or delivery process to verify fresh, repeated and repaired grants.
+Keep 31 installed if application traffic is stopped; verify ordered triggers and
+retirement classification before resuming. Never undo a retirement or retry an
+uncertain credential mutation automatically.
+
 ## Primary Contact Maintenance (T27)
 
 This is an existing-account API extension only. Backup contacts, registration,

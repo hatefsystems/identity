@@ -347,6 +347,8 @@ func writeContactError(w http.ResponseWriter, err error) {
 		key = "send_failed"
 	case errors.Is(err, contactmanager.ErrEmailRemovalUnavailable), errors.Is(err, actionproof.ErrEmailRemovalUnavailable):
 		status, key = http.StatusConflict, "email_removal_unavailable"
+	case errors.Is(err, accountpolicy.ErrLastRecoveryContact):
+		status, key = http.StatusConflict, "last_recovery_contact"
 	case errors.Is(err, accountpolicy.ErrLastVerifiedContact):
 		status, key = http.StatusConflict, "last_verified_contact"
 	case errors.Is(err, accountpolicy.ErrLastFactor):

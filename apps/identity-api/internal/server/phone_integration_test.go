@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/hatefsystems/identity/apps/identity-api/internal/testaccount"
+
 	"github.com/hatefsystems/identity/apps/identity-api/internal/accountpolicy"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/actionproof"
 	"github.com/hatefsystems/identity/apps/identity-api/internal/audit"
@@ -310,6 +312,10 @@ func TestPhoneHTTPRealRedisPostgresRevocationFenceIntegration(t *testing.T) {
 func TestPhoneHTTPDisabledRealPostgresRemovalOneAuditIntegration(t *testing.T) {
 	f := newRealPasswordFixture(t, true)
 	a := f.account(t, "dual", false)
+	// Model a genuine registration so the admitted contender can retain an
+	// eligible email after removing the phone.
+	testaccount.SeedAssociation(f.ctx, t, f.pool, f.cipher, a.user.ID, contactproof.Email)
+	testaccount.SeedAssociation(f.ctx, t, f.pool, f.cipher, a.user.ID, contactproof.Phone)
 	authenticator := f.authenticator(t, a)
 	current, cookies := f.issue(t, a, session.MethodPasskey)
 	contactIntegrationManager(t, f, f.cipher, false, f.pool)
@@ -341,7 +347,7 @@ func TestPhoneHTTPDisabledRealPostgresRemovalOneAuditIntegration(t *testing.T) {
 				t.Fatal("known removal lost authentication invalidation")
 			}
 		} else if w.Code != 401 && w.Code != 403 {
-			t.Fatal("concurrent removal did not fence stale authority")
+			t.Fatalf("concurrent removal did not fence stale authority: HTTP %d", w.Code)
 		}
 	}
 	if wins != 1 || f.server.deps.AuditRecorder.(*phoneAuditRecorder).count(audit.EventPhoneRemoved) != 1 {
@@ -350,6 +356,14 @@ func TestPhoneHTTPDisabledRealPostgresRemovalOneAuditIntegration(t *testing.T) {
 	u, err := db.New(f.pool).GetUserByID(f.ctx, a.user.ID)
 	if err != nil || u.AuthVersion != current.AuthVersion+1 || u.PhoneEncrypted != nil || u.PhoneBlindIndex != nil {
 		t.Fatal("removal did not revoke and clear exactly once")
+	}
+	var survivingEmail, retiredPhone int
+	if err := f.pool.QueryRow(f.ctx, `SELECT
+		count(*) FILTER (WHERE channel = 'email' AND ended_at IS NULL AND initial_registration
+			AND recovery_eligible_at <= clock_timestamp()),
+		count(*) FILTER (WHERE channel = 'phone' AND ended_at IS NOT NULL AND end_reason = 'removed')
+		FROM contact_associations WHERE user_id = $1`, a.user.ID).Scan(&survivingEmail, &retiredPhone); err != nil || survivingEmail != 1 || retiredPhone != 1 {
+		t.Fatal("removal did not preserve the eligible email and retire the phone exactly once", err)
 	}
 }
 
@@ -368,7 +382,7 @@ func TestPhoneHTTPDisabledLastVerifiedContactRequiresCurrentEmailEvidenceIntegra
 		t.Fatal("populated unevidenced email authorized last-contact removal")
 	}
 	contactIntegrationBound(t, f, current, cookies, http.MethodDelete, "/api/v1/users/me/phone", "", http.Header{stepup.HeaderStepUpAuth: {grant}}, 403)
-	f.contact(t, a.user.ID, contactproof.Email, *a.user.Email)
+	testaccount.MatureEmail(f.ctx, t, f.pool, f.cipher, a.user)
 	grant = f.stepup(t, current, cookies, authenticator, a)
 	contactIntegrationBound(t, f, current, cookies, http.MethodDelete, "/api/v1/users/me/phone", "", http.Header{stepup.HeaderStepUpAuth: {grant}}, 204)
 	u, err := db.New(f.pool).GetUserByID(f.ctx, a.user.ID)

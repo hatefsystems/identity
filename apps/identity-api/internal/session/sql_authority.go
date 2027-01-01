@@ -652,20 +652,28 @@ func (a *SQLAuthority) CompleteNormalTx(ctx context.Context, tx pgx.Tx, subject,
 // CheckDecisionDeadlineTx runs after all potentially blocking writes and hook
 // work. Call Commit immediately after a successful check.
 func CheckDecisionDeadlineTx(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	_, err := CheckedDecisionTimeTx(ctx, tx, deadline)
+	return err
+}
+
+// CheckedDecisionTimeTx forces deferred checks and returns the final primary
+// clock observation only while authorized. Use it for any remaining in-memory
+// policy checks, then commit immediately or roll back.
+func CheckedDecisionTimeTx(ctx context.Context, tx pgx.Tx, deadline time.Time) (time.Time, error) {
 	if tx == nil {
-		return ErrStoreUnavailable
+		return time.Time{}, ErrStoreUnavailable
 	}
 	if _, err := tx.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	now, err := db.New(tx).SessionDecisionTime(ctx)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if !now.Time.Before(deadline) {
-		return ErrAccountIneligible
+		return time.Time{}, ErrAccountIneligible
 	}
-	return nil
+	return now.Time, nil
 }
 
 // ResolveNormalTx performs one non-renewing primary snapshot lookup. Private

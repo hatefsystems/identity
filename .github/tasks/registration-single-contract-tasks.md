@@ -1531,7 +1531,7 @@ separates the current decision, historical evidence, technical review and activa
 
 | Section                         | Requirement                                                                                                                                                                            |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ID/title                        | T27A - Enforce Contact Recovery Provenance and Cooldown. Status: Planned.                                                                                                              |
+| ID/title                        | T27A - Enforce Contact Recovery Provenance and Cooldown. [Development implementation and CP04 review](../../docs/t27a-contact-recovery-cooldown-verification.md). Independent acceptance pending.                                                                                                              |
 | Objective                       | Prevent rapid attacker-added contact recovery and preserve the last recovery-eligible destination.                                                                                     |
 | Scope                           | Durable association/history/verification UTC, initial-registration exemption, absolute recovery_eligible_at, 24-hour cooldown and pending-authority fences.                            |
 | Explicit out of scope           | Unknown-as-eligible backfill, client/preference time, shortening existing deadline/budgets, mobile identifier or retiring T27's broader gate.                                          |
@@ -1546,6 +1546,12 @@ separates the current decision, historical evidence, technical review and activa
 | Browser/accessibility tests     | T27A-B01: GATE03 locale/calendar/zone/navigation never changes eligible_at or sends new proofs; cooling/unknown feedback is accessible and private.                                    |
 | Documentation updates           | T27A-D01: publish contact history/eligibility transition matrix and preserve T41C activation dependency.                                                                               |
 | Completion criteria             | T27A-C01: GATE01/GATE02/GATE03, CP04 review and boundary/re-add/last-eligible/concurrent evidence.                                                                                     |
+
+T27A independent review returned conditional technical acceptance and a merge
+hold. [Remediation and regression inventory](../../docs/t27a-contact-recovery-cooldown-verification.md#independent-review-remediation)
+remain subject to independent T27A-C01 and CP04 re-review on the corrected
+draft head. The T41C email-removal dependency and T28A artifact handling
+decision are unchanged. No new development or production activation is implied.
 
 ### T28A
 

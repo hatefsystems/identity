@@ -172,8 +172,8 @@ func TestCurrentContactViewNeverFabricatesEvidence(t *testing.T) {
 			}
 		}
 	}
-	encoded, err := json.Marshal(Contacts{Email: &Contact{Value: "person@example.invalid"}})
-	if err != nil || string(encoded) != `{"email":{"value":"person@example.invalid","verified":false,"verified_at":null},"phone":null}` {
+	encoded, err := json.Marshal(Contacts{Email: &Contact{Value: "person@example.invalid", RecoveryStatus: "unknown"}})
+	if err != nil || string(encoded) != `{"email":{"value":"person@example.invalid","verified":false,"verified_at":null,"recovery_status":"unknown","recovery_eligible_at":null},"phone":null}` {
 		t.Fatal("minimal nullable contact JSON changed")
 	}
 }

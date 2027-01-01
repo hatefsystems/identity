@@ -259,9 +259,19 @@ func TestT23ARepairBarrierIntegration(t *testing.T) {
 			{"DELETE", "/api/v1/auth/webauthn/keys/unused", ""}, {"POST", "/api/v1/auth/mfa/generate", ""},
 			{"POST", "/api/v1/auth/mfa/verify", `{}`}, {"DELETE", "/api/v1/auth/mfa", ""},
 			{"POST", stepUpVerifyPath, `{}`}, {"POST", passwordChangeProofPath + "/challenge", `{}`},
-			{"POST", "/api/v1/users/me/email/send-code", `{}`}, {"DELETE", "/api/v1/users/me/phone", ""},
 		} {
 			t23aDenied(t, sqlRequest(t, f.two, f.browser, route.method, route.path, []byte(route.body), a.cookie, a.sid, false))
+		}
+		for _, route := range []struct{ method, path, body string }{
+			{"GET", "/api/v1/users/me/contacts", ""},
+			{"POST", "/api/v1/users/me/email/send-code", `{"email":"blocked@fixture.invalid"}`},
+			{"DELETE", "/api/v1/users/me/phone", ""},
+		} {
+			r := sqlRequest(t, f.two, f.browser, route.method, route.path, []byte(route.body), a.cookie, a.sid, false)
+			requireLoginHTTPDenial(t, r, 401)
+			if got := errorBody(t, r); got != "session_required" {
+				t.Fatalf("repair barrier %s %s: got %q, want session_required", route.method, route.path, got)
+			}
 		}
 		// An already issued scoped proof and a pending native enrollment
 		// are denied across the new barrier, with no protected mutation.

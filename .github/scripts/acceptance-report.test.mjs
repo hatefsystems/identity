@@ -7,7 +7,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { acceptanceIdentity, adminLocales, aggregateReports, assertAdminBrowserInventory, assertExecutedEvidence, assertGoModule, assertIdentity, assertRaceToolchain, assertRegistrationReport, exportAcceptanceImage, exportAcceptanceInputs, fingerprintFiles, identityGoModule, integrationPackages, integrationTargets, loadAcceptanceImage, racePackages, raceToolchainProfile, readReport, verifyAcceptanceInputs } from './acceptance-report.mjs';
-import { registrationChecks, registrationJourneys, registrationLocaleChecks, registrationLocales } from './acceptance-report.mjs';
+import {
+  registrationChecks,
+  registrationJourneys,
+  registrationLocaleChecks,
+  registrationLocales,
+  requiredRecoveryTests,
+} from './acceptance-report.mjs';
 
 const identity = { revision: 'a'.repeat(40), source: 'b'.repeat(64), generated: Object.fromEntries(['apps/identity-api/internal/db', 'libs/schemas/gen/go', 'libs/schemas/gen/ts'].map((path) => [path, { files: 1, sha256: 'c'.repeat(64) }])), runId: '123', runAttempt: '1' };
 const toolchain = { schema: 1, profile: raceToolchainProfile,
@@ -29,12 +35,48 @@ test('first passkey enrollment retains a separate required WebAuthn race cell', 
 function reports(kind) {
   return (kind === 'integration' ? integrationTargets : racePackages).map((name) => {
     const packages = kind === 'integration' ? integrationPackages[name] : [name.slice(2)];
-    return { schema: 1, kind, scope: 'partial', status: 'passed', identity: structuredClone(identity), cleanup: { completed: true }, timings: { startup: 1, cleanup: 1 },
+    const packageEvidence = packages.map((pkg) => ({
+      package: `${identityGoModule}/${pkg}`,
+      tests: ['TestExecuted', ...(requiredRecoveryTests[pkg] ?? [])],
+    }));
+    return {
+      schema: 1,
+      kind,
+      scope: 'partial',
+      status: 'passed',
+      identity: structuredClone(identity),
+      cleanup: { completed: true },
+      timings: { startup: 1, cleanup: 1 },
       ...(kind === 'race' ? { toolchain: structuredClone(toolchain) } : {}),
-      results: [{ target: `identity-api:${name}`, exit: 0, signal: null, packages: packages.length, tests: packages.length, failed: 0, skipped: 0, duration: 1,
-        packageEvidence: packages.map((name) => ({ package: `${identityGoModule}/${name}`, tests: ['TestExecuted'] })) }] };
+      results: [
+        {
+          target: `identity-api:${name}`,
+          exit: 0,
+          signal: null,
+          packages: packages.length,
+          tests: packageEvidence.reduce((n, item) => n + item.tests.length, 0),
+          failed: 0,
+          skipped: 0,
+          duration: 1,
+          packageEvidence,
+        },
+      ],
+    };
   });
 }
+
+test('an unrelated passing test cannot replace mandatory recovery evidence', () => {
+  for (const kind of ['integration', 'race']) {
+    const cells = reports(kind);
+    const item = cells
+      .flatMap((cell) => cell.results[0].packageEvidence)
+      .find(({ package: pkg }) => pkg === `${identityGoModule}/internal/registration`);
+    const index = item.tests.indexOf('TestRegistrationRestrictedBirthRollbackAndRetryIntegration');
+    assert(index >= 0);
+    item.tests[index] = 'TestUnrelated';
+    assert.throws(() => aggregateReports(cells, kind, identity), /Missing required recovery/);
+  }
+});
 
 test('contact maintenance requires its own integration inventory and race evidence', () => {
   assert.equal(integrationPackages['test-portal-integration'].filter((name) => name === 'internal/contactmanager').length, 1);
